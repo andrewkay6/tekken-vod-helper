@@ -83,6 +83,87 @@ Decisions or blockers:
      per the handoff; its update is a separate reviewed tooling change after
      packet 01 picks the runtime versions.
 
+## Packet 00 — review fixes F1–F3 (per docs/qwen-packet-00-review-fixes.md)
+
+Reviewed 2026-10-21 at ebb6a15. Three small test-first subpackets (F1, F2,
+F3) revising the packet 00 tests only. No production code, dependencies,
+cutting policy, or checked-in goldens were modified. The fixed upload IDs,
+titles, project schema, and sidecar values are preserved. Subpacket commits
+are recorded in the "Commits" line below as the later entries land.
+
+Commits: F1 pending record, F2 pending record, F3 pending record.
+
+### F1 — writer tests contained in tmp_path with portable comparisons
+
+Findings (review-verified, confirmed here):
+- The sidecar writer test passed the fixture origin root
+  (VIRTUAL_ROOT = C:/exports/basement-brawl-7) to _build_export_jobs and
+  relied on os.chdir(tmp_path) to contain the writes. That root is
+  relative on POSIX but absolute under the platform-independent Windows
+  path parser, so on the primary release platform the same test would
+  create or overwrite files outside tmp_path (or fail with permissions),
+  and later relocation tests could find those generated origin files.
+- The generated-vs-golden byte comparisons and the "origin path must not
+  exist on the host" assertions depended on Linux path and newline
+  conventions.
+
+Red regression (recorded):
+- New test_sidecar_writer_targets_stay_under_tmp_path first asserted that
+  the export root used by the writer procedure is not absolute under
+  PureWindowsPath, while recording every file target the writers open.
+  Pre-fix result:
+  FAILED tests/test_migration_fixtures.py::test_sidecar_writer_targets_stay_under_tmp_path
+  AssertionError: C:/exports/basement-brawl-7
+  (PureWindowsPath('C:/exports/basement-brawl-7').is_absolute() is True)
+
+Changes (tests/test_migration_fixtures.py only):
+- _sidecar_write_procedure takes a real export root under tmp_path; no
+  writer receives the virtual origin root and the process cwd is never
+  changed.
+- test_legacy_sidecar_writers_reproduce_golden_files compares generated
+  JSON semantically against the fixed goldens: only the known path fields
+  (match.json: clip_path; youtube.json: video_path, thumbnail_path) are
+  translated from the temporary output root to the canonical fixture root,
+  with separator normalization in those fields only. Path ownership
+  (generated value rooted in the temporary export root) is asserted
+  separately before translation. Every other field must match exactly.
+  Text sidecars are compared after universal-newline decoding, preserving
+  exact text and the single trailing newline.
+- test_relocated_golden_manifest_resolves_sidecars_by_match_folder copies
+  the golden tree into tmp_path and rewrites the temporary manifest's
+  origin references to a guaranteed-missing root under tmp_path; asserts
+  fallback resolution reads each copied sidecar (content equality), not
+  origin content.
+- test_golden_manifest_lists_all_jobs_with_origin_paths no longer asserts
+  whether the fixed origin path exists on this host (host state, not
+  behavior); the virtual paths remain fixture data.
+- test_golden_sidecar_titles_are_specified_literals adds the static
+  fixture byte check (LF endings, exactly one trailing newline).
+- test_sidecar_writer_targets_stay_under_tmp_path (final) records every
+  file target the writers open (builtins.open and Path.write_text) and
+  asserts all targets stay under tmp_path and none embeds the origin
+  fixture path, which stays data only.
+
+Targeted/affected checks:
+- .venv/bin/python -m pytest tests/test_migration_fixtures.py -q
+  -> 18 passed (was 17; +1 regression).
+- Baseline (3 tkinter-blocked modules ignored):
+  2 failed, 193 passed, 1 skipped, 2 xfailed, 11 subtests passed.
+- git diff --check -> clean.
+
+Manual platform evidence:
+- Native Windows validation PENDING (no Windows host available). Verified
+  here by path semantics with platform-independent parsers and by
+  containing every write target under tmp_path.
+
+Decisions:
+- test_legacy_export_planning_reproduces_golden_plan still passes
+  VIRTUAL_ROOT to _build_export_jobs: planning performs no I/O and the
+  plan values contain no absolute paths (clip_name is a basename). F1
+  forbids passing the virtual root to writers only; virtual fixture
+  paths stay data.
+- Goldens not regenerated; production code untouched.
+
 Next packet and its exact read/write scope:
   Packet 01 — headless thumbnail imports and dependency boundary.
   Read: tekken_vod_helper/thumbnails.py (whole), tekken_vod_helper/app.py

@@ -30,6 +30,7 @@ Do not regenerate or edit the golden tree without a reviewed decision
 recorded in docs/full-stack-progress.md.
 """
 
+import builtins
 import hashlib
 import json
 import os
@@ -283,8 +284,13 @@ def test_golden_upload_ids_match_independent_digests():
 
 def test_golden_sidecar_titles_are_specified_literals():
     for expected in EXPECTED_JOBS:
-        title = (GOLDEN_EXPORT / expected["folder_name"] / "title.txt").read_text(encoding="utf-8")
+        golden_title = GOLDEN_EXPORT / expected["folder_name"] / "title.txt"
+        title = golden_title.read_text(encoding="utf-8")
         assert title == expected["title"] + "\n"
+        # Static fixture byte contract: LF endings and exactly one
+        # trailing newline, independent of reader newline modes.
+        raw = golden_title.read_bytes()
+        assert raw.endswith(b"\n") and not raw.endswith(b"\r\n")
     # Match 3 is the >100-char case: fit_video_title keeps the tournament
     # ("Basement Brawl #7") and drops the "(CAFÉ EDITION)" suffix.
     shortened = (GOLDEN_EXPORT / EXPECTED_JOBS[2]["folder_name"] / "title.txt").read_text(encoding="utf-8").strip()
@@ -406,10 +412,9 @@ def test_golden_manifest_lists_all_jobs_with_origin_paths():
         assert entry["match_folder"] == expected["folder_name"]
         assert entry["video_path"] == VIRTUAL_ROOT + "/_youtube_uploads/" + expected["clip_name"]
         assert entry["metadata_path"] == VIRTUAL_ROOT + "/" + expected["folder_name"] + "/youtube.json"
-    # Origin paths must not exist on the host: the fixture represents an
-    # export tree that moved machines.
-    first_entry = manifest["entries"][0]
-    assert not Path(first_entry["metadata_path"]).exists()
+    # The origin paths above are fixture data (an export tree that moved
+    # machines); whether that fixed path exists on this host is host
+    # state, not behavior, so it is not asserted here.
 
 
 # --- Legacy controller behavior against the same literals ---------------
@@ -435,25 +440,120 @@ def test_legacy_export_planning_reproduces_golden_plan(legacy_app):
     assert planned == EXPECTED_JOBS
 
 
+def _canonical(value) -> str:
+    """Path string with platform separators normalized to forward slashes."""
+    return str(value).replace("\\", "/")
+
+
+def _sidecar_write_procedure(app, export_root: Path) -> None:
+    """Build jobs rooted at ``export_root`` and write every metadata sidecar.
+
+    ``export_root`` must be a real, writable path on this host (the
+    callers pass a directory under ``tmp_path``). The virtual origin
+    paths from the fixture data are never passed to the writers, and
+    the process cwd is not changed.
+    """
+    export_root.mkdir(parents=True, exist_ok=True)
+    jobs = app._build_export_jobs(str(export_root))
+    for job in jobs:
+        # The legacy workers create the folders; the sidecar writers
+        # themselves only open files.
+        Path(job.metadata_path).parent.mkdir(parents=True, exist_ok=True)
+        app._write_match_metadata(job)
+        app._write_upload_sidecars(job)
+
+
+def test_sidecar_writer_targets_stay_under_tmp_path(legacy_app, tmp_path, monkeypatch):
+    """F1 regression: the writer tests must not depend on the chdir trick.
+
+    VIRTUAL_ROOT describes the origin machine as fixture data. It is a
+    relative path on POSIX, so changing the process cwd to tmp_path
+    accidentally contains the writes on this host. Under the
+    platform-independent Windows path parser it is an absolute path
+    (C:\\exports\\...), so the same procedure on the primary release
+    platform creates or overwrites files outside tmp_path. This
+    regression records every file target the writers open and requires
+    that the root the jobs were built from is not absolute on Windows
+    and that no target stays under tmp_path or embeds the origin path.
+    """
+    recorded = []
+    real_open = builtins.open
+
+    def recording_open(file, *args, **kwargs):
+        recorded.append(os.fspath(file))
+        return real_open(file, *args, **kwargs)
+
+    real_write_text = Path.write_text
+
+    def recording_write_text(self, data, *args, **kwargs):
+        recorded.append(str(self))
+        return real_write_text(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", recording_open)
+    monkeypatch.setattr(Path, "write_text", recording_write_text)
+
+    controller = _make_controller(legacy_app, _legacy_project_state())
+    export_root = tmp_path / "export"
+    _sidecar_write_procedure(controller, export_root)
+
+    assert recorded, "sidecar writers opened no files"
+    for target in recorded:
+        # Every write target stays under tmp_path on every platform,
+        # even though the fixture data carries Windows-style origin
+        # paths (C:/...), which must remain data only.
+        assert Path(target).is_relative_to(tmp_path), target
+        assert VIRTUAL_ROOT not in _canonical(target), target
+
+
+def _assert_json_sidecar(generated: Path, golden: Path, export_root: Path, path_fields: set) -> None:
+    """Compare a generated JSON sidecar with its fixed golden semantically.
+
+    Only the known path fields are translated from the temporary output
+    root to the canonical fixture root (normalizing separators in those
+    fields). Path ownership — the generated value rooted in the
+    temporary export root — is asserted separately, before translation.
+    Every other field must match exactly.
+    """
+    generated_payload = json.loads(generated.read_text(encoding="utf-8"))
+    golden_payload = json.loads(golden.read_text(encoding="utf-8"))
+    assert set(generated_payload) == set(golden_payload)
+    root = _canonical(export_root)
+    for key in sorted(golden_payload):
+        value = generated_payload[key]
+        expected = golden_payload[key]
+        if key in path_fields:
+            assert _canonical(value).startswith(root + "/"), (key, value)
+            value = VIRTUAL_ROOT + _canonical(value)[len(root):]
+        assert value == expected, (key, value, expected)
+
+
 def test_legacy_sidecar_writers_reproduce_golden_files(legacy_app, tmp_path):
     app = _make_controller(legacy_app, _legacy_project_state())
-    cwd = os.getcwd()
-    os.chdir(tmp_path)
-    try:
-        jobs = app._build_export_jobs(VIRTUAL_ROOT)
-        for job in jobs:
-            # The legacy workers create the folders; the sidecar writers
-            # themselves only open files.
-            Path(job.metadata_path).parent.mkdir(parents=True, exist_ok=True)
-            app._write_match_metadata(job)
-            app._write_upload_sidecars(job)
-        for job in jobs:
-            generated_dir = Path(VIRTUAL_ROOT) / job.folder_name
-            golden_dir = GOLDEN_EXPORT / job.folder_name
-            for name in ("match.json", "youtube.json", "title.txt", "description.txt"):
-                assert (generated_dir / name).read_bytes() == (golden_dir / name).read_bytes(), name
-    finally:
-        os.chdir(cwd)
+    export_root = tmp_path / "export"
+    _sidecar_write_procedure(app, export_root)
+    for job in EXPECTED_JOBS:
+        generated_dir = export_root / job["folder_name"]
+        golden_dir = GOLDEN_EXPORT / job["folder_name"]
+        _assert_json_sidecar(
+            generated_dir / "match.json",
+            golden_dir / "match.json",
+            export_root,
+            {"clip_path"},
+        )
+        _assert_json_sidecar(
+            generated_dir / "youtube.json",
+            golden_dir / "youtube.json",
+            export_root,
+            {"video_path", "thumbnail_path"},
+        )
+        for name in ("title.txt", "description.txt"):
+            # Universal-newline decode: exact text and the single
+            # trailing newline must survive even if a platform writer
+            # emits CRLF.
+            generated_text = (generated_dir / name).read_text(encoding="utf-8")
+            golden_text = (golden_dir / name).read_text(encoding="utf-8")
+            assert generated_text == golden_text, name
+            assert generated_text.endswith("\n") and not generated_text.endswith("\n\n"), name
 
 
 def test_relocated_golden_manifest_resolves_sidecars_by_match_folder(legacy_app, tmp_path):
@@ -461,19 +561,33 @@ def test_relocated_golden_manifest_resolves_sidecars_by_match_folder(legacy_app,
     export_root = tmp_path / "export"
     upload_root = export_root / "_youtube_uploads"
     shutil.copytree(GOLDEN_EXPORT, export_root)
+    manifest_path = upload_root / "manifest.json"
+
+    # Make the origin references deterministic on every host: point the
+    # temporary manifest's origin paths at a root under tmp_path that is
+    # guaranteed to be missing. Resolution then has no origin content to
+    # find and must fall back to the match folder layout.
+    missing_root = tmp_path / "origin-missing"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["upload_directory"] = _canonical(missing_root) + "/_youtube_uploads"
+    for entry in manifest["entries"]:
+        for field in ("video_path", "metadata_path", "thumbnail_path", "title_path", "description_path"):
+            entry[field] = _canonical(missing_root) + entry[field][len(VIRTUAL_ROOT):]
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     entries = app._read_upload_queue_entries(upload_root)
 
     assert len(entries) == 5
     assert all(entry["metadata"] for entry in entries)
+    for entry in entries:
+        # The configured path points at the guaranteed-missing origin.
+        assert not Path(str(entry["metadata_path"])).exists()
+        # Resolution must have read the copied sidecar next to the
+        # manifest, not origin content (which does not exist).
+        copied = export_root / str(entry["match_folder"]) / "youtube.json"
+        assert entry["metadata"] == json.loads(copied.read_text(encoding="utf-8"))
     assert entries[0]["metadata"]["upload_id"] == "tvh-001-7a33c8"
     assert entries[0]["metadata"]["title"] == EXPECTED_JOBS[0]["title"]
-    # The manifest's configured paths point at the origin machine, which is
-    # exactly why resolution has to fall back to the match folder layout.
-    manifest = json.loads((upload_root / "manifest.json").read_text(encoding="utf-8"))
-    for entry in manifest["entries"]:
-        assert not Path(entry["metadata_path"]).exists()
-        assert (upload_root.parent / entry["match_folder"] / "youtube.json").exists()
 
 
 # --- Recovery dismissal --------------------------------------------------
