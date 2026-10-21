@@ -26,17 +26,24 @@ Fixtures
     clip ``.mp4`` files are intentionally absent (metadata-only export;
     clips belong in ``_youtube_uploads/``, never in match folders).
 
+Controller behavior
+-------------------
+The checks that exercise the legacy controller (export planning,
+sidecar and manifest writers, write-target containment, relocation
+resolution, recovery dismissal) run in
+``tests/_legacy_controller_subprocess.py``, launched by
+``test_legacy_controller_checks_leave_no_import_leakage``. The leading
+underscore keeps ordinary pytest from collecting the driver, and the
+parent process never imports the controller or the GUI stubs.
+
 Do not regenerate or edit the golden tree without a reviewed decision
 recorded in docs/full-stack-progress.md.
 """
 
-import builtins
 import hashlib
 import json
-import os
-import shutil
+import subprocess
 import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -47,7 +54,6 @@ FIXTURES = Path(__file__).parent / "fixtures" / "migration"
 LEGACY_PROJECT = FIXTURES / "legacy_project.tvh.json"
 GOLDEN_EXPORT = FIXTURES / "golden_export"
 VIRTUAL_ROOT = "C:/exports/basement-brawl-7"
-RECOVERY_CONTENT = "stale-recovery-content\n"
 
 EVENT_NAME = "Basement Brawl #7 (CAFÉ EDITION)"
 
@@ -123,79 +129,12 @@ def _legacy_project_state() -> ProjectState:
     return ProjectState.from_dict(_legacy_project_raw())
 
 
-def _make_controller(app_module, state: ProjectState):
-    """Controller instance without GUI construction (legacy test pattern)."""
-    app = app_module.TekkenVodHelperApp.__new__(app_module.TekkenVodHelperApp)
-    app.project_state = state
-    app.loading_form = False
-    app.log_messages = []
-    app.log = app.log_messages.append
-    app._thread_log = app.log_messages.append
-    return app
-
-
-def _install_headless_gui_stubs() -> list:
-    """Register minimal tkinter/customtkinter stand-ins on headless hosts.
-
-    ``app.py`` imports tkinter at module level even for the UI-independent
-    controller methods these tests exercise. Where a real Tk installation
-    exists the real modules are used and nothing is installed. The
-    stand-ins are import-time placeholders only: no test constructs a
-    widget or calls into tkinter. Returns the sys.modules keys added so
-    the fixture can restore the previous import state.
-    """
-    try:
-        import tkinter  # noqa: F401
-
-        return []
-    except ImportError:
-        pass
-
-    class _Stub:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def __call__(self, *args, **kwargs):
-            return self
-
-        def __getattr__(self, name):
-            return _Stub()
-
-    def _module(name, **attrs):
-        mod = types.ModuleType(name)
-        mod.__getattr__ = lambda item: _Stub()  # PEP 562 fallback
-        for key, value in attrs.items():
-            setattr(mod, key, value)
-        sys.modules[name] = mod
-        return mod
-
-    added = ["tkinter", "tkinter.ttk", "tkinter.filedialog", "tkinter.messagebox", "customtkinter"]
-    tk = _module("tkinter", Tk=type("Tk", (), {"__init__": lambda self, *a, **k: None}))
-    for sub in ("ttk", "filedialog", "messagebox"):
-        setattr(tk, sub, _module("tkinter." + sub))
-    # app.py selects AppWindow = ctk.CTk (lowercase t, the real
-    # customtkinter export) whenever customtkinter imports; provide exactly
-    # that attribute so the controller class can be defined.
-    _module("customtkinter", CTk=type("CTk", (), {"__init__": lambda self, *a, **k: None}))
-    return added
-
-
-@pytest.fixture(scope="module")
-def legacy_app():
-    """Import the legacy controller, restoring import state afterwards."""
-    added = _install_headless_gui_stubs()
-    try:
-        from tekken_vod_helper import app
-    except Exception:
-        for key in added:
-            sys.modules.pop(key, None)
-        raise
-    try:
-        yield app
-    finally:
-        sys.modules.pop("tekken_vod_helper.app", None)
-        for key in added:
-            sys.modules.pop(key, None)
+# The legacy controller behavior checks run in the isolated subprocess
+# driver (tests/_legacy_controller_subprocess.py); the parent process
+# never imports the controller or the GUI stubs. The driver installs the
+# stubs only on headless hosts and restores every module and package
+# attribute it touched, verified by before/after import-state snapshots
+# (see test_legacy_controller_checks_leave_no_import_leakage below).
 
 
 # --- Representative legacy project -------------------------------------
@@ -417,27 +356,11 @@ def test_golden_manifest_lists_all_jobs_with_origin_paths():
     # state, not behavior, so it is not asserted here.
 
 
-# --- Legacy controller behavior against the same literals ---------------
-
-
-def test_legacy_export_planning_reproduces_golden_plan(legacy_app):
-    app = _make_controller(legacy_app, _legacy_project_state())
-
-    jobs = app._build_export_jobs(VIRTUAL_ROOT)
-
-    planned = [
-        {
-            "index": job.index,
-            "upload_id": job.upload_id,
-            "folder_name": job.folder_name,
-            "start": job.start,
-            "end": job.end,
-            "clip_name": Path(job.clip_path).name,
-            "title": app._upload_title(job.match),
-        }
-        for job in jobs
-    ]
-    assert planned == EXPECTED_JOBS
+# --- Shared helpers for the isolated controller checks ------------------
+#
+# The controller behavior checks themselves run in the subprocess driver;
+# it imports these helpers so both processes share the same comparison
+# semantics.
 
 
 def _canonical(value) -> str:
@@ -463,48 +386,6 @@ def _sidecar_write_procedure(app, export_root: Path) -> None:
         app._write_upload_sidecars(job)
 
 
-def test_sidecar_writer_targets_stay_under_tmp_path(legacy_app, tmp_path, monkeypatch):
-    """F1 regression: the writer tests must not depend on the chdir trick.
-
-    VIRTUAL_ROOT describes the origin machine as fixture data. It is a
-    relative path on POSIX, so changing the process cwd to tmp_path
-    accidentally contains the writes on this host. Under the
-    platform-independent Windows path parser it is an absolute path
-    (C:\\exports\\...), so the same procedure on the primary release
-    platform creates or overwrites files outside tmp_path. This
-    regression records every file target the writers open and requires
-    that the root the jobs were built from is not absolute on Windows
-    and that no target stays under tmp_path or embeds the origin path.
-    """
-    recorded = []
-    real_open = builtins.open
-
-    def recording_open(file, *args, **kwargs):
-        recorded.append(os.fspath(file))
-        return real_open(file, *args, **kwargs)
-
-    real_write_text = Path.write_text
-
-    def recording_write_text(self, data, *args, **kwargs):
-        recorded.append(str(self))
-        return real_write_text(self, data, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "open", recording_open)
-    monkeypatch.setattr(Path, "write_text", recording_write_text)
-
-    controller = _make_controller(legacy_app, _legacy_project_state())
-    export_root = tmp_path / "export"
-    _sidecar_write_procedure(controller, export_root)
-
-    assert recorded, "sidecar writers opened no files"
-    for target in recorded:
-        # Every write target stays under tmp_path on every platform,
-        # even though the fixture data carries Windows-style origin
-        # paths (C:/...), which must remain data only.
-        assert Path(target).is_relative_to(tmp_path), target
-        assert VIRTUAL_ROOT not in _canonical(target), target
-
-
 def _assert_json_sidecar(generated: Path, golden: Path, export_root: Path, path_fields: set) -> None:
     """Compare a generated JSON sidecar with its fixed golden semantically.
 
@@ -527,139 +408,38 @@ def _assert_json_sidecar(generated: Path, golden: Path, export_root: Path, path_
         assert value == expected, (key, value, expected)
 
 
-def test_legacy_sidecar_writers_reproduce_golden_files(legacy_app, tmp_path):
-    app = _make_controller(legacy_app, _legacy_project_state())
-    export_root = tmp_path / "export"
-    _sidecar_write_procedure(app, export_root)
-    for job in EXPECTED_JOBS:
-        generated_dir = export_root / job["folder_name"]
-        golden_dir = GOLDEN_EXPORT / job["folder_name"]
-        _assert_json_sidecar(
-            generated_dir / "match.json",
-            golden_dir / "match.json",
-            export_root,
-            {"clip_path"},
-        )
-        _assert_json_sidecar(
-            generated_dir / "youtube.json",
-            golden_dir / "youtube.json",
-            export_root,
-            {"video_path", "thumbnail_path"},
-        )
-        for name in ("title.txt", "description.txt"):
-            # Universal-newline decode: exact text and the single
-            # trailing newline must survive even if a platform writer
-            # emits CRLF.
-            generated_text = (generated_dir / name).read_text(encoding="utf-8")
-            golden_text = (golden_dir / name).read_text(encoding="utf-8")
-            assert generated_text == golden_text, name
-            assert generated_text.endswith("\n") and not generated_text.endswith("\n\n"), name
+# --- Isolated controller behavior checks (subprocess driver) ------------
 
 
-def test_relocated_golden_manifest_resolves_sidecars_by_match_folder(legacy_app, tmp_path):
-    app = _make_controller(legacy_app, _legacy_project_state())
-    export_root = tmp_path / "export"
-    upload_root = export_root / "_youtube_uploads"
-    shutil.copytree(GOLDEN_EXPORT, export_root)
-    manifest_path = upload_root / "manifest.json"
-
-    # Make the origin references deterministic on every host: point the
-    # temporary manifest's origin paths at a root under tmp_path that is
-    # guaranteed to be missing. Resolution then has no origin content to
-    # find and must fall back to the match folder layout.
-    missing_root = tmp_path / "origin-missing"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest["upload_directory"] = _canonical(missing_root) + "/_youtube_uploads"
-    for entry in manifest["entries"]:
-        for field in ("video_path", "metadata_path", "thumbnail_path", "title_path", "description_path"):
-            entry[field] = _canonical(missing_root) + entry[field][len(VIRTUAL_ROOT):]
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-
-    entries = app._read_upload_queue_entries(upload_root)
-
-    assert len(entries) == 5
-    assert all(entry["metadata"] for entry in entries)
-    for entry in entries:
-        # The configured path points at the guaranteed-missing origin.
-        assert not Path(str(entry["metadata_path"])).exists()
-        # Resolution must have read the copied sidecar next to the
-        # manifest, not origin content (which does not exist).
-        copied = export_root / str(entry["match_folder"]) / "youtube.json"
-        assert entry["metadata"] == json.loads(copied.read_text(encoding="utf-8"))
-    assert entries[0]["metadata"]["upload_id"] == "tvh-001-7a33c8"
-    assert entries[0]["metadata"]["title"] == EXPECTED_JOBS[0]["title"]
+DRIVER_SCRIPT = Path(__file__).parent / "_legacy_controller_subprocess.py"
 
 
-# --- Recovery dismissal --------------------------------------------------
+def test_legacy_controller_checks_leave_no_import_leakage():
+    """F2 regression: legacy controller checks must leave no import state.
 
-
-def _recovery_app(legacy_app, state, tmp_path):
-    app = _make_controller(legacy_app, state)
-    app.project_path = None
-    app.temporary_project_path = tmp_path / "recovery.tvh.json"
-    app.temporary_project_dismissed_path = tmp_path / "recovery.tvh.json.deleted"
-    app.temporary_project_dismissed = False
-    app.temporary_project_after_id = None
-    return app
-
-
-def test_recovery_dismissal_renames_copy_and_marks_deleted(legacy_app, tmp_path):
-    app = _recovery_app(legacy_app, _legacy_project_state(), tmp_path)
-    app.temporary_project_path.write_text(RECOVERY_CONTENT, encoding="utf-8")
-    app._temporary_project_recovery_choice = lambda: "delete"
-
-    app._offer_temporary_project_recovery()
-
-    assert not app.temporary_project_path.exists()
-    assert app.temporary_project_dismissed_path.read_text(encoding="utf-8") == RECOVERY_CONTENT
-    assert app.temporary_project_dismissed
-    assert app.log_messages[-1] == "Marked recovery copy deleted: {}".format(app.temporary_project_dismissed_path)
-
-
-def test_recovery_skip_keeps_copy_untouched(legacy_app, tmp_path):
-    app = _recovery_app(legacy_app, _legacy_project_state(), tmp_path)
-    app.temporary_project_path.write_text(RECOVERY_CONTENT, encoding="utf-8")
-    app._temporary_project_recovery_choice = lambda: "skip"
-
-    app._offer_temporary_project_recovery()
-
-    assert app.temporary_project_path.read_text(encoding="utf-8") == RECOVERY_CONTENT
-    assert not app.temporary_project_dismissed_path.exists()
-    assert not app.temporary_project_dismissed
-    assert app.log_messages == []
-
-
-def test_dismissed_recovery_is_not_rewritten_by_save_tick(legacy_app, tmp_path):
-    app = _recovery_app(legacy_app, _legacy_project_state(), tmp_path)
-    app.temporary_project_dismissed_path.write_text(RECOVERY_CONTENT, encoding="utf-8")
-    app.temporary_project_dismissed = True
-    app.after = lambda interval_ms, callback: "scheduled-{}".format(interval_ms)
-    app.after_cancel = lambda after_id: None
-
-    app._save_temporary_project()
-
-    assert not app.temporary_project_path.exists()
-    assert app.temporary_project_dismissed_path.read_text(encoding="utf-8") == RECOVERY_CONTENT
-    # The periodic save is rescheduled even when dismissed; only the write
-    # is suppressed.
-    assert app.temporary_project_after_id == "scheduled-30000"
-    assert app.log_messages == []
-
-
-def test_successful_project_save_removes_recovery_copies(legacy_app, tmp_path):
-    app = _recovery_app(legacy_app, _legacy_project_state(), tmp_path)
-    app.temporary_project_path.write_text(RECOVERY_CONTENT, encoding="utf-8")
-    app.temporary_project_dismissed_path.write_text(RECOVERY_CONTENT, encoding="utf-8")
-    app.temporary_project_dismissed = True
-    app.project_path = tmp_path / "saved.tvh.json"
-    app.apply_match_details = lambda show_errors=False: None
-    app._sync_paths_to_state = lambda: None
-
-    app._save_project_to(app.project_path)
-
-    saved = json.loads(app.project_path.read_text(encoding="utf-8"))
-    assert saved["event_name"] == EVENT_NAME
-    assert not app.temporary_project_path.exists()
-    assert not app.temporary_project_dismissed_path.exists()
-    assert not app.temporary_project_dismissed
-    assert app.log_messages[-1] == "Saved project: {}".format(app.project_path)
+    The behavior checks (export planning, sidecar and manifest writers,
+    write-target containment, relocation resolution, recovery dismissal)
+    run in a dedicated subprocess that installs the GUI stubs only where
+    needed and restores every module and package attribute it touched,
+    including pre-existing identities and transitive Pillow/Tk imports.
+    That subprocess snapshots the relevant import state before and after
+    the checks — including a deliberate failure-path probe whose failure
+    must not skip the restore — and fails on any residue. The parent
+    pytest process never imports the legacy controller or GUI stubs, so
+    no later test can depend on stub leakage. This supplies test
+    isolation only; it does not claim headless production support.
+    """
+    result = subprocess.run(
+        [sys.executable, str(DRIVER_SCRIPT)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert result.returncode == 0, "driver report:\n%s\nstderr:\n%s" % (result.stdout, result.stderr)
+    report = json.loads(result.stdout)
+    assert report["clean"], report
+    for name, check in report["checks"].items():
+        if check.get("expected_failure"):
+            assert not check["passed"], "failure-path probe unexpectedly passed: %s" % name
+        else:
+            assert check["passed"], "%s failed:\n%s" % (name, check.get("error", ""))

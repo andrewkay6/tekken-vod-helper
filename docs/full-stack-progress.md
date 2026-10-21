@@ -164,6 +164,106 @@ Decisions:
   paths stay data.
 - Goldens not regenerated; production code untouched.
 
+### F2 — headless stub import isolation (subprocess driver)
+
+Findings (review-confirmed, reproduced here in a fresh interpreter):
+- The module-scoped legacy_app fixture's teardown removed only the
+  selected sys.modules entries. After the 17 packet 00 tests finished,
+  the fresh-process probe found the controller left behind as the
+  tekken_vod_helper.app package attribute, tekken_vod_helper.thumbnails
+  and every transitive import (PIL.*, vlc, stdlib, all
+  tekken_vod_helper submodules) still cached in sys.modules, and
+  PIL.ImageTk still referencing the stub tkinter after the stub was
+  popped from sys.modules. On Tk-capable hosts the teardown also
+  unconditionally removed a pre-existing real controller entry instead
+  of restoring prior state. These effects make later imports/tests
+  order-dependent and can conceal the headless-import problem packet 01
+  is supposed to expose.
+
+Red regression (recorded):
+- New test_legacy_controller_checks_leave_no_import_leakage drove the
+  fixture setup/teardown logic in a fresh interpreter, snapshotting
+  sys.modules identities, the tekken_vod_helper.app package attribute,
+  and PIL.ImageTk's tkinter reference before and after (happy path and
+  a failure path where the behavior check raises).
+  Pre-fix result:
+  FAILED tests/test_migration_fixtures.py::test_legacy_controller_checks_leave_no_import_leakage
+  report["clean"] was false; happy_path issues:
+  - modules left behind: PIL, PIL.ExifTags, PIL.GimpGradientFile,
+    PIL.GimpPaletteFile, PIL.Image, PIL.ImageColor, PIL.ImageDraw,
+    PIL.ImageFile, PIL.ImageFont, PIL.ImageMode, PIL.ImageOps,
+    PIL.ImagePalette, PIL.ImageText, PIL.ImageTk, PIL.PaletteFile,
+    PIL.TiffTags, PIL._binary, PIL._deprecate, PIL._imaging,
+    PIL._imagingft, PIL._typing, PIL._util, PIL._version, _ctypes,
+    _heapq, _queue, _socket, _ssl, array, base64, ctypes,
+    ctypes._endian, ctypes._layout, ctypes.util, ctypes.wintypes,
+    difflib, email.*, heapq, http, http.client, http.server,
+    ipaddress, mimetypes, queue, quopri, socket, socketserver, ssl,
+    sysconfig, tekken_vod_helper.ffmpeg_tools,
+    tekken_vod_helper.obs_client, tekken_vod_helper.overlay_server,
+    tekken_vod_helper.startgg_client,
+    tekken_vod_helper.thumbnails, tekken_vod_helper.util,
+    tekken_vod_helper.windows_credentials,
+    tekken_vod_helper.youtube_client, urllib, urllib.*, vlc
+  - package attribute tekken_vod_helper.app left behind
+  - PIL.ImageTk now references a tkinter module that was absent before
+  (failure_path issues were relative to the already-dirty state left
+  by the first scenario, so they listed no new residue.)
+
+Changes:
+- New tests/_legacy_controller_subprocess.py: dedicated subprocess
+  driver (leading underscore, so ordinary pytest never collects it; the
+  controller is imported only at driver run time, never at module
+  import time in the parent process). It runs all legacy controller
+  behavior checks (export planning, sidecar writers, F1 write-target
+  regression, relocation resolution, the four recovery checks),
+  installs GUI stubs only on hosts without tkinter, snapshots the
+  relevant import/package-attribute state before and after (including a
+  deliberate failure-path probe that runs first and must fail without
+  skipping the restore), restores every module and package attribute it
+  touched (pre-existing identities preserved), and prints a JSON report;
+  exit code 0 iff clean.
+- tests/test_migration_fixtures.py: the in-process legacy_app fixture,
+  stub installer, _make_controller, _recovery_app, RECOVERY_CONTENT,
+  and all eight controller tests (including the F1 regression) moved
+  into the driver; pure model/fixture tests stay in the ordinary pytest
+  process. The F2 regression test now launches the driver and asserts
+  the report is clean (no state residue), every behavior check passed,
+  and the failure-path probe failed as expected. No global Tk stub in
+  conftest; the three tkinter-blocked modules keep their baseline
+  collection failures.
+
+Targeted/affected checks:
+- .venv/bin/python tests/_legacy_controller_subprocess.py
+  -> exit 0; report clean, state_issues empty, 8 behavior checks
+  passed, probe failed as expected.
+- .venv/bin/python -m pytest tests/test_migration_fixtures.py -v
+  -> 11 passed (10 pure fixture/model tests + 1 subprocess driver test).
+- Baseline (3 tkinter-blocked modules ignored):
+  2 failed, 186 passed, 1 skipped, 2 xfailed, 11 subtests passed.
+  (193 - 8 controller tests moved to the driver + 1 driver test.)
+- git diff --check -> clean.
+- pytest --collect-only over tests/ does not collect the driver.
+
+Manual platform evidence:
+- On this headless host the driver uses the stubs and the snapshots
+  prove no residue; on a Tk-capable host the driver would use the real
+  modules and the same snapshot logic preserves pre-existing
+  identities. No native Windows run (pending, as F1).
+
+Decisions:
+- Subprocess isolation was chosen over full in-process restore (the
+  review's recommendation): the controller's transitive graph (PIL,
+  vlc, stdlib, all submodules) is easy to miss, and the parent process
+  now never imports the controller at all.
+- This supplies test isolation only; it does not claim headless
+  production support (that is packet 01's scope).
+- The driver file is the single new helper under tests/ allowed by the
+  review write allowlist; the focused regression test lives in
+  tests/test_migration_fixtures.py.
+
+Commits so far: F1 = 37c1149. F2 pending record, F3 pending record.
+
 Next packet and its exact read/write scope:
   Packet 01 — headless thumbnail imports and dependency boundary.
   Read: tekken_vod_helper/thumbnails.py (whole), tekken_vod_helper/app.py
