@@ -15,7 +15,13 @@ failure-path probe — and reports any residue, so an incomplete
 cleanup fails the run instead of hiding.
 
 Usage:
-    python tests/_legacy_controller_subprocess.py
+    python tests/_legacy_controller_subprocess.py [--sabotage-manifest-writer]
+
+--sabotage-manifest-writer replaces
+TekkenVodHelperApp._write_youtube_manifest with a no-op in this driver
+process only (F3 acceptance probe): the manifest characterization
+check must then fail, proving the suite actually invokes the real
+writer.
 
 Prints a JSON report on stdout:
     {"clean": bool,
@@ -280,6 +286,52 @@ def _check_sidecar_writer_targets(controller, workdir: Path) -> None:
         assert VIRTUAL_ROOT not in _canonical(target), target
 
 
+def _check_manifest_writer(controller, workdir: Path) -> None:
+    """F3: the real _write_youtube_manifest output must match the golden.
+
+    Jobs are rooted in the temporary workdir; the complete JSON output
+    is compared against the fixed golden manifest using the same
+    narrowly scoped path translation as the sidecar checks. Version,
+    upload root, entry order/count, IDs, filenames, folders and every
+    sidecar reference are asserted; the IDs/filenames/folders are
+    additionally checked against the independently specified literals.
+    """
+    app = _make_controller(controller, _legacy_project_state())
+    export_root = workdir / "export"
+    jobs = app._build_export_jobs(str(export_root))
+    app._write_youtube_manifest(jobs, export_root)
+
+    generated = json.loads(
+        (export_root / "_youtube_uploads" / "manifest.json").read_text(encoding="utf-8")
+    )
+    golden = json.loads((GOLDEN_EXPORT / "_youtube_uploads" / "manifest.json").read_text(encoding="utf-8"))
+
+    assert generated["version"] == golden["version"] == 1
+    root = _canonical(export_root)
+    # Upload root: the generated value is owned by the temporary export
+    # root and translates to the canonical fixture root.
+    assert _canonical(generated["upload_directory"]).startswith(root + "/"), generated["upload_directory"]
+    assert (
+        VIRTUAL_ROOT + _canonical(generated["upload_directory"])[len(root):]
+        == golden["upload_directory"]
+    )
+    # Entry order and count (fixed golden values).
+    assert len(generated["entries"]) == len(golden["entries"]) == 5
+    path_fields = {"video_path", "metadata_path", "thumbnail_path", "title_path", "description_path"}
+    for position, (entry, expected) in enumerate(zip(generated["entries"], golden["entries"]), start=1):
+        literal = EXPECTED_JOBS[position - 1]
+        assert set(entry) == set(expected)
+        assert entry["upload_id"] == expected["upload_id"] == literal["upload_id"]
+        assert entry["video_file"] == expected["video_file"] == literal["clip_name"]
+        assert entry["match_folder"] == expected["match_folder"] == literal["folder_name"]
+        for field in sorted(expected):
+            value = entry[field]
+            if field in path_fields:
+                assert _canonical(value).startswith(root + "/"), (field, value)
+                value = VIRTUAL_ROOT + _canonical(value)[len(root):]
+            assert value == expected[field], (field, value, expected[field])
+
+
 def _check_relocated_manifest(controller, workdir: Path) -> None:
     app = _make_controller(controller, _legacy_project_state())
     export_root = workdir / "export"
@@ -384,6 +436,7 @@ CHECKS = {
     "export_planning_reproduces_golden_plan": _check_export_planning,
     "sidecar_writers_reproduce_golden_files": _check_sidecar_writers,
     "sidecar_writer_targets_stay_under_tmp_path": _check_sidecar_writer_targets,
+    "manifest_writer_reproduces_golden_manifest": _check_manifest_writer,
     "relocated_manifest_resolves_sidecars_by_match_folder": _check_relocated_manifest,
     "recovery_dismissal_renames_copy_and_marks_deleted": _check_recovery_dismissal,
     "recovery_skip_keeps_copy_untouched": _check_recovery_skip,
@@ -393,6 +446,7 @@ CHECKS = {
 
 
 def main() -> int:
+    sabotage_manifest_writer = "--sabotage-manifest-writer" in sys.argv[1:]
     base = Path(tempfile.mkdtemp(prefix="tvh-legacy-driver-"))
     report = {"clean": False, "state_issues": [], "checks": {}}
     try:
@@ -409,6 +463,13 @@ def main() -> int:
         _restore_state(before)
         _finish(report)
         return 1
+    if sabotage_manifest_writer:
+        # F3 acceptance probe: the manifest characterization check must
+        # fail when the writer does nothing. The patch lives only in
+        # this driver process and is removed with it.
+        controller.TekkenVodHelperApp._write_youtube_manifest = (
+            lambda self, jobs, output_root: None
+        )
     try:
         for name, check in CHECKS.items():
             workdir = base / name.replace("__", "-")

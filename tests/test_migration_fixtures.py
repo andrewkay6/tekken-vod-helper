@@ -443,3 +443,28 @@ def test_legacy_controller_checks_leave_no_import_leakage():
             assert not check["passed"], "failure-path probe unexpectedly passed: %s" % name
         else:
             assert check["passed"], "%s failed:\n%s" % (name, check.get("error", ""))
+
+
+def test_manifest_writer_characterization_catches_sabotage():
+    """F3 regression: the suite must actually exercise the manifest writer.
+
+    Running the isolated checks with _write_youtube_manifest replaced
+    by a no-op (in the driver process only) must fail the manifest
+    characterization check. If the suite never invokes the writer, the
+    sabotage goes undetected — no manifest check exists in the report —
+    and this regression fails.
+    """
+    result = subprocess.run(
+        [sys.executable, str(DRIVER_SCRIPT), "--sabotage-manifest-writer"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    report = json.loads(result.stdout)
+    check = report["checks"].get("manifest_writer_reproduces_golden_manifest")
+    assert check is not None, (
+        "no manifest writer characterization check exists; a no-op "
+        "_write_youtube_manifest would go undetected. driver report:\n" + result.stdout
+    )
+    assert check["passed"] is False, "sabotage not caught: %s" % check
+    assert result.returncode == 1, result.stdout

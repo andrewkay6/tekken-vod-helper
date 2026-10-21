@@ -262,10 +262,91 @@ Decisions:
   review write allowlist; the focused regression test lives in
   tests/test_migration_fixtures.py.
 
-Commits so far: F1 = 37c1149. F2 pending record, F3 pending record.
+### F3 — actual manifest writer golden-output coverage
 
-Next packet and its exact read/write scope:
+Findings (review-confirmed, reproduced here):
+- The packet 00 suite validated the stored manifest and invoked the
+  live sidecar writers, but never invoked _write_youtube_manifest. A
+  regression in the actual manifest writer was invisible: replacing
+  it with a no-op (review probe, then the F3 sabotage probe below)
+  left all characterization tests green.
+
+Red regression (recorded):
+- New test_manifest_writer_characterization_catches_sabotage ran the
+  isolated driver with --sabotage-manifest-writer and required a
+  manifest_writer_reproduces_golden_manifest check that fails under
+  the sabotage.
+  Pre-fix result:
+  FAILED tests/test_migration_fixtures.py::test_manifest_writer_characterization_catches_sabotage
+  assert None is not None — the driver report contained no manifest
+  writer characterization check (the driver ignored the unknown flag
+  and exited clean), so a no-op writer would go undetected.
+
+Changes:
+- tests/_legacy_controller_subprocess.py:
+  - New manifest_writer_reproduces_golden_manifest check: invokes the
+    real _write_youtube_manifest with jobs rooted in the temporary
+    workdir and compares its complete JSON output against the fixed
+    golden manifest using the same narrowly scoped path translation as
+    the sidecar checks (only the known path fields are translated from
+    the temporary root to the canonical fixture root, with ownership
+    asserted separately; every other field must match exactly).
+    Asserts version, upload root, entry order/count, upload IDs,
+    filenames, folders, and every sidecar reference; IDs/filenames/
+    folders are additionally checked against the independently
+    specified EXPECTED_JOBS literals.
+  - New --sabotage-manifest-writer flag: replaces
+    TekkenVodHelperApp._write_youtube_manifest with a no-op in the
+    driver process only (F3 acceptance probe); the manifest check must
+    then fail and the driver exits 1.
+- tests/test_migration_fixtures.py: the F3 regression (above) now
+  asserts the check exists, fails under the sabotage, and the driver
+  exits 1.
+
+Targeted/affected checks:
+- .venv/bin/python tests/_legacy_controller_subprocess.py
+  --sabotage-manifest-writer -> exit 1, clean false, manifest check
+  failed with FileNotFoundError (no-op writer wrote no manifest.json) —
+  the new check catches the sabotaged writer.
+- .venv/bin/python tests/_legacy_controller_subprocess.py
+  -> exit 0, clean true, state_issues empty, manifest check passed,
+  all 9 behavior checks green, probe failed as expected.
+- .venv/bin/python -m pytest tests/test_migration_fixtures.py -q
+  -> 12 passed (10 pure + driver + sabotage regression).
+- Baseline (3 tkinter-blocked modules ignored):
+  2 failed, 187 passed, 1 skipped, 2 xfailed, 11 subtests passed.
+  (186 + 1 new F3 regression.)
+- git diff --check -> clean.
+- Golden values untouched: the check compares against the checked-in
+  golden manifest; no expectation was weakened.
+
+Manual platform evidence:
+- None required beyond F1's pending native Windows validation.
+
+Decisions:
+- The no-op replacement (one of the two probes named in the review)
+  was codified as the driver flag so the acceptance is re-runnable;
+  the patch lives only in the driver process and is restored with it.
+
+Commits: F1 = 37c1149, F2 = 4fd1b99, F3 = this entry's commit.
+
+Baseline after all three fix subpackets (revised):
+  2 failed (unchanged pre-existing test_boundary_metadata.py
+  player-ordering failures), 187 passed, 1 skipped, 2 xfailed,
+  11 subtests passed. The 3 tkinter-blocked modules remain excluded
+  from the baseline run.
+
+Windows validation (F1/F2 scope): PENDING — no native Windows host on
+this machine. F1 is verified by platform-independent path semantics
+and write-target containment; F2 by fresh-process import-state
+snapshots. A Windows run of the baseline command is still required to
+close F1 fully.
+
+Next packet and its exact read/write scope (revised next step):
   Packet 01 — headless thumbnail imports and dependency boundary.
+  (Unchanged from the packet 00 entry below; the review fixes do not
+  alter packet 01's scope, and packet 01 must not be started by this
+  fix task.)
   Read: tekken_vod_helper/thumbnails.py (whole), tekken_vod_helper/app.py
   (import header plus Image/ImageTk use sites: _update_preview,
   _write_export_artifacts, the Image-is-None guards in export_clips /
