@@ -3,3 +3,5 @@
 # requirements-base.txt.
 -r requirements-base.txt
 pytest>=8,<9
+# Starlette's TestClient transport for the server tests (httpx is deprecated there).
+httpx2>=2.16,<3
