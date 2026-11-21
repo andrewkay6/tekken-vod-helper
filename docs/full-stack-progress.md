@@ -572,3 +572,139 @@ Next packet and its exact read/write scope:
   import contract it must keep passing), and the packet 02 brief in
   docs/full-stack-packets.md. Packet 01 is complete and is now represented by
   tests/test_headless_imports.py plus tekken_vod_helper/desktop/images.py.
+
+## Packet 02 — minimal API application and static build routing (2026-11-21)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. "One application, two
+  deliberate modes" is now implemented as one factory with two configurations:
+  with static_dir it serves the built frontend and the API, without it the same
+  application is API-only. No feature routes were added.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux), fastapi 0.165.0, starlette 1.10.0, uvicorn 0.54.0,
+  pydantic 2.14.4, pytest 8.4.2, httpx2 2.16.2 (Starlette TestClient transport).
+  No requirements file was touched; the owner pinned these.
+
+Packet/subpacket:
+  02 (whole packet; no subpackets).
+
+Prerequisites and input commits:
+  Packets 00, 00-F1..F3, 01 and the 2026-11-21 resync, all recorded above.
+  Source copy at 5976c96 ("Imported pinned source baseline").
+
+Test-contract commit and expected red result:
+  No commit is made by this task (the owner reviews and applies).
+  tests/server/test_boot.py was written first, 170 checks. Red run before
+  implementation:
+    ERROR tests/server/test_boot.py
+    ModuleNotFoundError: No module named 'tekken_vod_helper.server'
+  — i.e. it fails for the missing package, not for syntax or an unrelated import.
+  First green-shaping fix: the shared error helper originally parsed a body for
+  HEAD answers, which HTTP forbids; HEAD is now held to status + declared JSON
+  content type, and every other method to the full ErrorBody shape.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+Targeted/affected checks and results:
+  - python3 -m pytest -q -p no:cacheprovider tests/server/test_boot.py
+    -> 170 passed.
+  - Owner check (_sandbox_checks/fullstack_check.py, hash-verified, fixed test
+    set: tests/server plus the packet 00/01 regression modules) -> 300 passed.
+  - Behavior-removal verification: 30 sabotage probes were applied one at a time
+    to tekken_vod_helper/server/{app,__main__}.py (drop the /api branch of the
+    fallback, remove the 405/422/500 handlers, run cleanups in order or twice or
+    stop at the first failure, skip the writable/index/manifest validations,
+    remove the assets mount or root it at the build directory, drop no-cache,
+    return index.html for a POST, add a module-level app, add a feature route,
+    re-enable /docs and /openapi.json, loosen the Health payload, import tkinter
+    or tekken_vod_helper.app, bind 0.0.0.0, enable reload, workers=4, change the
+    exit code, re-raise the StartupError, add --host, change the default port).
+    Every probe turned at least one test red; two of them exposed real test
+    weaknesses that were then fixed in the test file (the exactly-once cleanup
+    check re-entered a second application instead of the same one, and the
+    missing-asset check needed the "mount removed" probe to be meaningful).
+    Both server modules were restored byte-identical afterwards (diff verified)
+    and the suite re-run green.
+
+Manual platform evidence:
+  None required (no GUI, no media, no socket is bound by the tests: uvicorn.run is
+  captured, and the only real processes started are fresh interpreters for the
+  blocked-import and entry-point checks). Native Windows evidence stays PENDING
+  from packets 00/01.
+
+Baseline exceptions (unchanged/resolved/new):
+  - Unchanged: the 2 pre-existing tests/test_boundary_metadata.py player-ordering
+    failures on other hosts, and the tkinter collection failures for
+    test_app_export_jobs.py / test_overlay_integration.py /
+    test_project_recovery.py on hosts without tkinter; on this host all three
+    collect and pass, and the owner check includes them.
+  - Unchanged: many other repository tests need ignored build/ data absent from
+    this snapshot. Not touched, per the packet limits.
+  - New: none. tests/test_headless_imports.py still passes (39 checks), and the
+    new subpackage does not enter its boundary_*.py discovery glob.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. retryable is only pinned by the contract for internal_error (false). Chosen
+     here and tested: frontend_not_built (503) is retryable, not_found,
+     method_not_allowed, invalid_request and internal_error are not.
+  2. The contract defines GET/HEAD on a non-/api path as index.html but says
+     nothing about other methods when a build exists. Chosen and tested: JSON
+     not_found 404, so no non-/api method can ever receive HTML or a 501-style gap.
+  3. ErrorBody.details for invalid_request carries {"errors": [{"loc", "type"}]}
+     only. Pydantic's msg is deliberately dropped because it can echo the rejected
+     value; the plan forbids credentials or exception text in responses. The
+     offending field location survives, which is what the UI needs.
+  4. FastAPI's /docs, /redoc and /openapi.json had to be switched off: they are
+     non-/api GET paths that would answer with their own HTML/schema instead of the
+     contract's index.html. Recorded because it removes the interactive API docs
+     until a later packet decides where they may live.
+  5. A build with index.html but no assets/ directory is accepted (the startup
+     contract validates only index.html); /assets/* then answers 404 rather than
+     500, which needed the asset StaticFiles subclass to skip its config check.
+  6. HEAD answers carry no body, so "every method returns ErrorBody" is verified
+     for HEAD as status + declared application/json (never text/html).
+  7. The status-to-code table owns only 404/405/422/500/503; anything else falls
+     back to internal_error (>=500) or invalid_request. The contract froze no code
+     for a future 409 conflict, so none was invented: packet 09 extends the table.
+  8. docs/full-stack-plan.md says picking the requires-python floor "is a packet 02
+     decision that needs a real run against it". The run happened (3.13.5) but
+     there is no file to declare it in: packet 01 rejected pyproject.toml as a
+     second source of truth, and this packet's write allowlist contains no
+     packaging file. The floor is recorded here as 3.13-verified and left as an
+     explicit decision for packet 23 (distribution) or an owner edit.
+  9. create_app validates data_dir and never creates or writes to it; nothing uses
+     it yet, which is why no runtime directory is made. No application state is
+     module-global: two applications from the same settings keep separate instance
+     ids, build ids and cleanup registries (tested).
+  10. app.state exposes exactly add_cleanup as the contract requires; instance and
+      build ids travel only in the health response, so no undeclared state surface
+      was created.
+
+Decisions or blockers:
+  1. The SPA/api boundary is enforced in two places on purpose: the router's
+      default handler (only reached when nothing matched, which is what keeps a
+      wrong method on a real route a 405 instead of a shadowed 404) and the
+      exception handlers for 404/405/422. A catch-all /api route was rejected
+      because it would swallow method mismatches on real routes.
+  2. Unhandled exceptions are answered by a small ASGI middleware outside
+      Starlette's ExceptionMiddleware rather than an Exception handler, so the
+      JSON body is guaranteed without depending on the server re-raising, while
+      the traceback still reaches the log and a half-started response is left to
+      the server.
+  3. Path containment is delegated to Starlette StaticFiles (normalised relative
+      paths, rejected absolute paths, commonpath check) rather than re-implemented,
+      and the SPA fallback never joins a client path to the filesystem: index.html
+      is a fixed path, so it has no traversal surface.
+  4. No feature routes, no security/session handling, no jobs: all packet 03+.
+
+Next packet and its exact read/write scope:
+  Packet 03 — local session and filesystem policy. Reads this file's packet 02
+  entry, tekken_vod_helper/server/app.py (the factory, the /api boundary and the
+  ErrorBody contract it must keep), docs/full-stack-plan.md ("Security and
+  integrations that affect the architecture"), and tests/server/test_boot.py.
+  Write: tekken_vod_helper/server/security.py, tekken_vod_helper/services/files.py,
+  route wiring, tests/server/test_access.py, plus this ledger. Packet 02 is
+  complete and is represented by tekken_vod_helper/server/ (four files) and
+  tests/server/test_boot.py.

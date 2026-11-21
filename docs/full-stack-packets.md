@@ -72,7 +72,7 @@ architecture, including MKV/proxy experiments using standalone FFmpeg commands.
 Publish measured findings in `docs/full-stack-media-spike.md`. Resolve shell and
 playback strategy here before starting Gate B; delete experimental UI later.
 
-**Stream-first option (owner decision, 2026-11-21).** The reason this migration
+**Stream-first option (for the owner to decide).** The reason this migration
 exists is to run a live event: scoreboard, OBS overlay and start.gg. Packets 16–18
 (overlay/OBS, start.gg, the Live screen) are currently sequenced after Gate B
 because they depend on packet 09's project/revision API. They do not depend on the
