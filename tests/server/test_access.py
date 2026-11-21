@@ -466,6 +466,10 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
         "/api/v1/files/roots",
         "/api/v1/files/grants",
         "/api/v1/files/grants/{grant_id}",
+        "/api/v1/jobs",
+        "/api/v1/jobs/{job_id}",
+        "/api/v1/jobs/{job_id}/log",
+        "/api/v1/jobs/{job_id}/cancel",
         "/assets",
     }
     assert routes["/api/v1/session"] == ["GET"]
@@ -473,6 +477,11 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
     assert routes["/api/v1/files/roots"] == ["GET"]
     assert routes["/api/v1/files/grants"] == ["POST"]
     assert routes["/api/v1/files/grants/{grant_id}"] == ["GET"]
+    # Packet 10: job reads and cancellation only; submission arrives with feature packets.
+    assert routes["/api/v1/jobs"] == ["GET"]
+    assert routes["/api/v1/jobs/{job_id}"] == ["GET"]
+    assert routes["/api/v1/jobs/{job_id}/log"] == ["GET"]
+    assert routes["/api/v1/jobs/{job_id}/cancel"] == ["POST"]
 
 
 def test_no_feature_route_or_path_addressed_reader_is_registered(data_dir, vault):
@@ -480,7 +489,6 @@ def test_no_feature_route_or_path_addressed_reader_is_registered(data_dir, vault
     for family in (
         "/api/v1/project",
         "/api/v1/media",
-        "/api/v1/job",
         "/api/v1/overlay",
         "/api/v1/integration",
         "/api/v1/capabilities",

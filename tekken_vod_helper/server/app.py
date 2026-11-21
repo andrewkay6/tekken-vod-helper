@@ -39,7 +39,9 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
 
+from ..runtime.jobs import JobService, JobStore
 from ..services.files import FileGrantError, FileGrants
+from .job_routes import add_job_routes
 from .schemas import ErrorBody, Grant, GrantRequest, Health, Root, Session
 from .security import (
     BOOTSTRAP_INVALID_MESSAGE,
@@ -66,6 +68,10 @@ SESSION_PATH = "/api/v1/session"
 FILE_ROOTS_PATH = "/api/v1/files/roots"
 FILE_GRANTS_PATH = "/api/v1/files/grants"
 FILE_GRANT_PATH = "/api/v1/files/grants/{grant_id}"
+
+#: The job surface packet 10 adds: reads of the lane, its log, and one cancellation.
+#: There is no submission route until a feature packet knows what a job is for.
+JOB_WORKER_TIMEOUT_SECONDS = 5.0
 
 STATIC_INDEX_FILENAME = "index.html"
 BUILD_ID_FILENAME = "build.json"
@@ -450,8 +456,23 @@ def create_app(settings: ServerSettings) -> FastAPI:
     cleanups = _CleanupRegistry()
     store = SessionStore(settings.bootstrap_token)
 
+    # The job lane opens its database here, with the application that owns it. A data
+    # directory that cannot hold the file is a startup failure like any other unusable
+    # path: better to refuse the socket than to serve an API that forgets its jobs.
+    try:
+        job_store = JobStore(data_dir)
+    except OSError as exc:
+        raise StartupError(
+            f"The job database cannot be opened under {data_dir}: {exc}"
+        ) from exc
+    jobs = JobService(job_store)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        # The lane belongs to the running application, not to the object: a TestClient
+        # used without a context manager starts no worker and runs no job, which is
+        # what lets an in-process caller drive ``run_next`` by hand in a test.
+        jobs.start_worker()
         yield
         cleanups.run()
 
@@ -470,12 +491,21 @@ def create_app(settings: ServerSettings) -> FastAPI:
     app.state.session_store = store
     app.state.bootstrap_token = store.bootstrap_token
     app.state.file_grants = FileGrants(settings.allowed_roots)
+    # The lane, and the store behind it, so a feature packet can reach the service it
+    # was given rather than one it imported. Registered cleanups run last-registered
+    # first, so the order here is the shutdown order the contract asks for: stop the
+    # worker with a bounded wait, then close the file it was writing.
+    app.state.jobs = jobs
+    app.state.job_store = job_store
+    app.state.add_cleanup(job_store.close)
+    app.state.add_cleanup(lambda: jobs.stop_worker(JOB_WORKER_TIMEOUT_SECONDS))
 
     @app.get(HEALTH_PATH)
     async def health() -> Health:
         return Health(instance_id=instance_id, build_id=build_id)
 
     _add_access_routes(app)
+    add_job_routes(app)
 
     app.add_exception_handler(StarletteHTTPException, _http_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)

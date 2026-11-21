@@ -984,3 +984,223 @@ Next packet and its exact read/write scope:
   it needs no change to this packet's surface. Packet 03 is represented by
   tekken_vod_helper/server/security.py, tekken_vod_helper/services/files.py
   and tests/server/test_access.py.
+
+## Packet 10 — persisted job state machine (2026-11-21)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. "Target boundaries and
+  contracts" is now implemented for the job bullets except the parts the plan
+  gives to later packets: polling states, persisted progress/log/snapshot
+  revision/artifact references, restart -> interrupted with no replay, one
+  resource-heavy worker lane with an actionable admission refusal, and
+  cancellation reported only after execution actually stops. The close/exit
+  rules under "One application, two deliberate modes" are served by
+  `stop_worker(timeout)`, which the packet 05 close dialog calls.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux), fastapi 0.165.0, starlette 1.10.0, uvicorn 0.54.0,
+  pydantic 2.14.4, pytest 8.4.2, httpx2 2.16.2 (the Starlette TestClient
+  transport), SQLite 3.46.1 through stdlib sqlite3. No requirements file was
+  touched; the recorded environment is dependency-report.json (python 3.13, 27
+  wheels, 76 Debian packages), and this packet adds no new dependency, native
+  library or service.
+
+Packet/subpacket:
+  10 (whole packet; no subpackets). Depends on 02 and 03 only; nothing from the
+  still-missing 04-09 is imported or needed.
+
+Prerequisites and input commits:
+  Packets 00-03 and the 2026-11-21 resync at e6526fc ("Imported pinned source
+  baseline"). The owner's test-only updates for this packet (the four job routes
+  in both frozen route inventories, "/api/jobs" leaving the forbidden families,
+  and the unowned-path probe becoming "/api/v1/jobs/1/extra") are part of that
+  snapshot. ServerSettings gains no fields.
+
+Test-contract commit and expected red result:
+  No commit is made by this task (the owner reviews and applies). The contract is
+  tests/runtime/test_jobs.py (116 checks) plus tests/server/test_job_routes.py
+  (86 checks). Red before implementation was
+  `ModuleNotFoundError: No module named 'tekken_vod_helper.runtime'` in both
+  files, which is the missing module itself, not an unrelated import failure:
+  every behaviour added since is separately pinned by the removal probes below.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - runtime/jobs.py: the frozen vocabulary (six states, four terminal, five
+    caller-reachable edges), JobStore over one SQLite file at
+    <data_dir>/runtime/jobs.sqlite3 with an opening recovery pass, the immutable
+    Job/JobProgress/JobErrorInfo values, JobContext, and JobService with
+    register_executor/submit/get/list/snapshot/read_log/cancel/run_next/
+    start_worker/stop_worker. No Starlette, FastAPI, pydantic or uvicorn import
+    (pinned by a subprocess check with those four modules blocked, alongside the
+    packet 01 GUI blocklist), no job kinds, and no executors.
+  - Admission is one SQLite unique index over an `active` marker column that is 1
+    only while a job is queued or running, so the refusal and the insert are one
+    statement and two racing submitters cannot both be admitted.
+  - server/job_routes.py: GET /api/v1/jobs, GET /api/v1/jobs/{job_id},
+    GET /api/v1/jobs/{job_id}/log, POST /api/v1/jobs/{job_id}/cancel, each behind
+    packet 03's require_session dependency, plus the 404 job_not_found / 409
+    job_finished / 422 invalid_request answers. There is no submission route.
+  - server/schemas.py: JobProgress, JobError, JobView, JobList and JobLogPage.
+    JobView carries the record fields and no snapshot body, only its digest.
+  - server/app.py: create_app builds the store and the service, exposes them as
+    app.state.jobs and app.state.job_store, starts the lane in the lifespan and
+    registers the two cleanups that stop it with a 5 second budget and then close
+    the database. A TestClient used without a context manager still starts no
+    worker, so packet 02's and packet 03's frozen boot checks are untouched.
+
+Targeted/affected checks and results:
+  - python3 -m pytest -q -p no:cacheprovider tests/runtime
+    tests/server/test_job_routes.py -> 202 passed (116 + 86).
+  - python3 -m pytest -q -p no:cacheprovider tests/server -> 546 passed
+    (test_boot.py 170, test_access.py 290, test_job_routes.py 86); both frozen
+    files are byte-identical to the snapshot (git diff HEAD on them is empty)
+    and no existing test was edited, skipped or reparameterised.
+  - Owner check (the hash-verified _sandbox_checks/fullstack_check.py, then
+    exec'd) -> 792 passed, exit 0. Its fixed set covers tests/runtime,
+    tests/server and the packet 00/01/02/03 contracts.
+  - Behaviour-removal checks: 22 probes were applied one at a time to a scratch
+    copy of runtime/jobs.py, server/job_routes.py and server/app.py, with the
+    suite re-run after each. All 22 went red: an interrupted state reachable from
+    set_state; no restart recovery; the admission index made non-unique; a write
+    rolled back instead of committed; the 2000-character log cut removed; the
+    10000-line cap removed; JobCancelled accepted without a request; the
+    exception text copied into the record; cancel marking a running job cancelled
+    before its executor stopped; the canonical form unsorted; progress fraction
+    bounds removed; a terminal job allowed to report progress; the job routes
+    registered without require_session; a bad log window answered as something
+    other than 422; a view that includes the snapshot body; no worker started at
+    startup; the cleanup timeout set to 0 instead of 5 seconds; and the store
+    never closed.
+  - Round 2 (after review): two reproduced contract defects were fixed and 4
+    further probes were re-run against this tree, all 4 detected. The defects
+    were the shutdown/claim window and the log query parser - see "Round 2" under
+    Decisions or blockers.
+  - Threaded checks use threading.Event waits and joins only; no test sleeps, and
+    where a state must be observed after the lane wrote it, the test joins the
+    lane (stop_worker) instead of waiting on a clock.
+
+Manual platform evidence:
+  None required: no GUI, no media, no socket and no child process. The only real
+  processes are fresh interpreters for the two blocked-import checks. Native
+  Windows evidence stays PENDING from packets 00-03.
+
+Baseline exceptions (unchanged/resolved/new):
+  - Unchanged: the two tests/test_boundary_metadata.py player-ordering failures
+    recorded at planning time on other hosts (this host passes them), and the
+    tkinter collection failures for the legacy app tests on hosts without Tk
+    (the owner check includes them and they pass here).
+  - Unchanged: most other repository tests need ignored build/ data absent from
+    this snapshot; per the packet limits they were left alone.
+  - New: none.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. One application instance per data_dir is assumed, as the contract states: a
+     second JobStore opened over the same file treats the first one's running job
+     as abandoned and interrupts it. The single-instance lock that keeps this
+     from happening by accident is packet 05's.
+  2. read_log's third value is the job's own "lines were dropped" flag, matching
+     the record's log_truncated. Whether more pages exist is next_cursor against
+     log_count, which the frozen HTTP log answer already carries, so the flag is
+     not reused for paging.
+  3. The two -> interrupted edges are in the frozen table but the contract also
+     says only recovery may set that state, so set_state refuses it as
+     IllegalTransition from every state. A state named "failed" without an error,
+     or an error on any other destination, is a caller mistake and raises
+     ValueError before the table is consulted.
+  4. The contract freezes the transition rules for `state` only. Progress, log
+     and artifact writes against a terminal job are refused with
+     IllegalTransition too, because a terminal record that can still change would
+     make "terminal states never change" true of one column only.
+  5. Artifact references are validated rather than trimmed: an empty or over-256
+     character reference, or a 101st, raises ValueError. The contract spells out
+     cut/drop behaviour for log lines and only an "at most" for artifacts, and
+     silently losing a reference to an output file is worse than a loud
+     programming error inside the executor.
+  6. JobFailure validates its own code and message on construction, so an
+     executor that raises JobFailure("Not A Code", ...) never stores that text:
+     the ValueError escapes into the generic path and the record says
+     job_failed. Pinned both ways.
+  7. The job routes parse cursor and limit from the query string by hand, for the
+     same reason packet 03 reads its body by hand: FastAPI validates a declared
+     argument before the route dependencies run, and a request with no session
+     must be refused, not answered with a validation report. Both routes validate
+     the window before the id exists, so an unknown id with a bad cursor is 422.
+     The accepted shape is 1 to 20 ASCII digits, because str.isdigit is also true
+     of a superscript two (which int then refuses) and of another alphabet's
+     digits (which would silently mean a different number), and Python refuses to
+     convert strings past 4300 digits: all of those are 422, never a 500. A
+     well-formed cursor past SQLite's signed 64-bit range is a page further out
+     rather than an error, so it answers the empty page with next_cursor equal to
+     the cursor, and JobStore.read_log clamps the bound for any Python int since
+     it is a public API.
+  8. app.state.job_store is exposed next to the frozen app.state.jobs so a test
+     (and packet 05's close path) can reach the database without a service method
+     the contract never froze. Still per-application, still no module-level
+     state; both runtime modules and the HTTP module are covered by a
+     name-agnostic introspection check.
+  9. start_worker is idempotent and restartable, and stop_worker only reports
+     truthfully: it requests cancellation of a running job, waits at most the
+     timeout, and returns False when the executor ignored the request. The
+     lifespan's cleanup is therefore bounded at 5 seconds even for a lane that
+     will not stop, which is what the plan's close behaviour needs. A stop also
+     means no *new* job begins: run_next refuses to claim once stopping is set,
+     and re-checks after its own claim so a stop that landed inside the window
+     flags that job before the executor is called (see Decisions 5).
+ 10. create_app turns an OSError from opening the job database into StartupError,
+     matching the packet 02 rule that an unusable data path refuses the socket
+     rather than serving an API that forgets its jobs. No new settings field and
+     no new status code in packet 02's table.
+ 11. The database keeps the default rollback journal rather than WAL: one file in
+     the data directory, no -wal/-shm sidecars, and a committed-before-returning
+     cost of ~0.1 ms per write on this host (the 10002-line cap test runs the
+     whole write path in under a second).
+ 12. A JobContext's snapshot is one deep copy handed over when the run starts,
+     which is what "the copy handed to the executor" means; JobService.snapshot
+     returns a fresh copy per call, as frozen.
+
+Decisions or blockers:
+  1. No blocker.
+  2. Completion and cancellation are recorded only from the executor's own
+     return or raise, on the thread that ran it: run_next claims the oldest
+     queued job, calls the executor, and only then writes the terminal state.
+     Nothing in the HTTP layer can run or finish a job.
+  3. No job kind, executor, FFmpeg, subprocess, network call or submission route
+     was added, and runtime/ imports nothing from server/. The executor protocol
+     is the seam packets 11, 12, 15 and 22 plug into.
+  4. The log's storage cap and the HTTP page limit are separate numbers on
+     purpose: MAX_LOG_LINES is what a job may lose at, MAX_LOG_LIMIT is how much
+     one poll may read.
+  5. Round 2 fixed two defects the review reproduced, both now pinned by tests:
+     - The shutdown/claim window. _lane released the condition before calling
+       run_next, so a stop_worker landing in that gap found no running job,
+       requested no cancellation, and the lane then claimed the job and ran it to
+       succeeded with cancel_requested false while the application was closing.
+       run_next now checks the stop flag before claiming (nothing new starts after
+       a stop is asked for: the job stays queued for the next start, or for
+       recovery to interrupt) and again after the claim, flagging the row it just
+       claimed so the executor is entered already cancelled. The join stays
+       bounded and completion is still recorded only after the executor returns.
+       Pinned by test_a_requested_stop_claims_no_further_job and, for the window
+       itself, test_a_job_claimed_during_a_stop_starts_already_cancelled, which
+       gates store.claim_next with two Events exactly as the reproduction did.
+     - The log query parser, which answered 500 (see contract gap 7). Pinned by
+       test_a_log_window_that_cannot_be_a_number_is_an_invalid_request,
+       test_no_log_query_answer_is_a_server_error and
+       test_a_cursor_past_sqlites_integers_is_an_empty_page, plus the store-level
+       test_a_cursor_past_sqlites_own_integers_reads_an_empty_page.
+     Both fixes are narrow: no new setting, no new route, no new state, and the
+     frozen packet 02/03 contracts are untouched.
+
+Next packet and its exact read/write scope:
+  Packet 11 - owned process execution (the next packet that depends on this one).
+  Reads this entry, tekken_vod_helper/runtime/jobs.py (JobContext, JobFailure,
+  JobCancelled and the executor protocol), docs/full-stack-plan.md's cancellation
+  bullets, and tests/runtime/test_jobs.py's thread discipline.
+  Write: tekken_vod_helper/runtime/processes.py plus tests/runtime/
+  test_processes.py; it registers executors in its own tests and needs no change
+  to this packet's surface. Packet 10 is represented by
+  tekken_vod_helper/runtime/jobs.py, tekken_vod_helper/server/job_routes.py and
+  the two test files named above.

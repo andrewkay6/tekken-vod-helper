@@ -57,3 +57,67 @@ class GrantRequest(BaseModel):
 
     root_id: str
     path: str
+
+
+class JobProgress(BaseModel):
+    """What a job says about itself: a phase label and, optionally, a fraction.
+
+    ``fraction`` is a claim owned by the job, not a promise from the server: a phase
+    that cannot be measured says so with ``None`` instead of a made-up number.
+    """
+
+    phase: str | None
+    fraction: float | None
+
+
+class JobError(BaseModel):
+    """Why a job ended badly, in the two parts a caller can act on."""
+
+    code: str
+    message: str
+
+
+class JobView(BaseModel):
+    """One job, as the API is allowed to describe it.
+
+    The snapshot body is deliberately absent: the digest is what identifies the input
+    a job ran on, and the body itself can name a recording, a title or a path the
+    browser has no reason to re-read. The snapshot is only ever shown by the screen
+    that sent it.
+    """
+
+    job_id: str
+    kind: str
+    state: Literal[
+        "queued", "running", "succeeded", "failed", "cancelled", "interrupted"
+    ]
+    snapshot_digest: str
+    snapshot_revision: int | None
+    progress: JobProgress
+    created_at: float
+    started_at: float | None
+    finished_at: float | None
+    cancel_requested: bool
+    error: JobError | None
+    artifacts: list[str]
+    log_count: int
+    log_truncated: bool
+
+
+class JobList(BaseModel):
+    """The lane, newest first. An empty list is an idle application, not an error."""
+
+    jobs: list[JobView]
+
+
+class JobLogPage(BaseModel):
+    """One page of a job's log, plus where to ask for the next one.
+
+    ``truncated`` is the job's own flag: lines were dropped because the log is full.
+    Whether more pages exist is ``next_cursor`` against the record's ``log_count``, so
+    a polling client never has to remember a count of its own.
+    """
+
+    lines: list[str]
+    next_cursor: int
+    truncated: bool

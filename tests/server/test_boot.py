@@ -52,7 +52,7 @@ UNOWNED_API_PATHS = (
     "/api/v1/",
     "/api/v1/nope",
     "/api/v1/projects",
-    "/api/v1/jobs/1",
+    "/api/v1/jobs/1/extra",
     "/api/v1/media/abc/stream",
     "/api/v1/overlay/state",
     "/api/v1/integrations/obs",
@@ -610,12 +610,17 @@ def test_create_app_returns_an_application_and_there_is_no_module_level_one(data
 
 def test_the_only_routes_are_health_and_the_static_build(data_dir, static_dir):
     app = create_app(ServerSettings(data_dir=data_dir, static_dir=static_dir))
-    # Packet 03 added the session and file-grant routes; nothing else may appear.
+    # Packet 03 added the session and file-grant routes, packet 10 the job routes;
+    # nothing else may appear.
     assert sorted(route.path for route in app.routes) == [
         "/api/v1/files/grants",
         "/api/v1/files/grants/{grant_id}",
         "/api/v1/files/roots",
         "/api/v1/health",
+        "/api/v1/jobs",
+        "/api/v1/jobs/{job_id}",
+        "/api/v1/jobs/{job_id}/cancel",
+        "/api/v1/jobs/{job_id}/log",
         "/api/v1/session",
         "/api/v1/session/bootstrap",
         "/assets",
@@ -631,7 +636,6 @@ def test_no_feature_routes_or_docs_endpoints_are_registered(data_dir, static_dir
     for family in (
         "/api/v1/project",
         "/api/v1/media",
-        "/api/v1/job",
         "/api/v1/overlay",
         "/api/v1/integration",
         "/api/v1/capabilities",
