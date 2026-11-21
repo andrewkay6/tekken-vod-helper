@@ -363,3 +363,212 @@ Next packet and its exact read/write scope (revised next step):
   desktop-shell, legacy and test dependencies, and selecting/pinning
   supported Python/library versions for the new backend while keeping the
   legacy app as the rollback path.
+
+## Resync — 2026-11-21 (plan documents, packet 00 repair, packet 01)
+
+Current architecture revision:
+  docs/full-stack-plan.md, resynced against the current code on 2026-11-21.
+  No architecture decision changed: same stack, same gates, same packet
+  numbering (packets 00-25 are neither reordered nor renumbered). The only
+  added document content is the refreshed repository table, the corrected
+  compatibility examples, a runtime/dependency section and a non-binding
+  "Stream-first option" note in docs/full-stack-packets.md.
+
+Current runtime/library versions:
+  This resync ran on CPython 3.13.5 (Linux, headless-capable host with
+  tkinter/customtkinter/python-vlc present), pytest 8.4.2, Pillow 12.3.0.
+  Selected backend Python: 3.13 (see docs/full-stack-plan.md, "Runtime and
+  dependency configuration"); no requires-python floor is declared below it,
+  and the README's Python 3.8 line stays a legacy-desktop statement only.
+  The dev host's Python 3.14.8 from the packet 00 entry was not re-verified.
+
+Prerequisites and input commits:
+  New base commit: ccbab0a (the 17 commits that landed after the e0e0634 the
+  plan was written against). NOTE ON ATTRIBUTION: the source copy this resync
+  was performed in carries that whole history as a single squashed import
+  commit, so `git log`/`git blame` cannot name the individual commits for the
+  changes described below. Where a commit is named here it is named from the
+  owner's handoff, and where the introducing commit could not be identified
+  from history it is attributed to the code that owns the behavior instead.
+  Packet 00 and its F1-F3 review fixes replayed onto this base with no
+  conflicts.
+
+What changed in the code since the plan was written (all re-read, not
+assumed, and reflected in the plan's repository table):
+  - app.py grew from ~5,400 to ~6,300 lines; boundary_* modules are now 24
+    files (~27,500 lines) including boundary_review.py and the deliberately
+    widget-free boundary_review_flow.py.
+  - Export sidecars changed content (see the packet 00 repair below): match.json
+    gains the review projection; the upload manifest gains held/unplaced_play/
+    review_counts; each clip gains a sibling .cut-receipt.json.
+  - youtube_client.py gained resumable full-VOD uploads (session URI plus a
+    state file keyed on absolute path/size/mtime, 64 MiB chunks, resume from the
+    server-confirmed offset).
+  - overlay_server.py gained scoreboard history: one JSONL line per visible
+    change in overlay-YYYY-MM-DD.jsonl, append failures swallowed.
+  - discord_notify.py / discord_commands.py were added and are reached only
+    from scripts/discord_announce.py and scripts/discord_bot.py, never from
+    app.py; posting stays explicit.
+  - scripts/archive_event_vod.py (four-way SHA-256 agreement, JSON receipt, never
+    overwrites) and scripts/move_vods_to_storage.py are operator tooling.
+  - prototypes/mobile-review/ is the post-event review prototype and is out of
+    scope for this migration; its range-serving stdlib server.py stays useful as
+    packet 06 evidence.
+
+Packet 00 repair — golden fixtures vs the current writer
+  Red before the repair:
+    tests/test_migration_fixtures.py::test_legacy_controller_checks_leave_no_import_leakage
+    failed inside the driver check sidecar_writers_reproduce_golden_files on
+    `_assert_json_sidecar`'s `set(generated) == set(golden)` for match.json.
+  Key-by-key diff of the real writer output against the checked-in goldens, for
+  all five match folders:
+    - ADDED `review` (in all 5 match.json files): the export plan runs the review
+      panel, and ReviewStore.recompute writes its projection into the segment's
+      review dict, which ReviewFlow.rows() shares by reference with MatchSegment;
+      MatchSegment.to_dict() then emits it whenever it is non-empty. Value is
+      independently stated, not copied from a run: every fixture row names both
+      players and carries no recovery evidence, so the machine's reading of the
+      sides is "observed" (it would be "unresolved" only if the row's recovery
+      block asked for an orientation), and the fixture project's decision journal
+      is empty, so no governing decision exists and decisions is [].
+    - `recovery` was NOT added: the fixture rows are hand-marked and carry no
+      recovery evidence. A recovered row does emit it (verified separately).
+    - UNCHANGED: all 20 previously pinned match.json keys and values (including
+      duration and the resolved ends), youtube.json in full, and title.txt /
+      description.txt byte-for-byte.
+  Test changes (tests/test_migration_fixtures.py): the expected key set in
+  test_golden_match_metadata_payload gained "review", and that test now also
+  asserts the block's value from the stated reasoning above. Nothing was deleted,
+  relaxed or made permissive: the comparison is still exact key-set equality plus
+  exact per-field values.
+  Golden manifest (flagged in the round-1 review and repaired in round 2; the review was right and my first
+  round wrong): the checked-in manifest now carries the writer's real output in
+  full. I had left it stale and justified that by calling held/unplaced_play/
+  review_counts "detector-derived summaries"; that rationale was false. They are
+  plain arithmetic over this hand-marked fixture, and my own arithmetic error is
+  why I missed it - I summed three of the four gaps and, when the total did not
+  match, concluded the field was not independently derivable. The fourth gap
+  (6648.895 -> 6764.938 = 116.043 s) was the one I had skipped; with it, the
+  gaps sum to exactly the reported 3390.311 s. Key by key:
+    - `held` = [] - every fixture row has an end after its own start, so the plan
+      holds nothing and nothing is withheld from `entries`.
+    - `unplaced_play` = the four stretches the five clips do not claim, walking
+      the recording from 0.0 to its 8672.581 s end: 0.0-219.669 (leading),
+      962.377-1129.528, 2942.378-5829.826 and 6648.895-6764.938. Clip 2 ends
+      where clip 3 starts and the last clip ends at the duration, so those two
+      seams contribute nothing. Sum: 3390.311 s.
+    - `review_counts` = arithmetic on the same bounds: 5 segments, 5 exportable,
+      0 held, 4 unplaced intervals, 3390.311 unplaced seconds, and
+      8672.581 - 3390.311 = 5282.270 covered seconds by both candidates and jobs.
+      `unknown_starts` is 5 and every other machine/operator counter is 0 because
+      no row carries recovery evidence and the project's decision journal is empty.
+  These live in tests/test_migration_fixtures.py as EXPECTED_UNPLACED_PLAY,
+  EXPECTED_REVIEW_COUNTS and MANIFEST_TOP_LEVEL_FIELDS with the derivation written
+  next to them, and `_assert_manifest_plan_summary` holds the golden, the generated
+  manifest and the fixture to that one contract. The driver's F3 check now compares
+  the COMPLETE payload against the golden (all six top-level keys, path translation
+  unchanged), so the three prose fields of an unplaced row - why, what_it_is,
+  how_it_would_be_known - are pinned byte-for-byte like the sidecar text, while
+  every numeric field is additionally re-derived from the stated literals rather
+  than trusted to the golden alone. The `set(golden) == {version, upload_directory,
+  entries}` assertion is replaced by exact equality against the expanded six-key
+  set on both sides.
+  test_golden_manifest_lists_all_jobs_with_origin_paths and every other pre-existing
+  packet 00 assertion are untouched; this is added strength, not a replacement.
+  __failure_path_probe__ still fails on purpose and is still required to fail
+  (test_legacy_controller_checks_leave_no_import_leakage asserts
+  `not check["passed"]` for expected_failure checks), and the F3 sabotage probe
+  still makes the driver exit 1. No assertion was weakened or deleted anywhere in
+  packet 00.
+  Post-repair: tests/test_migration_fixtures.py -> 13 passed (12 after the match.json
+  repair, plus test_golden_manifest_records_the_plan_summary for the manifest
+  fields). Driver run -> exit 0, clean true, no state issues, 9 behavior checks
+  green, probe failed as expected. Driver with --sabotage-manifest-writer ->
+  exit 1, manifest check failed as required.
+
+Packet 01 — headless thumbnail imports and dependency boundary
+Test contract first (tests/test_headless_imports.py, 39 checks): subprocess
+  imports through a meta-path finder that raises ImportError for tkinter (and
+  its submodules), customtkinter, vlc and PIL.ImageTk. It covers models, util,
+  ffmpeg_tools, thumbnails, overlay_server, obs_client, startgg_client,
+  youtube_client and every boundary_*.py (discovered from the package, so a new
+  detection module cannot skip the contract), plus a self-check that the blocker
+  actually works, that importing thumbnails never pulls in PIL.ImageTk, that
+  make_thumbnail still writes a real 1280x720 JPEG with the GUI dependencies
+  blocked, and that importing tekken_vod_helper.desktop.images without Tk fails
+  with a clear ImportError naming the module and PIL.ImageTk.
+  Recorded red before implementation: 6 failures for exactly the missing
+  behavior (no tekken_vod_helper/desktop package, desktop.images
+  ModuleNotFoundError, and thumbnails importing PIL.ImageTk), with the 33 module
+  imports already passing.
+Implementation:
+  - thumbnails.py: dropped ImageTk from its Pillow import (PIL drawing only).
+  - new tekken_vod_helper/desktop/__init__.py (GUI-free package marker) and
+    desktop/images.py: photo_from_file (raises) and try_photo_from_file (None on
+    failure), importing PIL.ImageTk unshielded so the module fails loudly rather
+    than shipping blank previews.
+  - app.py: one import change (Image/find_portrait/make_thumbnail from
+    thumbnails; the desktop image module imported tolerantly next to the existing
+    optional vlc/customtkinter imports, so the app's current "Install Pillow to
+    show previews." and portrait/thumbnail degradation still work) plus the three
+    image call sites: _thumbnail_photo_from_path, _update_preview, _portrait_photo.
+    No restyling, no other app.py edit, no behavior change on a Tk host.
+  - Dependency split: requirements-base.txt (Pillow, websocket-client),
+    requirements-desktop-legacy.txt (base + customtkinter, python-vlc; Tk
+    documented as coming from the interpreter, not a wheel),
+    requirements-test.txt (base + pytest), and requirements.txt now including
+    base + desktop-legacy. Verified programmatically that requirements.txt
+    resolves to exactly the pre-split set (all 6 pinned entries), so the Windows
+    setup script and README install path are unchanged. pyproject.toml was
+    considered and deliberately not added: it would duplicate the pins with a
+    second source of truth, and packaging belongs to packet 23.
+  - README updated only where it names dependencies.
+
+Targeted/affected checks and results:
+  - python3 -m pytest -q tests/test_headless_imports.py -> 39 passed.
+  - python3 -m pytest -q tests/test_migration_fixtures.py -> 13 passed.
+  - Owner check (_sandbox_checks/fullstack_check.py, the fixed test set:
+    migration fixtures, headless imports, thumbnail dual character, app export
+    jobs, project recovery, overlay integration, overlay history) -> 130 passed.
+  - python3 tests/_legacy_controller_subprocess.py -> exit 0; with
+    --sabotage-manifest-writer -> exit 1.
+
+Manual platform evidence:
+  None required beyond the packet 00 entries' still-PENDING native Windows run
+  (no Windows host here). All packet 01 evidence is fresh-interpreter import
+  state and real Pillow output on this Linux host.
+
+Baseline exceptions (unchanged/resolved/new):
+  - Unchanged: the 2 pre-existing test_boundary_metadata.py player-ordering
+    failures on other hosts, and the tkinter collection failures for
+    test_app_export_jobs.py / test_overlay_integration.py /
+    test_project_recovery.py on hosts without tkinter. On this verification host
+    tkinter, customtkinter and python-vlc are installed, so those three modules
+    collect and run, and they pass.
+  - Resolved: the packet 00 golden failure (test_legacy_controller_checks_leave_no_import_leakage).
+  - New: none. Many other repository tests need ignored build/ data that is not
+    in this snapshot; that is expected and was not touched.
+
+Decisions or blockers:
+  1. The golden manifest is regenerated to the writer's real output (six top-level
+     keys); round 1 left it stale behind a false "detector-derived" rationale and
+     round 2 corrected that. The independently specified literals plus full-payload
+     comparison mean neither the golden nor the writer can drift unnoticed.
+  2. pyproject.toml not created in packet 01 (single source of truth for pins;
+     packaging is packet 23's decision).
+  3. Backend Python stated as 3.13 (verified here); 3.11/3.12 and 3.14 are
+     explicitly not claimed.
+  4. The "Stream-first option" note in docs/full-stack-packets.md is an option
+     for the owner, not an approved resequencing; packet order is unchanged.
+  5. README's Pillow sentence corrected in round 2: an earlier edit of mine claimed
+     Pillow 10.x does not support Python 3.10-3.12, which is false (it supports
+     3.8-3.12). The markers now read as pin policy, with the original accurate
+     Python 3.14 reason kept.
+
+Next packet and its exact read/write scope:
+  Packet 02 — minimal API application and static build routing. Reads
+  docs/full-stack-plan.md ("Runtime and dependency configuration" for the
+  backend Python and requirements-base.txt), tests/test_headless_imports.py (the
+  import contract it must keep passing), and the packet 02 brief in
+  docs/full-stack-packets.md. Packet 01 is complete and is now represented by
+  tests/test_headless_imports.py plus tekken_vod_helper/desktop/images.py.

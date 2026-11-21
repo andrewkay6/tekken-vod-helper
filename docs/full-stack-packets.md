@@ -72,6 +72,26 @@ architecture, including MKV/proxy experiments using standalone FFmpeg commands.
 Publish measured findings in `docs/full-stack-media-spike.md`. Resolve shell and
 playback strategy here before starting Gate B; delete experimental UI later.
 
+**Stream-first option (owner decision, 2026-11-21).** The reason this migration
+exists is to run a live event: scoreboard, OBS overlay and start.gg. Packets 16–18
+(overlay/OBS, start.gg, the Live screen) are currently sequenced after Gate B
+because they depend on packet 09's project/revision API. They do not depend on the
+editing, media or export work that makes up most of Gate B.
+
+An available alternative is to run 16–18 directly after Gate A against a minimal
+project/revision service: packet 07's load/save and the packet 09 revision contract,
+with no editor, no playback proxy and no export path. Live use reads a project that
+was prepared beforehand, so the Gate B screens are not what the operator touches
+during a set. That order ships the stream-facing features earlier and defers the
+media-risky work, at the cost of landing packet 09's contract before the editor that
+would normally exercise it, and of keeping two project services (the minimal one and
+Gate B's complete one) alive at once.
+
+The packets below are deliberately **not** reordered or renumbered by this note: the
+default sequence stays Gate A → B → C, and this option is only taken if the owner
+chooses it. If they do, the minimal service is scoped as a subpacket of 07/09 rather
+than as new numbering, and packet 18's Live screen still gates on 16–17 as written.
+
 ## Gate B: VOD workflow
 
 ### 07 — Project repository and recovery

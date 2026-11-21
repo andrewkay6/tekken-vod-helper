@@ -18,10 +18,21 @@ The first version is a manual-review workflow:
 
 ## Requirements
 
-- Python 3.8+
+- Python 3.8+ (the desktop app; the headless backend targets Python 3.13 — see [docs/full-stack-plan.md](docs/full-stack-plan.md))
 - FFmpeg and ffprobe
 - VLC media player, for embedded video playback
 - Pillow
+
+Python dependencies are split by what needs a display:
+
+| File | Installs |
+| --- | --- |
+| `requirements.txt` | Everything below, for the desktop app (what the Windows setup script installs) |
+| `requirements-base.txt` | Pillow, websocket-client — headless backend, integrations, detection |
+| `requirements-desktop-legacy.txt` | base + customtkinter, python-vlc — the legacy Tk shell |
+| `requirements-test.txt` | base + pytest |
+
+`requirements.txt` resolves to the same set it always did, so existing setups are unaffected. Install only `requirements-base.txt` on a machine with no display; Tk itself comes from the interpreter (bundled by the Windows installer, `python3-tk` on Linux) and is not installed by a wheel.
 
 ## Windows Setup
 
@@ -54,13 +65,15 @@ Optional setup flags:
 
 ## Manual Development Setup
 
-Create and activate a virtual environment, then install Python dependencies. On Python 3.14, this installs Pillow 12 because Pillow 10.x does not support Python 3.14:
+Create and activate a virtual environment, then install Python dependencies. Use `requirements.txt` for the desktop app; on a machine with no display, `requirements-base.txt` is enough for the headless code. The Pillow pin is chosen by interpreter version — 10.4 below 3.9, 11.3 on 3.9, and 12 on 3.10 and newer; that last choice is a pin policy, and on Python 3.14 it installs Pillow 12 because Pillow 10.x does not support Python 3.14:
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
+
+To run the test suite, install `requirements-test.txt` as well.
 
 ## Run
 

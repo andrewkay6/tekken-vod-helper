@@ -7,6 +7,10 @@
   "character2": "Nina",
   "round_name": "Losers Final",
   "notes": "",
+  "review": {
+    "orientation": "observed",
+    "decisions": []
+  },
   "index": 4,
   "start_timestamp": "01:37:09.826",
   "end_timestamp": "01:50:48.895",

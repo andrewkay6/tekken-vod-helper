@@ -1,0 +1,5 @@
+# Test-only dependencies. The headless suite (everything except the three
+# tkinter-dependent modules and the media/model trials) runs on this plus
+# requirements-base.txt.
+-r requirements-base.txt
+pytest>=8,<9

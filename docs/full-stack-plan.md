@@ -65,17 +65,22 @@ server-only mode reconnecting shows persisted project state and job status.
 
 | Existing area | Migration treatment |
 | --- | --- |
-| `app.py` (~5,400 lines) | Extract behavior in small units before adding API wrappers; never import this module from the new backend |
+| `app.py` (~6,300 lines) | Extract behavior in small units before adding API wrappers; never import this module from the new backend |
 | `models.py`, `util.py` | Preserve project compatibility and timestamp rules; add API schemas separately |
-| `_build_export_jobs`, export writers in `app.py` | Move into UI-independent services and characterize current output |
-| `ffmpeg_tools.py` | Reuse slicing/probing; add owned-process cancellation through a separate runner |
-| `thumbnails.py` | Separate PIL image generation from `ImageTk` imports so headless operation cannot silently lose Pillow |
+| `_build_export_jobs`, export writers in `app.py` | Move into UI-independent services and characterize current output. Ends and holds now come from `boundary_review.export_plan`, so a service re-run must keep holding a clip rather than cutting it |
+| `ffmpeg_tools.py` | Reuse slicing/probing; add owned-process cancellation through a separate runner. `slice_clip` already returns a cut receipt, which the service keeps writing |
+| `thumbnails.py` | Done in packet 01: PIL drawing lives here with no `ImageTk` import, and the Tk photo adapters live in `desktop/images.py` |
+| `desktop/images.py` | Desktop-only Tk bridge; imports loudly fail without `PIL.ImageTk` so a headless host can never load a half-working shell |
 | `boundary_workflow.py`, analyzer/reasoning/media/scoring modules | Reuse algorithms and budget/cache/provenance rules; wrap as jobs without changing cutting policy |
-| `overlay_server.py`, `overlay_static/` | Preserve OBS-facing URLs and state contract during migration |
+| `boundary_*` modules (24 files, ~27,500 lines) | Already headless: `boundary_review_flow.py` deliberately holds the reviewer behaviour with no widgets, and all 24 import with Tk, VLC, customtkinter and `PIL.ImageTk` blocked. They enter the migration as services behind packet 22's detection job, not as new code to port |
+| `overlay_server.py`, `overlay_static/` | Preserve OBS-facing URLs and state contract during migration. The scoreboard history it appends is a file contract (below), so packet 16 keeps it |
 | `obs_client.py`, `startgg_client.py` | Keep transport code, extract controller decisions and caches |
-| `youtube_client.py`, upload methods in `app.py` | Preserve matching, review, local saves, explicit submission, playlist behavior |
+| `youtube_client.py`, upload methods in `app.py` | Preserve matching, review, local saves, explicit submission, playlist behavior; resumable session state is a new on-disk contract (below) |
+| `discord_notify.py`, `discord_commands.py` | Not reached from `app.py` at all: the announcement scripts and gateway bot import them directly, so they are already headless services. Migration treats them as out of scope for Gates A-D and keeps the existing rule that posting is always explicit |
 | `windows_credentials.py` | Preserve Windows credential targets; inject a credential interface for tests and headless platforms |
-| `scripts/setup-windows-shortcut.ps1` | Switch launcher only at cutover; add a reproducible distribution build |
+| `scripts/setup-windows-shortcut.ps1` | Switch launcher only at cutover; add a reproducible distribution build. It installs `requirements.txt`, which keeps resolving to the same set after packet 01's dependency split |
+| `scripts/archive_event_vod.py`, `scripts/move_vods_to_storage.py` | Operator tooling outside the application; the archive's four-way SHA-256 agreement and JSON receipt stay a script contract. Not part of any gate |
+| `prototypes/mobile-review/` | The post-event review page, explicitly out of scope here. Its range-serving `server.py` is kept as evidence for packet 06, not as code to migrate |
 
 Important compatibility examples: marking a start within 0.25 seconds of an
 existing start is rejected; adding a new start fills the preceding unset end;
@@ -85,6 +90,64 @@ manifest relocation, title shortening, saved video-ID matches, and recovery
 dismissal. The README describes copies in match folders, but current
 `_build_export_jobs` writes clips directly into `_youtube_uploads`; fixtures must
 capture the code's actual behavior before anyone changes the documentation or layout.
+
+Sidecar contents have moved since this table was first written, and the packet 00
+goldens now record the current output:
+
+* `match.json` starts from `MatchSegment.to_dict()`, which writes the optional
+  `recovery` and `review` blocks when they hold anything. Planning an export builds
+  the review panel, and the panel projects its own reading onto every row, so a
+  planned export now writes `review: {"orientation": ..., "decisions": [...]}` into
+  each `match.json` even for a hand-marked project. A recovered row additionally
+  carries its whole `recovery` block.
+* `_youtube_uploads/manifest.json` keeps `version`, `upload_directory` and
+  `entries`, and adds `held`, `unplaced_play` and `review_counts` whenever the
+  writer was given the export plan that `_build_export_jobs` just built. A held
+  clip is absent from `entries` and present in `held` with its reasons: the plan
+  that holds a boundary and the manifest that ships must not disagree.
+* Each written clip gets a sibling `<clip name>.cut-receipt.json` from the
+  `slice_clip` receipt, naming the requested bounds and the cut mode asked for and
+  used. A copy is explicitly recorded as starting on a keyframe, and the delivered
+  source range is recorded as *not measured* in both modes.
+* Overlay scoreboard changes append one JSON line per visible change to
+  `overlay-YYYY-MM-DD.jsonl` under the configured history directory
+  (`~/Videos/tvh-overlay-history` by default); appearance-only edits are not
+  recorded, and a failed append is swallowed so the live overlay survives.
+* A full-VOD upload session persists its resumable session URI with the file
+  identity (absolute path, size, mtime) in a sidecar state file, and resumes from
+  the offset YouTube confirms. A state file that does not match the file is not a
+  resume point.
+
+## Runtime and dependency configuration (packet 01)
+
+Dependency groups now live in four files, so "what the backend needs" is a
+question with a short answer:
+
+| File | Installs | Used by |
+| --- | --- | --- |
+| `requirements-base.txt` | Pillow, websocket-client | headless backend, integrations, detection |
+| `requirements-desktop-legacy.txt` | base + customtkinter, python-vlc | the legacy Tk shell only |
+| `requirements-test.txt` | base + pytest | the test suite |
+| `requirements.txt` | base + desktop-legacy | unchanged entry point for `scripts/setup-windows-shortcut.ps1` and the README |
+
+`requirements.txt` resolves to the same set it always did; the split only lets a
+headless install stop pulling GUI packages. Tk itself is not a wheel: it comes from
+the interpreter (bundled by the Windows installer, `python3-tk` on Linux), which is
+why it is a comment in `requirements-desktop-legacy.txt` rather than a line item.
+
+**Supported backend Python: CPython 3.13.** That is the version this packet was
+actually verified on (3.13.5, Linux): the headless import contract, the repaired
+packet 00 goldens and the thumbnail generation check all pass there, and it is the
+interpreter packet 02 should target until a wider matrix is tested. No
+`requires-python` floor is declared below 3.13 yet; picking one is a packet 02
+decision that needs a real run against it. The dev host's 3.14.8 is recorded in
+the progress ledger and has not been re-verified since the resync.
+
+**The legacy app's Python 3.8 claim is not a backend claim.** `README.md` still
+describes the Python that the Windows setup script creates for the Tk shell, and
+`requirements-base.txt` keeps its per-version Pillow markers so that install path
+resolves exactly as before. Nothing in the new backend, its tests or its packaging
+has ever run on 3.8, and no packet should infer otherwise.
 
 ## Target boundaries and contracts
 

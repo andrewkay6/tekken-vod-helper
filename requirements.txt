@@ -1,6 +1,11 @@
-Pillow>=10.4,<11; python_version < "3.9"
-Pillow>=11.3,<12; python_version == "3.9"
-Pillow>=12,<13; python_version >= "3.10"
-customtkinter>=5.2,<6
-python-vlc>=3.0,<4
-websocket-client>=1.8,<2
+# Everything the current desktop application installs: the headless base plus
+# the legacy Tk/customtkinter/VLC shell. Kept as the single entry point used by
+# scripts/setup-windows-shortcut.ps1 and the README, so installing this file
+# resolves the same set it did before the split (base + desktop-legacy).
+#
+# For anything else, install the narrower file:
+#   requirements-base.txt            headless backend, integrations, detection
+#   requirements-test.txt            base + pytest
+#   requirements-desktop-legacy.txt  base + customtkinter, python-vlc
+-r requirements-base.txt
+-r requirements-desktop-legacy.txt

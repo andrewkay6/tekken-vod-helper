@@ -7,6 +7,10 @@
   "character2": "Alisa",
   "round_name": "Winners Round 1",
   "notes": "",
+  "review": {
+    "orientation": "observed",
+    "decisions": []
+  },
   "index": 1,
   "start_timestamp": "00:03:39.669",
   "end_timestamp": "00:16:02.377",

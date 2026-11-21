@@ -120,6 +120,83 @@ EXPECTED_UPLOAD_ID_BASIS = [
 
 MATCH_SIDECAR_FILES = {"match.json", "youtube.json", "title.txt", "description.txt", "thumbnail.jpg"}
 
+# The export plan's summary, independently stated from the fixture's own resolved
+# bounds in EXPECTED_JOBS rather than from a run.
+#
+# unplaced_play is whatever the five clips do not claim, walking the recording from
+# 0.0 to its end (8672.581 s, the final clip's own end):
+#   0.000-219.669 leading, 962.377-1129.528, 2942.378-5829.826, 6648.895-6764.938
+# Clip 2 ends exactly where clip 3 starts, so that seam contributes no gap, and the
+# last clip ends exactly at the duration, so there is no trailing gap. Four gaps,
+# summing to 219.669 + 167.151 + 2887.448 + 116.043 = 3390.311 s.
+# The claimed footage is therefore 8672.581 - 3390.311 = 5282.270 s.
+#
+# Every row carries no recovery evidence and the project has an empty decision
+# journal, so all five starts are hand-marked and unknown to the machine, and each
+# machine/operator counter is zero.
+EXPECTED_UNPLACED_PLAY = [
+    {"from": 0.0, "to": 219.669, "seconds": 219.669, "edge": "leading",
+     "gameplay_seen_in_saved_evidence": False},
+    {"from": 962.377, "to": 1129.528, "seconds": 167.151, "edge": "between",
+     "gameplay_seen_in_saved_evidence": False},
+    {"from": 2942.378, "to": 5829.826, "seconds": 2887.448, "edge": "between",
+     "gameplay_seen_in_saved_evidence": False},
+    {"from": 6648.895, "to": 6764.938, "seconds": 116.043, "edge": "between",
+     "gameplay_seen_in_saved_evidence": False},
+]
+
+# The three wording fields of an unplaced row are the coverage reporter's prose, not
+# fixture data; they are pinned byte-for-byte by the golden manifest against the
+# writer in the subprocess driver, and only listed as required keys here.
+UNPLACED_PROSE_FIELDS = {"why", "what_it_is", "how_it_would_be_known"}
+
+EXPECTED_REVIEW_COUNTS = {
+    "segments": 5,
+    "exportable": 5,
+    "held": 0,
+    "unplaced_intervals": 4,
+    "unplaced_seconds": 3390.311,
+    "openings_needing_review": 0,
+    "operator_accepted": 0,
+    "machine_proposals_pending": 0,
+    "operator_approved_partials": 0,
+    "machine_supported_starts": 0,
+    "unknown_starts": 5,
+    "machine_applied_starts": 0,
+    "machine_applied_starts_fallback": 0,
+    "independently_validated": 0,
+    "covered_seconds_by_candidates": 5282.27,
+    "covered_seconds_by_jobs": 5282.27,
+    "uncovered_seconds_by_jobs": 3390.311,
+}
+
+MANIFEST_TOP_LEVEL_FIELDS = {"version", "upload_directory", "entries",
+                             "held", "unplaced_play", "review_counts"}
+
+
+def _assert_manifest_plan_summary(manifest: dict) -> None:
+    """Assert the plan summary a written manifest carries, against the stated literals.
+
+    Shared by the fixture test here and by the subprocess driver's writer
+    characterization, so the golden and the live writer are held to one
+    independently specified contract.
+    """
+    assert set(manifest) == MANIFEST_TOP_LEVEL_FIELDS, sorted(manifest)
+    # Nothing is held: every fixture row has an end after its own start.
+    assert manifest["held"] == [], manifest["held"]
+
+    unplaced = manifest["unplaced_play"]
+    assert len(unplaced) == len(EXPECTED_UNPLACED_PLAY)
+    for row, expected in zip(unplaced, EXPECTED_UNPLACED_PLAY):
+        assert set(row) == set(expected) | UNPLACED_PROSE_FIELDS, sorted(row)
+        for field, value in expected.items():
+            assert row[field] == value, (field, row[field], value)
+        # The prose quotes the same gap, at one decimal, so it cannot disagree
+        # with the interval it describes.
+        assert "%.1f s" % expected["seconds"] in row["why"], row["why"]
+
+    assert manifest["review_counts"] == EXPECTED_REVIEW_COUNTS
+
 
 def _legacy_project_raw() -> dict:
     return json.loads(LEGACY_PROJECT.read_text(encoding="utf-8"))
@@ -310,6 +387,7 @@ def test_golden_match_metadata_payload():
         "description_file",
         "youtube_metadata_file",
         "event_name",
+        "review",
     }
     assert payload["player1"] == "Ag"
     assert payload["player2"] == "CrispyBacon"
@@ -327,6 +405,13 @@ def test_golden_match_metadata_payload():
     assert payload["clip_path"] == VIRTUAL_ROOT + "/_youtube_uploads/" + EXPECTED_JOBS[0]["clip_name"]
     assert payload["thumbnail"] == "thumbnail.jpg"
     assert payload["event_name"] == EVENT_NAME
+    # Planning an export runs the review panel over the same rows an export
+    # writes, and the panel projects its reading onto every one of them. The
+    # value is stated from the fixture, not from a run: each row names both
+    # players and carries no recovery evidence, so the machine's own reading of
+    # which side is which is "observed" rather than "unresolved", and the
+    # project's decision journal is empty, so no human answer governs the row.
+    assert payload["review"] == {"orientation": "observed", "decisions": []}
 
 
 def test_golden_manifest_lists_all_jobs_with_origin_paths():
@@ -354,6 +439,15 @@ def test_golden_manifest_lists_all_jobs_with_origin_paths():
     # The origin paths above are fixture data (an export tree that moved
     # machines); whether that fixed path exists on this host is host
     # state, not behavior, so it is not asserted here.
+
+
+def test_golden_manifest_records_the_plan_summary():
+    manifest = json.loads((GOLDEN_EXPORT / "_youtube_uploads" / "manifest.json").read_text(encoding="utf-8"))
+
+    # The golden manifest is the writer's real output, so it carries the export
+    # plan's own summary next to the three fields it always had, and every value
+    # in it follows from the fixture's stated bounds.
+    _assert_manifest_plan_summary(manifest)
 
 
 # --- Shared helpers for the isolated controller checks ------------------

@@ -6,13 +6,12 @@ from .models import MatchSegment
 from .util import normalize_key
 
 try:
-    from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
 except ImportError:  # pragma: no cover - exercised by app runtime messaging
     Image = None
     ImageDraw = None
     ImageFont = None
     ImageOps = None
-    ImageTk = None
 
 
 PORTRAIT_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")

@@ -52,8 +52,10 @@ from test_migration_fixtures import (  # noqa: E402
     EVENT_NAME,
     EXPECTED_JOBS,
     GOLDEN_EXPORT,
+    MANIFEST_TOP_LEVEL_FIELDS,
     VIRTUAL_ROOT,
     _assert_json_sidecar,
+    _assert_manifest_plan_summary,
     _canonical,
     _legacy_project_state,
     _sidecar_write_procedure,
@@ -289,12 +291,12 @@ def _check_sidecar_writer_targets(controller, workdir: Path) -> None:
 def _check_manifest_writer(controller, workdir: Path) -> None:
     """F3: the real _write_youtube_manifest output must match the golden.
 
-    Jobs are rooted in the temporary workdir; the complete JSON output
-    is compared against the fixed golden manifest using the same
-    narrowly scoped path translation as the sidecar checks. Version,
-    upload root, entry order/count, IDs, filenames, folders and every
-    sidecar reference are asserted; the IDs/filenames/folders are
-    additionally checked against the independently specified literals.
+    Jobs are rooted in the temporary workdir; the complete JSON output is
+    compared against the fixed golden manifest -- every top-level key, with
+    the same narrowly scoped path translation as the sidecar checks. The
+    numbers behind held/unplaced_play/review_counts are additionally
+    re-derived here from the independently specified export plan, so the
+    golden is not the only thing vouching for them.
     """
     app = _make_controller(controller, _legacy_project_state())
     export_root = workdir / "export"
@@ -307,7 +309,11 @@ def _check_manifest_writer(controller, workdir: Path) -> None:
     golden = json.loads((GOLDEN_EXPORT / "_youtube_uploads" / "manifest.json").read_text(encoding="utf-8"))
 
     assert generated["version"] == golden["version"] == 1
+    # A manifest written from an export plan carries the plan's own summary next
+    # to the fixed three fields, and nothing else, on either side.
+    assert set(generated) == set(golden) == MANIFEST_TOP_LEVEL_FIELDS
     root = _canonical(export_root)
+    path_fields = {"video_path", "metadata_path", "thumbnail_path", "title_path", "description_path"}
     # Upload root: the generated value is owned by the temporary export
     # root and translates to the canonical fixture root.
     assert _canonical(generated["upload_directory"]).startswith(root + "/"), generated["upload_directory"]
@@ -315,9 +321,28 @@ def _check_manifest_writer(controller, workdir: Path) -> None:
         VIRTUAL_ROOT + _canonical(generated["upload_directory"])[len(root):]
         == golden["upload_directory"]
     )
+
+    def to_fixture_root(value, key=None):
+        """Generated value with the temporary export root renamed to the fixture root."""
+        if isinstance(value, dict):
+            return {name: to_fixture_root(item, name) for name, item in value.items()}
+        if isinstance(value, list):
+            return [to_fixture_root(item, key) for item in value]
+        if isinstance(value, str) and (key == "upload_directory" or key in path_fields):
+            return VIRTUAL_ROOT + _canonical(value)[len(root):]
+        return value
+
+    # The complete payload against the golden, every top-level key included: the
+    # golden is the writer's real output, wording fields of unplaced_play and all.
+    assert to_fixture_root(generated) == golden
+
+    # And the same independently specified contract holds for both sides, so the
+    # golden cannot drift from the plan and the plan cannot drift from the fixture.
+    _assert_manifest_plan_summary(generated)
+    _assert_manifest_plan_summary(golden)
+
     # Entry order and count (fixed golden values).
     assert len(generated["entries"]) == len(golden["entries"]) == 5
-    path_fields = {"video_path", "metadata_path", "thumbnail_path", "title_path", "description_path"}
     for position, (entry, expected) in enumerate(zip(generated["entries"], golden["entries"]), start=1):
         literal = EXPECTED_JOBS[position - 1]
         assert set(entry) == set(expected)

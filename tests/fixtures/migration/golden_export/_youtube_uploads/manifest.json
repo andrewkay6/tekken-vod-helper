@@ -52,5 +52,67 @@
       "description_path": "C:/exports/basement-brawl-7/05_Spitfire2929_vs_Mattiniero_Azucena_vs_Reina/description.txt",
       "match_folder": "05_Spitfire2929_vs_Mattiniero_Azucena_vs_Reina"
     }
-  ]
+  ],
+  "held": [],
+  "unplaced_play": [
+    {
+      "from": 0.0,
+      "to": 219.669,
+      "seconds": 219.669,
+      "edge": "leading",
+      "why": "before the first candidate of the recording, 219.7 s, that no clip claims",
+      "what_it_is": "no candidate interval claims this stretch of the recording",
+      "gameplay_seen_in_saved_evidence": false,
+      "how_it_would_be_known": "the saved game spans and the sequence rows inside the window; if neither names play here, the honest answer is that the coverage is unknown, not that it was menus"
+    },
+    {
+      "from": 962.377,
+      "to": 1129.528,
+      "seconds": 167.151,
+      "edge": "between",
+      "why": "between two candidates of the recording, 167.2 s, that no clip claims",
+      "what_it_is": "no candidate interval claims this stretch of the recording",
+      "gameplay_seen_in_saved_evidence": false,
+      "how_it_would_be_known": "the saved game spans and the sequence rows inside the window; if neither names play here, the honest answer is that the coverage is unknown, not that it was menus"
+    },
+    {
+      "from": 2942.378,
+      "to": 5829.826,
+      "seconds": 2887.448,
+      "edge": "between",
+      "why": "between two candidates of the recording, 2887.4 s, that no clip claims",
+      "what_it_is": "no candidate interval claims this stretch of the recording",
+      "gameplay_seen_in_saved_evidence": false,
+      "how_it_would_be_known": "the saved game spans and the sequence rows inside the window; if neither names play here, the honest answer is that the coverage is unknown, not that it was menus"
+    },
+    {
+      "from": 6648.895,
+      "to": 6764.938,
+      "seconds": 116.043,
+      "edge": "between",
+      "why": "between two candidates of the recording, 116.0 s, that no clip claims",
+      "what_it_is": "no candidate interval claims this stretch of the recording",
+      "gameplay_seen_in_saved_evidence": false,
+      "how_it_would_be_known": "the saved game spans and the sequence rows inside the window; if neither names play here, the honest answer is that the coverage is unknown, not that it was menus"
+    }
+  ],
+  "review_counts": {
+    "segments": 5,
+    "exportable": 5,
+    "held": 0,
+    "unplaced_intervals": 4,
+    "unplaced_seconds": 3390.311,
+    "openings_needing_review": 0,
+    "operator_accepted": 0,
+    "machine_proposals_pending": 0,
+    "operator_approved_partials": 0,
+    "machine_supported_starts": 0,
+    "unknown_starts": 5,
+    "machine_applied_starts": 0,
+    "machine_applied_starts_fallback": 0,
+    "independently_validated": 0,
+    "covered_seconds_by_candidates": 5282.27,
+    "covered_seconds_by_jobs": 5282.27,
+    "uncovered_seconds_by_jobs": 3390.311
+  }
 }

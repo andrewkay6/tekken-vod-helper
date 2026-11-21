@@ -28,7 +28,7 @@ from .models import (
 from .obs_client import ObsClient, ObsError
 from .overlay_server import OverlayServer
 from .startgg_client import BracketSet, TournamentSummary, fetch_bracket_sets, fetch_owned_tournaments, normalize_tournament_slug
-from .thumbnails import Image, ImageTk, find_portrait, make_thumbnail
+from .thumbnails import Image, find_portrait, make_thumbnail
 from .util import parse_timestamp, safe_relative_name, seconds_to_timestamp, slugify, unique_sorted
 from .windows_credentials import (
     CredentialError,
@@ -48,6 +48,11 @@ try:
     import customtkinter as ctk
 except ImportError:  # pragma: no cover - keeps source importable before dependencies are installed
     ctk = None
+
+try:
+    from .desktop import images as desktop_images
+except ImportError:  # pragma: no cover - the shell reports the missing Tk bridge itself
+    desktop_images = None
 
 
 APP_BG = "#101216"
@@ -4867,14 +4872,9 @@ class TekkenVodHelperApp(AppWindow):
         return self.upload_thumbnail_cache[key]
 
     def _thumbnail_photo_from_path(self, path: str, size=(88, 50)):
-        if not path or Image is None or ImageTk is None:
+        if not path or Image is None or desktop_images is None:
             return None
-        try:
-            image = Image.open(path).convert("RGB")
-            image.thumbnail(size)
-            return ImageTk.PhotoImage(image)
-        except Exception:
-            return None
+        return desktop_images.try_photo_from_file(path, size)
 
     def on_upload_selection_changed(self, _event=None) -> None:
         selection = self.upload_tree.selection()
@@ -5496,16 +5496,14 @@ class TekkenVodHelperApp(AppWindow):
             return
         self._sync_paths_to_state()
         try:
-            if Image is None or ImageTk is None:
+            if Image is None or desktop_images is None:
                 self.preview_label.configure(text="Install Pillow to show previews.", image="")
                 return
             preview_path = Path(tempfile.gettempdir()) / "tekken_vod_helper_preview.png"
             extract_frame(self.project_state.video_path, self.current_time, str(preview_path), self.project_state.ffmpeg_path, width=960)
-            image = Image.open(str(preview_path)).convert("RGB")
             frame_width = max(self.preview_label.winfo_width(), 640)
             frame_height = max(self.preview_label.winfo_height(), 360)
-            image.thumbnail((frame_width, frame_height))
-            self.preview_photo = ImageTk.PhotoImage(image)
+            self.preview_photo = desktop_images.photo_from_file(preview_path, (frame_width, frame_height))
             self.preview_label.configure(image=self.preview_photo, text="")
             self.preview_label.tkraise()
         except Exception as exc:
@@ -5919,7 +5917,7 @@ class TekkenVodHelperApp(AppWindow):
         self._close_character_picker()
 
     def _portrait_photo(self, character: str):
-        if Image is None or ImageTk is None:
+        if Image is None or desktop_images is None:
             return None
         portrait_path = find_portrait(self._resolved_portrait_dir(), character)
         if portrait_path is None:
@@ -5928,14 +5926,11 @@ class TekkenVodHelperApp(AppWindow):
         cached = self.portrait_photo_cache.get(cache_key)
         if cached is not None:
             return cached
-        try:
-            image = Image.open(str(portrait_path)).convert("RGBA")
-            image.thumbnail((76, 76))
-            photo = ImageTk.PhotoImage(image)
-            self.portrait_photo_cache[cache_key] = photo
-            return photo
-        except Exception:
+        photo = desktop_images.try_photo_from_file(portrait_path, (76, 76), mode="RGBA")
+        if photo is None:
             return None
+        self.portrait_photo_cache[cache_key] = photo
+        return photo
 
     def _sync_paths_to_state(self) -> None:
         self.project_state.event_name = self.event_var.get().strip()

@@ -7,6 +7,10 @@
   "character2": "Reina",
   "round_name": "Grand Final",
   "notes": "final match, end unmarked",
+  "review": {
+    "orientation": "observed",
+    "decisions": []
+  },
   "index": 5,
   "start_timestamp": "01:52:44.938",
   "end_timestamp": "02:24:32.581",

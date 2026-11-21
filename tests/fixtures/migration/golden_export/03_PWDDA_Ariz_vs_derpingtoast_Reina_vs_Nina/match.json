@@ -7,6 +7,10 @@
   "character2": "Nina",
   "round_name": "Winners Quarter-Final",
   "notes": "",
+  "review": {
+    "orientation": "observed",
+    "decisions": []
+  },
   "index": 3,
   "start_timestamp": "00:41:46.716",
   "end_timestamp": "00:49:02.378",
