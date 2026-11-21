@@ -551,9 +551,14 @@ def test_server_settings_is_a_frozen_dataclass_with_the_frozen_fields(data_dir):
         "data_dir",
         "static_dir",
         "instance_id",
+        "allowed_roots",
+        "bootstrap_token",
     ]
     assert settings.static_dir is None
     assert settings.instance_id is None
+    # Packet 03 added the two trailing fields; their defaults keep packet 02 callers working.
+    assert settings.allowed_roots == ()
+    assert settings.bootstrap_token is None
     with pytest.raises(dataclasses.FrozenInstanceError):
         settings.data_dir = data_dir / "other"
 
@@ -605,8 +610,14 @@ def test_create_app_returns_an_application_and_there_is_no_module_level_one(data
 
 def test_the_only_routes_are_health_and_the_static_build(data_dir, static_dir):
     app = create_app(ServerSettings(data_dir=data_dir, static_dir=static_dir))
+    # Packet 03 added the session and file-grant routes; nothing else may appear.
     assert sorted(route.path for route in app.routes) == [
+        "/api/v1/files/grants",
+        "/api/v1/files/grants/{grant_id}",
+        "/api/v1/files/roots",
         "/api/v1/health",
+        "/api/v1/session",
+        "/api/v1/session/bootstrap",
         "/assets",
     ]
     health_routes = [r for r in app.routes if r.path == "/api/v1/health"]
@@ -623,7 +634,6 @@ def test_no_feature_routes_or_docs_endpoints_are_registered(data_dir, static_dir
         "/api/v1/job",
         "/api/v1/overlay",
         "/api/v1/integration",
-        "/api/v1/file",
         "/api/v1/capabilities",
     ):
         assert not any(path.startswith(family) for path in paths), paths

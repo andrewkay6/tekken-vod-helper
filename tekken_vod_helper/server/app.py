@@ -1,16 +1,19 @@
-"""The application factory: one API prefix, the built frontend, no feature routes yet.
+"""The application factory: one API prefix, the built frontend, the local access layer.
 
 ``create_app`` is the only way to obtain an application. There is deliberately no
 module-level instance and no process-wide mutable state, so a test (or the launcher
 in packet 05) can build an arbitrary number of isolated applications from injected
-paths and know exactly which one answers.
+paths and know exactly which one answers. Packet 03 keeps that rule: the bootstrap
+credential, the sessions, the CSRF tokens and the file grants all live on one
+instance's ``app.state``.
 
 Two deliberate modes share the code: with a ``static_dir`` the same process serves
 the built frontend and the API, and without one it is API-only and every frontend
 path says so. Either way ``/api`` is JSON in and JSON out: an unowned API path, a
 wrong method, an invalid request or a crash inside a route never reaches the SPA
 fallback, because a browser parsing an error page as HTML is how a broken local API
-gets mistaken for a live one.
+gets mistaken for a live one. Readiness, the frontend and its assets stay public;
+everything that owns a capability is behind the checks in :mod:`.security`.
 """
 
 from __future__ import annotations
@@ -26,8 +29,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
@@ -35,7 +39,18 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
 
-from .schemas import ErrorBody, Health
+from ..services.files import FileGrantError, FileGrants
+from .schemas import ErrorBody, Grant, GrantRequest, Health, Root, Session
+from .security import (
+    BOOTSTRAP_INVALID_MESSAGE,
+    SESSION_COOKIE_NAME,
+    AccessDenied,
+    BrowserSession,
+    SessionStore,
+    redact,
+    require_loopback_host,
+    require_session,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +58,14 @@ logger = logging.getLogger(__name__)
 API_PREFIX = "/api"
 
 HEALTH_PATH = "/api/v1/health"
+
+#: The access surface packet 03 adds. Everything here except bootstrap sits behind
+#: the host/origin/session/CSRF order in :mod:`.security`.
+BOOTSTRAP_PATH = "/api/v1/session/bootstrap"
+SESSION_PATH = "/api/v1/session"
+FILE_ROOTS_PATH = "/api/v1/files/roots"
+FILE_GRANTS_PATH = "/api/v1/files/grants"
+FILE_GRANT_PATH = "/api/v1/files/grants/{grant_id}"
 
 STATIC_INDEX_FILENAME = "index.html"
 BUILD_ID_FILENAME = "build.json"
@@ -79,6 +102,8 @@ class ServerSettings:
     data_dir: Path
     static_dir: Path | None = None
     instance_id: str | None = None
+    allowed_roots: tuple[Path, ...] = ()
+    bootstrap_token: str | None = None
 
 
 class _CleanupRegistry:
@@ -114,7 +139,7 @@ def _error_response(
     body = ErrorBody(
         code=code,
         message=message,
-        details=dict(details or {}),
+        details=redact(dict(details or {})),
         retryable=retryable,
     )
     return JSONResponse(status_code=status_code, content=body.model_dump())
@@ -216,6 +241,37 @@ def _validate_static_dir(path: Path) -> None:
         raise StartupError(f"The frontend build has no index file: {index}")
 
 
+def _validate_allowed_root(path: Path) -> None:
+    """An allowed root is a promise about a directory, so it has to name one."""
+    if not path.is_dir():
+        raise StartupError(f"An allowed file root is not an existing directory: {path}")
+
+
+def _validate_bootstrap_token(token: str | None) -> None:
+    """Refuse a configured credential that is blank instead of quietly replacing it.
+
+    The contract freezes ``None`` as the only value that means "generate one", so an
+    empty string cannot be silently rewritten: whoever started the process would be
+    handed a token that no request can use. It is not a usable secret either, so it
+    fails the same way a bad root does - before anything is listening.
+    """
+    if token is not None and not token.strip():
+        raise StartupError(
+            "The bootstrap token is configured but blank; omit it to have one generated"
+        )
+
+
+async def _denied_error_handler(request: Request, exc: Exception) -> Response:
+    """Answers an :class:`AccessDenied` or a :class:`FileGrantError` as an ErrorBody.
+
+    Both carry their own status and stable code, so the packet's error codes are
+    raised explicitly where they happen instead of widening the status table: 401 and
+    403 cannot share one row of it. ``details`` goes through :func:`redact` on the way
+    out in ``_error_response``.
+    """
+    return _error_response(exc.status_code, exc.code, exc.message, exc.details)
+
+
 def _read_build_id(static_dir: Path) -> str | None:
     """The id from ``build.json``, or ``None`` when the build carries no manifest."""
     path = static_dir / BUILD_ID_FILENAME
@@ -264,6 +320,116 @@ def _unmatched_handler(static_dir: Path | None) -> Callable[[Scope, Receive, Sen
     return handle
 
 
+async def _bootstrap_session(request: Request, token: str | None = None) -> Response:
+    """Spend the one-use credential on this application's only session.
+
+    The answer is a 303 to ``/`` rather than a body: the credential arrived in a query
+    string, and a redirect is what keeps it out of the address bar, the history and any
+    later Referer. It is also the only answer that carries the cookie and no data, so
+    the token never appears in a response the frontend has to parse.
+    """
+    store: SessionStore = request.app.state.session_store
+    started = store.bootstrap(token)
+    if started is None:
+        raise AccessDenied(403, "bootstrap_invalid", BOOTSTRAP_INVALID_MESSAGE)
+    cookie_value, _session = started
+    response = Response(status_code=303, headers={"Location": "/"})
+    response.set_cookie(
+        SESSION_COOKIE_NAME, cookie_value, httponly=True, samesite="strict", path="/"
+    )
+    return response
+
+
+async def _read_session(session: BrowserSession = Depends(require_session)) -> Session:
+    return Session(csrf_token=session.csrf_token)
+
+
+async def _list_file_roots(request: Request) -> list[Root]:
+    grants: FileGrants = request.app.state.file_grants
+    return [Root(root_id=root.root_id, label=root.label) for root in grants.roots()]
+
+
+async def _create_file_grant(request: Request) -> Grant:
+    grants: FileGrants = request.app.state.file_grants
+    body = await _grant_request(request)
+    return _grant_model(grants.register(body.root_id, body.path))
+
+
+def _body_field_error(error: dict[str, Any]) -> dict[str, Any]:
+    """One pydantic error, re-based onto ``body`` the way a declared model would be."""
+    return {**error, "loc": ("body", *error.get("loc", ()))}
+
+
+async def _grant_request(request: Request) -> GrantRequest:
+    """Reads and validates the body only after the four checks have run.
+
+    FastAPI parses a declared body argument inside its request handler, which is
+    *before* it solves route dependencies. Declaring ``GrantRequest`` here would
+    therefore let an unauthenticated caller trade a malformed document for a 422
+    instead of the ``unauthenticated`` 401 the frozen order requires, and would make
+    this server parse attacker input it was never supposed to reach. The answers stay
+    packet 02's: ``invalid_request`` 422 naming the field location and error type, and
+    never echoing the rejected value.
+    """
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        decode_error = {
+            "type": "json_invalid",
+            "loc": ("body", getattr(exc, "pos", 0)),
+            "msg": "JSON decode error",
+            "input": {},
+            "ctx": {"error": str(exc)},
+        }
+        raise RequestValidationError([decode_error]) from exc
+    try:
+        return GrantRequest.model_validate(payload)
+    except ValidationError as exc:
+        raise RequestValidationError(
+            [_body_field_error(error) for error in exc.errors()]
+        ) from exc
+
+
+async def _read_file_grant(grant_id: str, request: Request) -> Grant:
+    grants: FileGrants = request.app.state.file_grants
+    return _grant_model(grants.grant(grant_id))
+
+
+def _grant_model(grant: Any) -> Grant:
+    """The service's grant as the one shape the API is allowed to answer with."""
+    return Grant(
+        grant_id=grant.grant_id, name=grant.name, kind=grant.kind, size=grant.size
+    )
+
+
+def _add_access_routes(app: FastAPI) -> None:
+    """Attach packet 03's routes, each with the checks that guard it.
+
+    Protection is a route dependency, never a middleware over every request:
+    ``/api/v1/health``, ``/assets`` and the SPA fallback have to stay public exactly as
+    packet 02 left them, and an unowned ``/api`` path has to keep answering the
+    ``not_found`` 404 rather than an authentication question it cannot answer. Bootstrap
+    takes check 1 only; every capability takes the whole order.
+    """
+    app.add_api_route(
+        BOOTSTRAP_PATH,
+        _bootstrap_session,
+        methods=["GET"],
+        dependencies=(Depends(require_loopback_host),),
+    )
+    access = (Depends(require_session),)
+    app.add_api_route(SESSION_PATH, _read_session, methods=["GET"], dependencies=access)
+    app.add_api_route(FILE_ROOTS_PATH, _list_file_roots, methods=["GET"], dependencies=access)
+    app.add_api_route(
+        FILE_GRANTS_PATH,
+        _create_file_grant,
+        methods=["POST"],
+        status_code=201,
+        dependencies=access,
+    )
+    app.add_api_route(FILE_GRANT_PATH, _read_file_grant, methods=["GET"], dependencies=access)
+
+
 def create_app(settings: ServerSettings) -> FastAPI:
     """Build one isolated application from injected paths, or refuse to start."""
     data_dir = Path(settings.data_dir)
@@ -276,8 +442,13 @@ def create_app(settings: ServerSettings) -> FastAPI:
         _validate_static_dir(static_dir)
         build_id = _read_build_id(static_dir)
 
+    for root in settings.allowed_roots:
+        _validate_allowed_root(Path(root))
+    _validate_bootstrap_token(settings.bootstrap_token)
+
     instance_id = settings.instance_id or uuid.uuid4().hex
     cleanups = _CleanupRegistry()
+    store = SessionStore(settings.bootstrap_token)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -294,13 +465,22 @@ def create_app(settings: ServerSettings) -> FastAPI:
         openapi_url=None,
     )
     app.state.add_cleanup = cleanups.add
+    # Per-application, never module-level: the launcher in packet 05 reads the
+    # credential off the instance it just built, and no HTTP response ever does.
+    app.state.session_store = store
+    app.state.bootstrap_token = store.bootstrap_token
+    app.state.file_grants = FileGrants(settings.allowed_roots)
 
     @app.get(HEALTH_PATH)
     async def health() -> Health:
         return Health(instance_id=instance_id, build_id=build_id)
 
+    _add_access_routes(app)
+
     app.add_exception_handler(StarletteHTTPException, _http_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
+    app.add_exception_handler(AccessDenied, _denied_error_handler)
+    app.add_exception_handler(FileGrantError, _denied_error_handler)
     app.add_middleware(_UnhandledErrorMiddleware)
     app.router.default = _unmatched_handler(static_dir)
 

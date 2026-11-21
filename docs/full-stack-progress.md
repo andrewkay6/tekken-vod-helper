@@ -708,3 +708,279 @@ Next packet and its exact read/write scope:
   route wiring, tests/server/test_access.py, plus this ledger. Packet 02 is
   complete and is represented by tekken_vod_helper/server/ (four files) and
   tests/server/test_boot.py.
+
+## Packet 03 — local session and filesystem policy (2026-11-21)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. "Security and integrations
+  that affect the architecture" is now implemented for local mode: a one-use
+  bootstrap credential exchanged for an HttpOnly session, host and origin
+  checks that block DNS rebinding and cross-site writes, CSRF on mutations,
+  and file registration restricted to configured roots or native picker
+  grants. No non-loopback binding was added or enabled, and no route returns
+  file contents.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux), fastapi 0.165.0, starlette 1.10.0, uvicorn 0.54.0,
+  pydantic 2.14.4, pytest 8.4.2, httpx2 2.16.2 (the Starlette TestClient
+  transport), anyio 4.16.0. No requirements file was touched. This snapshot
+  carries no dependency-report.json, so these versions were read from the
+  interpreter that ran the checks rather than from a recorded environment.
+
+Packet/subpacket:
+  03 (whole packet; no subpackets). Second attempt: the first attempt's patch
+  (_sandbox_checks/packet03-attempt1.patch) was applied and then reviewed
+  line by line against the frozen contract.
+
+Prerequisites and input commits:
+  Packets 00 to 02 and the 2026-11-21 resync, all recorded above, at
+  a922196 ("Imported pinned source baseline"). The owner's test-only update
+  of three tests/server/test_boot.py assertions (the ServerSettings field
+  list, the route inventory, and "/api/v1/file" leaving the forbidden
+  families) is part of that snapshot and is what made this packet
+  reconcile-able; see the correction under "Decisions or blockers".
+
+Test-contract commit and expected red result:
+  No commit is made by this task (the owner reviews and applies). The test
+  contract is tests/server/test_access.py, 290 checks. The inherited first
+  attempt arrived green against the owner's updated snapshot, so the red
+  evidence is per-behaviour rather than per-file: round 1 found and closed
+  three coverage gaps, and round 2 (after review) added 18 checks for four
+  reproduced defects. Every one was confirmed red by deleting the behaviour
+  it pins - see "Behaviour-removal checks" and "Round 2" below.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - server/security.py: SessionStore (one application's one-use credential,
+    its one session, and that session's CSRF token), AccessDenied, the four
+    frozen checks in order (loopback host, same-origin, session cookie,
+    CSRF header on POST/PUT/PATCH/DELETE), and redact().
+  - services/files.py: FileGrants - configured roots as opaque random ids
+    with basename labels, the path policy (shape rejection, then strict
+    resolution, then containment against the resolved root), issued grants,
+    and register_native/resolve as Python-only APIs.
+  - Five routes, each protected by FastAPI dependencies rather than a global
+    middleware, so packet 02's public surface and its two test-registered
+    routes behave exactly as tests/server/test_boot.py still asserts:
+    GET /api/v1/session/bootstrap, GET /api/v1/session,
+    GET /api/v1/files/roots, POST /api/v1/files/grants,
+    GET /api/v1/files/grants/{grant_id}.
+  - ServerSettings gains allowed_roots and bootstrap_token; create_app
+    refuses a root that is not an existing directory and generates the
+    credential when none is configured, exposing it only as
+    app.state.bootstrap_token. __main__ gains repeatable --allowed-root and
+    prints the single bootstrap line before uvicorn.run.
+  - schemas.py gains Session, Root, Grant and the GrantRequest body model.
+    All packet 03 codes are raised explicitly (401 and 403 cannot share one
+    row of the packet 02 status table), so _ERROR_BY_STATUS is untouched and
+    ErrorBody keeps its shape.
+
+Targeted/affected checks and results:
+  - python3 -m pytest -q -p no:cacheprovider tests/server
+    -> 460 passed (tests/server/test_boot.py 170,
+    tests/server/test_access.py 290). No skip, xfail or changed expectation.
+  - git diff HEAD -- tests/server/test_boot.py -> empty: packet 02's
+    contract is byte-identical to the snapshot and passes, including the
+    three tests the owner updated for this packet.
+  - Owner check (_sandbox_checks/fullstack_check.py, hash-verified, then
+    exec'd) -> 590 passed, exit 0. Its fixed set covers tests/server plus
+    tests/test_migration_fixtures.py, tests/test_headless_imports.py,
+    tests/test_thumbnail_dual_character.py, tests/test_app_export_jobs.py,
+    tests/test_project_recovery.py, tests/test_overlay_integration.py and
+    tests/test_overlay_history.py.
+  - Behaviour-removal checks: 90 sabotage probes were applied one at a time
+    to a scratch copy of the four production files (security.py, app.py,
+    __main__.py, services/files.py) and the suite re-run after each. 89
+    turned at least one test red. They cover each of the four checks removed
+    and each reordering of them; the credential never spent, spent before
+    being compared, replayed, or compared with == instead of compare_digest
+    (likewise for the CSRF token and the session cookie); the credential not
+    generated, or the configured one ignored; the cookie renamed, made
+    readable by script, SameSite=Lax, given a Max-Age or a Secure flag, or
+    set on a refused bootstrap; the 303 becoming a 200, keeping the token in
+    the Location, or answering with the token in a body; redaction removed
+    from the error builder, made non-recursive, case-sensitive, shallow, or
+    missing a marker; each rejected path shape allowed; resolve(strict=True)
+    dropped; the containment test removed, moved onto the unquoted text, or
+    run against an unresolved root; unknown root and grant ids accepted;
+    FileGrants.resolve answering an unknown id with a path; a root label or
+    grant name carrying the absolute path; ids made non-random or too short;
+    a relative native pick accepted; a file-content, native or feature route
+    registered; protection moved to a global dependency; session or grant
+    state shared between two applications or moved to module level; a GUI or
+    legacy-controller import added to either new module; a secret added to a
+    response or to health; and the CLI line missing, doubled, sent to
+    stderr, or printed after serving, with --allowed-root ignored or
+    non-repeatable, the bind host widened, or the uvicorn arguments changed.
+    The single miss is an equivalent mutant: dropping the explicit path="/"
+    argument to set_cookie cannot change the header, because Starlette
+    defaults it to "/"; the emitted "Path=/" is itself asserted, and setting
+    max_age or Secure or widening samesite does turn the suite red.
+  - Gaps this round closed in the inherited contract, each verified red by
+    the probe named after it: FileGrants.resolve() answering an unknown
+    grant id instead of grant_not_found (resolve-accepts-unknown-id; now
+    test_resolve_refuses_an_unknown_grant_id_in_process); a configured root
+    never resolved, which turns every file of a symlinked media directory
+    into path_outside_root (roots-not-resolved-at-init; now
+    test_a_root_configured_through_a_symlink_still_grants_its_own_files);
+    and the session cookie compared with == (cookie-compared-with-equals;
+    now test_the_session_cookie_is_compared_in_constant_time).
+  - Round 2 (after review): four reproduced defects were fixed and 23 probes
+    were re-run against this tree, all 23 detected (15 of them reverting a
+    round-2 fix, 8 spot-checking round-1 bullets whose source lines moved).
+    The fixes were: the three secret comparisons now encode to UTF-8 before
+    compare_digest, because the builtin raises TypeError on non-ASCII str and
+    a client can send non-ASCII in a query token or a latin-1-decoded header
+    (it was a 500 with a logged traceback, and a configured non-ASCII
+    credential could never authenticate); a blank configured credential is
+    refused at startup instead of being silently replaced; the CLI installs a
+    logging.Filter on uvicorn.access that blanks only the bootstrap path's
+    token, so the credential no longer reaches the operator's access log
+    while the frozen uvicorn.run arguments stay untouched (proved both by
+    editing a record shaped exactly like h11_impl's and by a fresh process
+    that applies uvicorn's own dictConfig after installation); and the grant
+    handler reads and validates its own body, because FastAPI parses a
+    declared body argument before it solves route dependencies, which let an
+    unauthenticated caller trade malformed JSON for a 422 instead of the
+    frozen 401/403 answer.
+
+Manual platform evidence:
+  None required: no GUI, no media, no socket. uvicorn.run is captured with
+  monkeypatch as in test_boot.py, and the only real processes started are
+  fresh interpreters for the blocked-import and entry-point checks. Native
+  Windows evidence stays PENDING from packets 00 and 01. Symlink checks skip
+  only if the host refuses to create one; this host created them.
+
+Baseline exceptions (unchanged/resolved/new):
+  - Resolved: the first attempt's three test_boot.py failures. They were
+    packet 02's frozen-shape assertions meeting packet 03's frozen contract,
+    and the owner settled them in a reviewed test-only change. No
+    implementation workaround was used and none is needed.
+  - Unchanged: the two tests/test_boundary_metadata.py player-ordering
+    failures recorded at planning time on other hosts, and the tkinter
+    collection failures for the legacy app tests on hosts without Tk; this
+    host collects and passes all of them, and the owner check includes them.
+  - Unchanged: most other repository tests need ignored build/ data absent
+    from this snapshot, so they are not run here. Per the packet limits they
+    were left alone.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. The credential arrives in a query string, so uvicorn's default access log -
+     whose request line is "GET /api/v1/session/bootstrap?token=..." - would write it
+     to the operator's log. The contract freezes the uvicorn.run arguments, so round 2
+     fixed this without touching them: __main__ installs a logging.Filter on the
+     uvicorn.access logger before serving that rewrites the path argument of a
+     bootstrap record to "token=[redacted]" and leaves every other request line (and
+     every other query parameter) exactly as it arrived. A filter was chosen because
+     dictConfig - which uvicorn itself applies at startup - replaces a logger's
+     handlers but not the filters it already carries. Tests cover a record shaped like
+     the one h11_impl emits, survival across dictConfig in a fresh process, that the
+     CLI installs exactly one such filter, and that no application log record repeats
+     the credential, a cookie value or a CSRF token. Moving the credential to a POST
+     body remains the better long-term shape and is still an owner decision for
+     packet 05, where the launcher stops needing a URL at all.
+  2. The frozen order resolves strictly before testing containment, so a name
+     that does not exist under an escaping symlink answers file_not_found 404
+     rather than path_outside_root 403 (vault/../outside/elsewhere.bin via a
+     ".." symlink). No grant is produced either way; recorded because 403 is
+     the more intuitive answer and changing it means deviating from the order.
+  3. The rejection list is implemented literally. "~" is not absolute and has
+     no backslash, NUL or dot component, so "~/notes.txt" is a missing file
+     (404), not invalid_path. Nothing here expands a tilde.
+  4. "A missing Origin is allowed on GET/HEAD only" plus CSRF on
+     "POST/PUT/PATCH/DELETE" leaves OPTIONS undefined: an OPTIONS request with
+     no Origin is forbidden_origin and never needs a CSRF token. This packet
+     owns no OPTIONS route, so that reading is pinned on a test-registered
+     probe route carrying the same dependency. FastAPI 0.165 gives a GET route
+     no HEAD either, so the HEAD half of the Origin rule is pinned the same
+     way.
+  5. The contract freezes app.state.bootstrap_token and app.state.file_grants
+     but the dependencies also need the sessions; they live on
+     app.state.session_store. Still per-application, still no module-level
+     state (asserted by name-agnostic introspection of both new modules and
+     by two applications built from identical settings - including the same
+     configured credential - being strangers).
+  6. GET on a grant returns the record issued at creation rather than a fresh
+     stat, so a read touches no filesystem. "Returns the same Grant" is read
+     as "the same answer"; a file deleted after registration keeps reading
+     until a later packet resolves it, and that is that packet's problem.
+  7. Every error this packet raises answers with details == {}. The codes are
+     the contract, and echoing a client-supplied root id, grant id or path
+     back into a body was rejected as needless leakage. Redaction is therefore
+     pinned through the error builder (test-registered routes raising with
+     secret-named details, as the contract requires), through the real 422
+     validation path, and by unit checks on redact(). redact() walks dicts and
+     lists exactly as frozen; a tuple nested in details would pass through
+     untouched, and no code path in this packet puts one there.
+  8. Two configured spellings of the same directory yield two root ids and
+     two identical labels; nothing in the contract asks for de-duplication and
+     a caller only needs a handle for a directory.
+  9. A blank configured bootstrap credential is refused at startup, not treated as
+     unset. The contract freezes ``None`` as the only value that generates one, so
+     silently replacing ``""`` would print a launcher credential no configuration
+     produced; an honoured ``""`` would let any local page mint a session with
+     ``?token=``. ``create_app`` therefore raises ``StartupError`` for a blank
+     (empty or whitespace) token, ``SessionStore`` keeps whatever it is given, and a
+     non-ASCII credential is now usable because the comparisons encode to bytes.
+     Round 1 recorded the silent rewrite as an interpretation; the review correctly
+     rejected that, and this is the corrected behaviour.
+ 10. include_router was avoided deliberately: in this FastAPI version it nests
+     routes in an _IncludedRouter with no .path, which would turn packet 02's
+     route-inventory assertions into AttributeError noise. Routes are added on
+     the application router with the same dependencies, which is what
+     "FastAPI dependencies" asks for and keeps the inventory inspectable.
+ 11. The first attempt's ledger claimed both constant-time comparisons were
+     pinned by probes. Only the credential and the CSRF token were: the
+     session cookie comparison had no test, which is one of the three gaps
+     above. The claim is corrected here.
+ 12. The frozen check order now precedes body parsing, which the contract did
+     not spell out. FastAPI reads and JSON-parses a declared body argument in
+     its request handler, before it solves route dependencies, so an
+     unauthenticated POST with a malformed document answered 422
+     invalid_request instead of 401 unauthenticated. The grant handler
+     therefore reads the body itself and re-raises RequestValidationError with
+     each loc re-based onto "body", keeping packet 02's error shape (loc and
+     type only, never the rejected value) while restoring the order. Reading
+     it in the handler also means an unauthenticated caller's document is
+     never parsed at all.
+
+Decisions or blockers:
+  1. No blocker. The first attempt's contradiction is settled by the owner's test
+     update, and the four defects the round-1 review reproduced are fixed here (a
+     500 on a non-ASCII secret, a silently replaced blank credential, the
+     credential in uvicorn's access log, and body parsing ahead of the access
+     checks). The owner check is green and 23/23 probes go red when any of it is
+     removed.
+  2. Exactly one session per application is enforced by the store having one
+     slot and the credential one spent flag, not by a cap. A second bootstrap
+     attempt returns the same indistinguishable bootstrap_invalid 403 as a
+     wrong or missing token, so nothing about the state is observable from
+     outside - including whether the credential was ever used.
+  3. All three secret comparisons (credential, session cookie, CSRF token) go
+     through security.compare_secret, which wraps secrets.compare_digest over
+     UTF-8 bytes because the builtin raises TypeError on a non-ASCII str and a
+     client can send one in a query token or a latin-1-decoded header. Each is
+     pinned twice: by a spy that fails if it reverts to an == shortcut, and by a
+     raw-byte client request that must be refused rather than crash.
+  4. services/files.py defines its own FileGrantError instead of importing the
+     server exception, and the API registers one handler for both shapes:
+     services sit under the HTTP layer per the architecture diagram, and the
+     HTTP layer only translates errors.
+  5. FileGrants.resolve(grant_id) -> Path is the only way an absolute path
+     leaves the service, is in-process by construction, and is asserted never
+     to appear in a body, a header or an application log record.
+  6. No project, media, jobs, overlay or integration route and no file-content
+     route was added: the packet's surface is the five routes above, pinned by
+     an exact inventory plus direct 404/405 probes on the plausible reader
+     names.
+
+Next packet and its exact read/write scope:
+  Packet 04 - frontend foundation. Reads this entry, the packet 04 backlog
+  entry, tests/server/test_access.py's public-surface checks (health, the SPA
+  fallback and /assets must stay public), and frontend/ as it is created.
+  Write: frontend/ plus a real build artifact for the API static-routing test;
+  it needs no change to this packet's surface. Packet 03 is represented by
+  tekken_vod_helper/server/security.py, tekken_vod_helper/services/files.py
+  and tests/server/test_access.py.
