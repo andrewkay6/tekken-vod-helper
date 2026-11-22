@@ -1204,3 +1204,279 @@ Next packet and its exact read/write scope:
   to this packet's surface. Packet 10 is represented by
   tekken_vod_helper/runtime/jobs.py, tekken_vod_helper/server/job_routes.py and
   the two test files named above.
+
+
+## Packet 11 — owned process execution (2026-11-21)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. Two of its rules now have an
+  implementation behind them: "Cancellation propagates to process groups" and
+  "report cancellation only after execution actually stops" (the job bullets),
+  and the close rule under "One application, two deliberate modes" that a
+  shutdown "leaves no child FFmpeg processes behind". Nothing wires the runner to
+  a job yet: packet 10's executor protocol is the seam, and packets 12 and 15
+  are the first callers. The remaining "bounded network timeouts" half of the
+  same plan bullet is explicitly not this packet (see out-of-scope below).
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux, pytest 8.4.2). runtime/processes.py is stdlib only
+  (contextlib, ctypes, logging, math, os, signal, subprocess, threading, time,
+  dataclasses, collections.abc) - pinned by an AST check, not by eye. No
+  requirements file was touched and no new dependency, native library or service
+  is needed. dependency-report.json is **not present in this snapshot** (a repo
+  glob finds nothing), so the environment was read from the running interpreter
+  instead; the only host features this packet leans on are POSIX process groups
+  and Linux /proc for the group-membership probe, and no test invokes FFmpeg.
+
+Packet/subpacket:
+  11 (whole packet; no subpackets). Depends on 10; imports nothing from it (the
+  runner takes a zero-argument cancellation callable, which is duck-typed, so
+  JobContext.cancel_requested fits without either module naming the other).
+
+Prerequisites and input commits:
+  Packets 00-03 and 10, at 9f38aa9 ("Imported pinned source baseline"). No
+  commit is made by this task: the owner reviews and applies.
+
+Test-contract commit and expected red result:
+  tests/runtime/test_processes.py (58 checks after the review-round 1 fixes
+  below; 47 at first contract), tests/runtime/
+  test_ffmpeg_runner.py (33 checks) and the harmless child script
+  tests/runtime/process_fixture.py that the first one drives with
+  sys.executable. Red before implementation was
+  ModuleNotFoundError: No module named 'tekken_vod_helper.runtime.processes'
+  (and, for the injection file, the same module plus TypeError on the runner
+  keyword) - the missing behaviour itself, not an unrelated import failure.
+  Four behaviour-removal probes were then run, all detected: removing
+  tree.kill_stragglers red test_a_grandchild_left_after_a_normal_exit_is_killed;
+  turning the stderr cap from tail to head red test_stderr_keeps_its_tail_and_says_so;
+  removing the timeout validation red
+  test_a_timeout_must_be_none_or_a_positive_finite_number; and wrapping every
+  runner exception in FfmpegError inside ffmpeg_tools red all four
+  pass-through/no-re-encode checks. The first probe also showed the intended
+  failure mode: a surviving grandchild is reported as "still running", not a
+  hang, because the fixture's grandchild holds no pipe open.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - runtime/processes.py: ProcessResult (frozen argv/returncode/stdout/stderr/
+    stdout_truncated/stderr_truncated/seconds), ProcessError with
+    ProcessStartError (message names only the executable's base name),
+    ProcessTimeout and ProcessCancelled (each carrying a stderr_tail of at most
+    4000 characters and seconds, raised only after the group is stopped, the
+    leader reaped and the readers joined), and ProcessRunner(cancel_requested,
+    grace_seconds=2.0, poll_seconds=0.05, max_stdout_bytes=16 MiB,
+    max_stderr_bytes=1 MiB).run(argv, timeout, cwd, env, on_stderr_line).
+    Never a shell; stdin is DEVNULL; both pipes are drained on threads to EOF,
+    stdout keeping its head and stderr its tail; a non-zero exit is a result.
+    The on_stderr_line prefix buffer carries the callback's own cap (8 KiB of
+    UTF-8, the most 2000 characters can take), independent of both stream caps:
+    bytes past it are dropped while draining continues to EOF.
+  - Two tree backends behind one factory, _process_tree(). POSIX: the child
+    leads its own session, a stop is SIGTERM to the group, a grace wait, then
+    SIGKILL to the group, and after the leader is reaped any process still in the
+    group is SIGKILLed and waited for - a member still running when that kill
+    window closes raises ProcessError instead of the result, cancellation or
+    timeout it would have replaced. Where /proc is absent the group cannot be
+    enumerated, so the runner re-signals it in a bounded window and logs that
+    the stop could not be verified; the strict survivor checks are Linux-only
+    for that reason. Windows: CREATE_NEW_PROCESS_GROUP |
+    CREATE_NO_WINDOW plus a Job Object created with
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, the child assigned through the handle
+    Windows Popen really exposes (_handle), a CTRL_BREAK grace period,
+    TerminateJobObject, and CloseHandle on every path. Ownership fails closed:
+    a refused create, limit, assign or terminate stops and reaps the launched
+    child and raises ProcessError instead of running or reporting an unowned
+    process. All six Win32 calls sit behind one small class whose methods the
+    Linux tests replace with a fake matching Popen's real surface.
+  - runtime/__init__.py: re-exports the job and process vocabulary and no longer
+    describes owned processes as future work. Still no module-level state; both
+    runtime modules and the HTTP module stay covered by packet 10's
+    name-agnostic introspection check, which this file repeats for processes.py.
+  - ffmpeg_tools.py: probe_duration, extract_frame, slice_clip and _mux_times
+    gain a keyword-only runner=None. Without one, each function makes exactly
+    the call it made before (_run, and subprocess.run with timeout=120 and
+    stdin=DEVNULL in _mux_times); with one, the same argv goes to
+    runner.run(command, timeout=...) with None for the cut and the frame extract
+    and 120 for both probes. A non-zero exit keeps _run's message rule, so the
+    cut receipt is unchanged in shape and content for the same inputs, and
+    ProcessCancelled/ProcessTimeout are never wrapped in FfmpegError - a
+    cancelled stream copy does not fall through into the re-encode retry, and
+    _mux_times does not swallow either. ffmpeg_tools imports nothing from
+    tekken_vod_helper.runtime; the runner is duck-typed on .run.
+
+Review-round 1 fixes (2026-11-22; the first candidate failed review on these
+four findings, and each is now implemented, not documented away):
+  1. Windows ownership read proc.handle, which Popen does not expose, attached
+     outside the cleanup guard, and continued unowned when a job call failed.
+     attach now uses proc._handle and runs inside run()'s cleanup guard, so a
+     failure kills and reaps the launched child, closes every handle the failed
+     path opened, and raises ProcessError; a refused TerminateJobObject is
+     reported, not assumed. The fake reproduces Popen's real surface (_handle,
+     kill, terminate, wait), and five new checks pin the handle, each refused
+     create/limit/assign (kill, reap, exact handle sequence, no terminate), and
+     the refused terminate (child killed directly, handle closed exactly once,
+     ProcessError instead of the cancellation that was pending).
+  2. The stderr line callback buffered whole lines without bound. The reader
+     keeps at most the callback's own prefix and drops the rest while finding
+     newlines in the raw stream, one ordered callback per complete line. Four
+     new checks: a 6 MiB complete line under both the default and a 64-byte
+     capture cap (identical 2000-character prefix, so the bound is proven
+     independent of max_stderr_bytes), a 4 MiB unterminated line, a 4000
+     three-byte-character line, and a direct assertion that the reader's
+     pending buffer never exceeds its cap and is cleared on emit.
+  3. Stopped-and-reaped is enforced: a group with a running member after the
+     kill window raises ProcessError in place of any completion report, and
+     the non-/proc path keeps signalling until the group disappears instead of
+     returning at once. The timeout, cancellation and normal-exit checks now
+     assert the child reaped, the grandchild stopped and the group empty with
+     no waiting at the point run returned or raised; the session adopts killed
+     grandchildren (PR_SET_CHILD_SUBREAPER, reverted at teardown) so waitpid
+     proves full absence from the process table at that same point. Two
+     survivor checks drive the guarantee by making /proc report an untouchable
+     member, on the success and the cancel path alike.
+  4. Portability: every check that enumerates /proc is now linux_only, not
+     posix_only - macOS has no /proc, so the group-shape assertions would have
+     errored while this entry claimed they were Linux-only. The two checks that
+     stay posix_only never touch /proc.
+  Three removal probes accompanied the fixes and were all detected as clean
+  failures (unbounded callback prefix, log-and-continue attach, warn-only
+  survivors); processes.py was verified byte-identical afterwards. The
+  attach-regression check runs its command under a bounded timeout so removing
+  fail-closed fails fast instead of polling an endless fake child - a hang the
+  first probe pass surfaced and bounded before this suite shipped.
+
+Targeted/affected checks and results:
+  - python3 -m pytest -q -p no:cacheprovider tests/runtime -> 206 passed,
+    1 skipped (tests/runtime/test_jobs.py 116, test_processes.py 58,
+    test_ffmpeg_runner.py 33). The single skip is the check that runs the real
+    Windows branch, which by definition cannot run on this Linux host.
+  - Owner check (the hash-verified
+    _sandbox_checks/fullstack_check.py, sha256 19428df9...a740f, then exec'd)
+    -> 900 passed, 1 skipped, exit 0, re-run after the review-round 1 fixes
+    (889 before them). Its fixed set covers tests/runtime,
+    tests/server and the packet 00-03 and legacy export/receipt/overlay
+    contracts.
+  - Every pre-existing test file is byte-identical: git status shows only
+    tekken_vod_helper/ffmpeg_tools.py, tekken_vod_helper/runtime/__init__.py and
+    the three new files, and git diff HEAD -- tests/ is empty. tests/
+    test_cut_receipt.py (which patches ffmpeg_tools._run,
+    ffmpeg_tools.subprocess.run, resolve_tool and require_tool) and tests/
+    test_util.py pass unmodified, which is the legacy-defaults rule stated as
+    frozen code.
+  - Threaded checks use threading.Event waits, joins and bounded polls; no test
+    calls time.sleep. Only the fixture child sleeps (and only after it has
+    reported itself ready, which is what lets a test assert that a two-process
+    tree was alive at the moment the runner stopped it).
+
+Manual platform evidence:
+  None required for the POSIX branch: the child/grandchild fixtures are real
+  processes, so SIGTERM, SIGKILL, group membership and reaping are observed
+  rather than asserted against a mock. **Windows is not verified.** The
+  job-object branch is exercised on Linux with fakes only - fakes that expose
+  what the real objects expose (Windows Popen's ``_handle``, ``kill`` and
+  ``wait``, the six kernel32 calls, and a false answer wherever the API can
+  give one) - pinning the calls this code makes: creation flags handed to
+  Popen, the job created with KILL_ON_JOB_CLOSE and the child assigned through
+  ``_handle``, CTRL_BREAK before TerminateJobObject on both cancel and timeout,
+  the handle closed exactly once on every path, and every refused
+  create/limit/assign/terminate leaving the launched child stopped and reaped
+  and raising ProcessError instead of a warning - and nothing else. A real
+  Windows run - TerminateJobObject reaching a grandchild,
+  AssignProcessToJobObject on an already-running child, CTRL_BREAK_EVENT with
+  CREATE_NO_WINDOW, and that a killed job releases its pipes - stays with the
+  owner, along with packets 00-03's other native evidence.
+
+Baseline exceptions (unchanged/resolved/new):
+  - Unchanged: the two tests/test_boundary_metadata.py player-ordering failures
+    recorded at planning time on other hosts (this host passes them), and the
+    tkinter availability rule for the legacy app tests (the owner check includes
+    them and they pass here).
+  - Unchanged: most other repository tests need ignored build/ data absent from
+    this snapshot; per the packet limits they were left alone.
+  - New: none.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. With a runner, a probe that cannot start is no longer reported as
+     {"available": False}: ProcessStartError is not an OSError, and the
+     except clause in _mux_times cannot name it without importing the runtime
+     package, which the packet forbids. So the legacy "missing ffprobe while we
+     run" race now raises through slice_clip instead of logging an unavailable
+     container. The contract froze neither answer.
+  2. slice_clip calls _mux_times **without** the runner keyword when its own
+     runner is None, because tests/test_cut_receipt.py stubs _mux_times with a
+     two-parameter lambda. Passing runner=None there would TypeError inside a
+     frozen test. This is the compatibility rule, not a style choice.
+  3. stderr_tail is the tail of what was *captured*: it is bounded first by
+     max_stderr_bytes and then cut to 4000 characters, so a caller that lowers
+     the byte cap gets a shorter tail than 4000.
+  4. A line is complete at b"\n"; a trailing b"\r" is stripped with the newline
+     and the 2000-character cut happens after that. An unterminated final line
+     is still captured in ProcessResult.stderr but never handed to
+     on_stderr_line, which the contract grants only "complete" lines - a child
+     killed mid-line therefore loses that fragment from the progress log only.
+  5. "Stopped and reaped" is enforced as far as POSIX allows, and asserted per
+     owner. The runner never reports a result, a cancellation or a timeout
+     while a group member is still *running*: the kill window ends in
+     ProcessError, so those three names are reserved for a tree proven stopped.
+     Reaping has two owners and no contract wording changes that: the runner
+     waitpid()s its own child - the only process it may reap - and a SIGKILLed
+     grandchild belongs to whichever process inherits it. The tests close that
+     gap with evidence rather than an adjective: the session adopts its orphans
+     (PR_SET_CHILD_SUBREAPER, reset at teardown), so at the point run returned
+     or raised, with no waiting, the grandchild is proven collected (waitpid)
+     and absent from the process table - not "gone or zombie".
+  6. POSIX without /proc (macOS, and any Linux with /proc unmounted) cannot
+     enumerate group members, so the survivor guarantee has one honest limit:
+     the fallback re-signals killpg(SIGKILL) until the group answers ESRCH, for
+     a bounded window, and logs when that window closes without confirmation.
+     The group is still stopped, but only the /proc path can prove it member by
+     member and only it raises ProcessError on a survivor - which is why the
+     strict survivor and group-shape checks are marked linux_only, and the two
+     remaining posix_only checks never read /proc.
+  7. A grandchild that starts its own session, or the Windows equivalent of
+     breaking away from the job, is out of reach and documented as such in the
+     module docstring - the same limit the contract names.
+  8. Cancellation is consulted only while the child runs, as the contract
+     specifies. A cancel that lands after the leader exited but before the
+     result is returned is reported as the result it is; the job lane records
+     that run as it finished, exactly as packet 10 records a too-late cancel.
+  9. The frozen defaults (grace 2.0, poll 0.05, 16 MiB, 1 MiB) are asserted
+     through public runner attributes. The contract froze the constructor
+     signature, not the attribute names, and "the runner holds no global state"
+     is only testable if the settings are readable.
+ 10. ProcessStartError chains the underlying OSError (raise ... from exc) so a
+     local traceback keeps its errno; the restriction the contract puts on the
+     *message* holds, and str(exc) carries the base name and nothing else.
+ 11. ctypes.windll is reached for inside _win32_api(), never at import time, so
+     the module imports and the Windows branch is testable on Linux; the ctypes
+     structure layouts themselves are only ever built on Windows and are part of
+     the unverified evidence above.
+
+Decisions or blockers:
+  1. No blocker.
+  2. One tree backend per run, chosen by the single _process_tree() factory. The
+     platform-independent half (wait loop, readers, caps, raise ordering) never
+     names a signal number or a kernel32 function, which is what makes the
+     Windows branch testable here and what keeps the two backends from leaking
+     into each other.
+  3. Nothing was added that the packet forbids: no job kind, executor, route,
+     server or settings change, no new import in ffmpeg_tools, and no edit to
+     any requirements file or existing test.
+  4. Out of scope, as the packet records: the bounded network timeout adapters
+     (packets 16, 17 and 20 introduce the clients that need them), wrapping the
+     subprocess calls in boundary_media.py and boundary_source.py (packet 22,
+     the detection job), and any job kind that uses this runner (packets 12 and
+     15). The desktop app keeps running FFmpeg through the unchanged defaults.
+
+Next packet and its exact read/write scope:
+  Packet 12 - playback preparation and cache. Reads this entry, the
+  ProcessRunner/ProcessResult surface in tekken_vod_helper/runtime/processes.py,
+  JobContext in tekken_vod_helper/runtime/jobs.py, and ffmpeg_tools' injected
+  keyword (probe_duration/slice_clip take runner=... and never import runtime).
+  Write: tekken_vod_helper/runtime/playback.py plus tests/runtime/
+  test_playback.py, with an injected probe/runner and the packet 03 approved-file
+  registry; no route and no server change. Packet 11 is represented by
+  runtime/processes.py, the runtime package re-exports, ffmpeg_tools' four
+  runner keywords, and the two test files named above.
