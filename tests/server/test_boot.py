@@ -44,6 +44,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 HEALTH_PATH = "/api/v1/health"
 
 #: Paths under ``/api`` that no route owns. None of them may reach the SPA.
+#: (Packet 09 registered ``/api/v1/capabilities`` and the ``/api/v1/project`` family,
+#: so the entries below are one segment deeper than those routes, not the routes.)
 UNOWNED_API_PATHS = (
     "/api",
     "/api/",
@@ -56,7 +58,8 @@ UNOWNED_API_PATHS = (
     "/api/v1/media/abc/stream",
     "/api/v1/overlay/state",
     "/api/v1/integrations/obs",
-    "/api/v1/capabilities",
+    "/api/v1/capabilities/extra",
+    "/api/v1/project/extra",
     "/api/v1/health/extra",
 )
 
@@ -610,9 +613,10 @@ def test_create_app_returns_an_application_and_there_is_no_module_level_one(data
 
 def test_the_only_routes_are_health_and_the_static_build(data_dir, static_dir):
     app = create_app(ServerSettings(data_dir=data_dir, static_dir=static_dir))
-    # Packet 03 added the session and file-grant routes, packet 10 the job routes;
-    # nothing else may appear.
+    # Packet 03 added the session and file-grant routes, packet 10 the job routes and
+    # packet 09 the project and capabilities routes; nothing else may appear.
     assert sorted(route.path for route in app.routes) == [
+        "/api/v1/capabilities",
         "/api/v1/files/grants",
         "/api/v1/files/grants/{grant_id}",
         "/api/v1/files/roots",
@@ -621,6 +625,11 @@ def test_the_only_routes_are_health_and_the_static_build(data_dir, static_dir):
         "/api/v1/jobs/{job_id}",
         "/api/v1/jobs/{job_id}/cancel",
         "/api/v1/jobs/{job_id}/log",
+        "/api/v1/project",
+        "/api/v1/project/commands",
+        "/api/v1/project/load",
+        "/api/v1/project/recovery",
+        "/api/v1/project/save",
         "/api/v1/session",
         "/api/v1/session/bootstrap",
         "/assets",
@@ -633,12 +642,12 @@ def test_the_only_routes_are_health_and_the_static_build(data_dir, static_dir):
 def test_no_feature_routes_or_docs_endpoints_are_registered(data_dir, static_dir):
     app = create_app(ServerSettings(data_dir=data_dir, static_dir=static_dir))
     paths = [route.path for route in app.routes]
+    # Packet 09 owns ``/api/v1/capabilities`` and the ``/api/v1/project`` family, both
+    # listed above; the rest of the plan's families stay unregistered.
     for family in (
-        "/api/v1/project",
         "/api/v1/media",
         "/api/v1/overlay",
         "/api/v1/integration",
-        "/api/v1/capabilities",
     ):
         assert not any(path.startswith(family) for path in paths), paths
     assert "/openapi.json" not in paths

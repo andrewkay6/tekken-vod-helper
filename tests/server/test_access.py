@@ -470,6 +470,12 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
         "/api/v1/jobs/{job_id}",
         "/api/v1/jobs/{job_id}/log",
         "/api/v1/jobs/{job_id}/cancel",
+        "/api/v1/capabilities",
+        "/api/v1/project",
+        "/api/v1/project/load",
+        "/api/v1/project/save",
+        "/api/v1/project/recovery",
+        "/api/v1/project/commands",
         "/assets",
     }
     assert routes["/api/v1/session"] == ["GET"]
@@ -482,22 +488,32 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
     assert routes["/api/v1/jobs/{job_id}"] == ["GET"]
     assert routes["/api/v1/jobs/{job_id}/log"] == ["GET"]
     assert routes["/api/v1/jobs/{job_id}/cancel"] == ["POST"]
+    # Packet 09: the envelope is a read, and its four writes are its own paths.
+    assert routes["/api/v1/capabilities"] == ["GET"]
+    assert routes["/api/v1/project"] == ["GET"]
+    assert routes["/api/v1/project/load"] == ["POST"]
+    assert routes["/api/v1/project/save"] == ["POST"]
+    assert routes["/api/v1/project/recovery"] == ["POST"]
+    assert routes["/api/v1/project/commands"] == ["POST"]
 
 
 def test_no_feature_route_or_path_addressed_reader_is_registered(data_dir, vault):
     paths = [route.path for route in make_app(data_dir, vault).routes]
+    # Packet 09 registered ``/api/v1/project`` (and its four action paths) and
+    # ``/api/v1/capabilities``; every other family below is still somebody else's, and
+    # there is still no reader that takes a path from a client.
     for family in (
-        "/api/v1/project",
         "/api/v1/media",
         "/api/v1/overlay",
         "/api/v1/integration",
-        "/api/v1/capabilities",
         "/api/v1/files/native",
         "/api/v1/files/content",
         "/api/v1/files/read",
         "/api/v1/files/browse",
     ):
         assert not any(path.startswith(family) for path in paths), paths
+    assert not any(path.startswith("/api/v1/project/") and path.count("/") > 4
+                   for path in paths), paths
     session = open_session(make_app(data_dir, vault))
     for path in ("/api/v1/files/native", "/api/v1/files/content", "/api/v1/media"):
         assert_json_error(session.get(path, params={"path": "/etc/passwd"}), 404, "not_found")

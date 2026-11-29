@@ -1,8 +1,8 @@
-"""Request and response schemas owned by the local API (frozen in packets 02 and 03)."""
+"""Request and response schemas owned by the local API (frozen in packets 02, 03 and 09)."""
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -121,3 +121,181 @@ class JobLogPage(BaseModel):
     lines: list[str]
     next_cursor: int
     truncated: bool
+
+
+class ProjectFeatures(BaseModel):
+    """What this build of the server can do, one flag per API family.
+
+    Every key is a promise that the family answers rather than a 404, so a frontend can
+    hide a screen instead of failing on it. A capability that needs an operator first
+    (start.gg, YouTube) is reported by the packet that owns it, next to ``has_roots``.
+    """
+
+    project: bool = True
+    editing: bool = True
+    jobs: bool = True
+    file_grants: bool = True
+
+
+class Capabilities(BaseModel):
+    """How this process is running, and what it is therefore able to offer.
+
+    ``mode`` is ``"server"`` for every HTTP answer: the legacy Tk shell has no API, and
+    a browser client that can read this route is by definition talking to the server.
+    ``has_roots`` is the one honest answer a client can get about file picking: with no
+    configured root there is no picker to open, only native grants.
+    """
+
+    mode: Literal["server"] = "server"
+    features: ProjectFeatures = Field(default_factory=ProjectFeatures)
+    has_roots: bool
+
+
+class ProjectObs(BaseModel):
+    """The OBS endpoint, minus the credential.
+
+    ``has_password`` is the whole secret story a browser is allowed to know: the
+    password stays in the project the server holds and in the legacy file it writes, and
+    is never repeated in a response, because a response is something a page can read.
+    """
+
+    host: str
+    port: int
+    has_password: bool
+
+
+class ProjectStartgg(BaseModel):
+    """The start.gg selection. The API token is not part of the project file and so
+    is not part of this answer either."""
+
+    tournament_slug: str
+
+
+class ProjectStateView(BaseModel):
+    """The working project, as the API is allowed to describe it.
+
+    A whitelist rather than a copy of ``ProjectState.to_dict``, for three reasons that
+    each have a test: the media paths name directories on the machine the server runs on
+    and a browser has no use for them, so they are answered as presence flags in
+    ``paths``; the OBS password is a credential; and the review journal and the sequence
+    rows carry evidence paths and machine reasoning that belong to the packets that own
+    them. Nothing is lost by the redaction -- the server holds the real state and is the
+    only thing that saves it, so a field a response does not carry is still written.
+    """
+
+    event_name: str
+    description_boilerplate: str
+    reencode: bool
+    duration: float
+    players: list[str]
+    characters: list[str]
+    player_characters: dict[str, str]
+    paths: dict[str, bool]
+    overlay: dict[str, Any]
+    obs: ProjectObs
+    startgg: ProjectStartgg
+
+
+class ProjectMatch(BaseModel):
+    """One match row, addressed by the id the running session gave it.
+
+    The id is a session detail and appears in no project file, which is why a reload
+    mints a new set of them; ``start``/``end`` are the values packet 08 stored, already
+    rounded and trimmed. The row's ``recovery`` and ``review`` blocks are answered as
+    flags only: the evidence is machine reasoning about the recording, and the packet
+    that reads it owns showing it.
+    """
+
+    match_id: str
+    start: float
+    end: float | None
+    player1: str
+    player2: str
+    character1: str
+    character2: str
+    round_name: str
+    notes: str
+    has_recovery: bool
+    has_review: bool
+
+
+class ProjectRecovery(BaseModel):
+    """Whether unsaved work is on offer, and whether it was already refused."""
+
+    available: bool
+    dismissed_copy: bool
+
+
+class ProjectEnvelope(BaseModel):
+    """The active project: what it is, which revision it is at, and what it holds.
+
+    ``project_id`` changes whenever the workspace takes a different project (a load, an
+    accepted recovery copy), which is the client's cue that every id it holds is stale;
+    ``revision`` changes whenever the state is edited, and a write carries the revision
+    it believed it was editing. ``has_source_path`` says whether this project has a file
+    to be saved back to without being told where, and ``missing_media`` names the fields
+    whose paths are set but no longer point anywhere.
+    """
+
+    project_id: str
+    revision: int
+    has_source_path: bool
+    missing_media: list[str]
+    recovery: ProjectRecovery
+    state: ProjectStateView
+    matches: list[ProjectMatch]
+
+
+class ProjectLoadRequest(BaseModel):
+    """The one argument a load takes: a grant naming the project file to open."""
+
+    grant_id: str = Field(min_length=1)
+
+
+class ProjectSaveRequest(BaseModel):
+    """Where to put the project, and which revision the caller thinks it is saving.
+
+    ``grant_id`` is optional because a project that came from a file has somewhere to
+    go already; ``allow_replace`` stays ``True`` for the same reason the desktop app
+    autosaves over its own file, and a caller writing a copy elsewhere can say otherwise.
+    """
+
+    expected_revision: int
+    grant_id: str | None = None
+    allow_replace: bool = True
+
+
+class ProjectRecoveryRequest(BaseModel):
+    """One of the four recovery actions, and optionally the revision it was chosen at."""
+
+    action: Literal["accept", "dismiss", "delete", "write"]
+    expected_revision: int | None = None
+
+
+class ProjectCommandRequest(BaseModel):
+    """A single editing command.
+
+    One model covers the family because a command is one action on one project, and the
+    fields a command does not use are simply absent. That has a consequence worth
+    stating: an omitted field is not a field offered as empty, which is why ``end`` and
+    ``notes`` can be sent as ``null`` to clear them and why the routes read
+    ``model_fields_set`` rather than testing for ``None`` when deciding what was offered.
+    Timestamps stay open to the text a form holds (``MM:SS``, ``HH:MM:SS``, seconds)
+    because parsing that text is packet 08's rule and this packet does not own a second,
+    divergent copy of it.
+    """
+
+    expected_revision: int
+    command: str
+    match_id: str | None = None
+    start: float | str | None = None
+    end: float | str | None = None
+    player1: str | None = None
+    player2: str | None = None
+    character1: str | None = None
+    character2: str | None = None
+    round_name: str | None = None
+    notes: str | None = None
+    text: str | None = None
+    event_name: str | None = None
+    duration: float | None = None

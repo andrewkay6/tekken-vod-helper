@@ -2410,3 +2410,307 @@ Next packet and its exact read/write scope:
   tests/server and frontend/src/features/live coverage; it must not modify app.py,
   models.py, startgg_client.py or this packet's service. Packet 17 is represented by
   services/brackets.py and tests/services/test_brackets.py, not by this ledger.
+
+## Packet 09 - project API and revision conflict (2026-11-29)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. Four of its "Target boundaries and
+  contracts" bullets now have an implementation: "One active project per application
+  instance in v1" and "API project envelope: {project_id, revision, state}" (both from
+  this packet's ProjectWorkspace), "Every mutation carries expected_revision. A stale
+  write returns 409 and leaves state untouched" (the check in ProjectWorkspace.check,
+  run first in every write route), and the Security section's "Existing project JSON can
+  contain an OBS password: the API must redact it, preserve legacy import compatibility,
+  and avoid returning it to the browser". What this packet does not close is the
+  "Export/detection inputs are immutable snapshots tied to a project revision" half of
+  the revision bullet (packets 15 and 22) and the Flush-drafts-before-selection-changes
+  rule, which is a frontend contract (packet 13).
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux), pytest 8.4.2, fastapi 0.165.0, starlette 1.10.0, pydantic
+  2.14.4. server/project_routes.py imports the standard library (json, math, uuid,
+  pathlib, types.MappingProxyType, typing), FastAPI/Starlette/pydantic, and
+  tekken_vod_helper.{models, services.projects, services.editing, services.files,
+  server.schemas, server.security} - pinned by an AST check on the module's own import
+  statements, not by eye. No requirements file was touched and nothing new is needed:
+  dependency-report.json is not inside the repository snapshot, but the recorded
+  environment at ../job-logs/dependency-report.json says state ready, Python 3.13, 27
+  wheels and 76 Debian packages. This packet needs no service, native library, network,
+  display or child process: it is a translator over two in-process services and the
+  filesystem, and it opens no media and starts no job.
+
+Packet/subpacket:
+  09 (whole packet; no subpackets). Depends on 03, 07, 08. Nothing imports it except
+  server/app.py, which mounts it; the legacy Tk controller is untouched and is never
+  imported by it (asserted from both ends: the AST import check and a fresh-interpreter
+  HTTP run).
+
+Test-contract commit and expected red result:
+  tests/server/test_project_routes.py - 90 test functions, 154 collected checks. Red
+  before implementation was the missing module itself, one collection error: "ModuleNotFound
+  Error: No module named 'tekken_vod_helper.server.project_routes'". No test file that
+  already existed was edited except the two route inventories this packet is allowed to
+  change (see "Route inventories" below), and no tests/server/__init__.py was added,
+  because tests/services, tests/runtime and tests/server have none.
+  Every contract bullet was then probed by mutating the implementation, one change at a
+  time, against this file. Nine mutations, all nine red: the revision check removed from
+  the command route 10 checks; the command name interpreted before the revision is
+  checked 2; the OBS password answered (as obs.host) 5; a raw media path answered (as
+  description_boilerplate) 4; a save that raises the revision 3; an unvalidated meta
+  duration 1; a one-sided conflict test (expected > revision, so a lower stale revision
+  is accepted) 5; a module-level dict 1; an import from outside the allowed neighbours 1.
+  Three of those are the packet's whole point and each is measured on the in-process
+  state, not on the response: a redacted field and a lost field look identical in a body
+  that is not allowed to name either, so "state untouched" reads
+  app.state.project_workspace.session.state.to_dict() and "path redacted" asserts the
+  host path and the media basename appear in no answer.
+  Three test-side findings came out of running the contract against the frozen services
+  rather than against assumptions, and are recorded because they are now pinned:
+  mark_start takes seconds (a number, or text float() can read) and refuses MM:SS with
+  invalid_timestamp, because packet 08 routes a mark through _number_of and only the two
+  field edits through _time_of; set_start and set_end trim to the project duration, so
+  9:00:00 on a 600 second recording becomes 600.0 and not a refusal; and a row that
+  already has an explicit end cannot be moved past it, so the reorder checks address the
+  open row.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - server/project_routes.py (580 lines): six routes and no business rule.
+    GET /api/v1/capabilities, GET /api/v1/project, and the four writes
+    POST /api/v1/project/{load,save,recovery,commands}, each behind
+    Depends(require_session) exactly as packets 03 and 10 register theirs, so
+    app.routes stays a flat inspectable list and a mutation still pays the CSRF header.
+    ProjectApiError(status_code, code, message, details), ProjectWorkspace and
+    add_project_routes(app) are the module's whole exported surface.
+  - ProjectWorkspace is the per-application state the plan asks for: the working
+    ProjectState, the EditingSession numbering its matches, where it came from, the
+    revision and the project id. It is built in create_app over
+    ProjectRepository(data_dir / "recovery.tvh.json") and lives on
+    app.state.project_workspace, so two applications hold two projects, two revisions and
+    two sets of runtime match ids (one check proves it end to end, including that a
+    recovery copy written by one is not offered by the other). No module-level state: the
+    command table is a MappingProxyType of functions, and a hygiene check refuses any
+    module-level dict, list, set, lock, session, workspace or repository instance.
+  - Two counters with two different jobs, because they answer two different questions.
+    project_id changes when the workspace takes another project (a load, an accepted
+    recovery copy) and is the client's cue that every match_id it holds is stale;
+    revision changes when the state is edited. A load or an accept resets it to 1 with
+    its fresh id; an accepted command raises it by exactly 1; a save, a recovery write,
+    a dismiss and a delete leave it alone, because none of them changes the state the
+    revision describes.
+  - The write order is the contract: the revision is checked before the body means
+    anything else, then the command name, then the service. So a stale write cannot
+    become a partial edit, an unknown command cannot become a bad-argument answer, and a
+    refused edit leaves state, revision and numbering alone (probed for all eight
+    commands and for both 409 and 422 refusals).
+  - Redaction by whitelist rather than by subtraction. ProjectStateView answers
+    obs as {host, port, has_password}, the six path-bearing fields as presence flags in
+    state.paths, and never the project file's own location (only has_source_path plus
+    the missing_media field names). matches carries the legacy editable fields plus the
+    runtime match_id and has_recovery/has_review flags; the row's recovery and review
+    blocks (evidence paths and machine reasoning) stay server-side until packet 22 owns
+    showing them, as do the project-level review journal and sequence rows. The overlay
+    dict is passed through server.security.redact on the way out so a future secret
+    cannot be answered by accident. Nothing is lost by the redaction because the server
+    holds the real state and is the only thing that saves it: a save writes every field a
+    response never named, including the OBS password, which is what "keep the project
+    file's existing behavior until an explicit credential migration" asks for.
+  - Bodies are read by hand (request.json() plus model_validate, raising
+    RequestValidationError) for packet 03's stated reason: a declared body argument is
+    parsed while the route is solved, which would let an unauthenticated caller trade a
+    malformed document for a 422 instead of the 401 the frozen check order requires. The
+    answers stay packet 02's invalid_request, naming the field location and never the
+    rejected value.
+  - EditingError and ProjectError are answered by two exception handlers registered with
+    the routes, because both services raise from inside a loop they own (an import
+    refusing one row, a save failing to write) and a route that caught them would have to
+    know that loop. Both carry their own status and stable code, so this packet's table of
+    codes is the frozen EditingError and ProjectError set plus exactly four of its own:
+    revision_conflict 409, invalid_command 422, save_path_required 422 and the packet 02
+    invalid_request 422 for a known command missing an argument.
+  - schemas.py (+182 lines, 12 models): Capabilities and ProjectFeatures for the
+    capability answer, and the project DTOs ProjectEnvelope, ProjectStateView,
+    ProjectMatch, ProjectObs, ProjectStartgg, ProjectRecovery, plus the four request
+    models. The command request is one model for the family; which detail fields were
+    offered comes from model_fields_set, so an omitted field keeps its value and a field
+    offered as null is read as offered.
+
+Route inventories:
+  tests/server/test_boot.py and tests/server/test_access.py were changed only where they
+  enumerate registered routes, which this packet is allowed to do and nothing else is:
+  UNOWNED_API_PATHS swapped /api/v1/capabilities for one segment deeper
+  (/api/v1/capabilities/extra, /api/v1/project/extra), the two exact-route-set assertions
+  gained the six new paths with their methods, and the "no feature route yet" loop lost
+  the two families packet 09 now owns while keeping media, overlay, integration and every
+  path-addressed reader. No security, redaction or error assertion was relaxed.
+
+Targeted/affected checks and results:
+  - python3 -m pytest -q -p no:cacheprovider tests/server/test_project_routes.py ->
+    154 passed in 5.32s.
+  - python3 -m pytest -q -p no:cacheprovider tests/server tests/services tests/runtime ->
+    1195 passed, 1 skipped (827 passed before this packet).
+  - The owner check argv, with the sha256 of
+    _sandbox_checks/fullstack_packet09_check.py verified first: 1343 passed, 1 skipped
+    in 52.85s. The skip is tests/runtime/test_processes.py, "Windows job objects",
+    pre-existing on Linux and not this packet's.
+  - Scope, from git status --porcelain --untracked-files=all: only
+    server/project_routes.py, tests/server/test_project_routes.py (both new),
+    server/app.py, server/schemas.py, tests/server/test_boot.py,
+    tests/server/test_access.py and this ledger. Nothing deleted; services/projects.py,
+    services/editing.py, services/files.py, server/security.py, models.py, every
+    requirements file and every other test are byte-identical to the baseline.
+  - git diff --check -> clean.
+
+Manual platform evidence:
+  Not required for packet 09 (no GUI, no media, no external provider). Windows-relevant
+  behaviour inherited rather than re-derived: the recovery copy and the dismissed
+  .deleted sibling are packet 07's, under the application data directory the launcher
+  injects, and a save writes through packet 07's atomic replace, so no new path handling
+  is introduced here. No native Windows run was performed.
+
+Baseline exceptions (unchanged/resolved/new):
+  - Unchanged: the two pre-existing tests/test_boundary_metadata.py player-ordering
+    failures, outside the owner check's test set.
+  - Unchanged: the Windows-only job-object skip in tests/runtime/test_processes.py.
+  - New: none.
+
+Decisions or blockers:
+  1. No blocker.
+  2. A save is not a mutation of the revision, and an autosave tick is therefore not a
+     conflict generator. The contract freezes the command answer as "+1 and the
+     envelope" and says only "updates source_path and returns envelope" for a save; the
+     revision identifies the state, so persisting it cannot invalidate the view that
+     just asked for it.
+  3. recovery accepts an optional expected_revision, honoured whenever it is sent. The
+     operator answers the copy's prompt before touching a project, so requiring a
+     revision would force a read first for no safety; requiring it when offered is what
+     stops a prompt opened against an old view from dismissing the copy of a project
+     loaded since.
+  4. dismiss answers 404 recovery_not_found when there is no copy, rather than the
+     repository's False return, because the operator's question was about a copy and the
+     honest answer to "there is nothing there" is not a 200. delete answers 200 with the
+     flags, because its question is what is on disk now.
+  5. A meta duration is validated with the service's own invalid_timestamp code rather
+     than a new one, and takes a number rather than MM:SS: duration is what a probe
+     measured, not what an operator marks, and minting a sixth code for it would be this
+     packet inventing a rule the plan does not ask for.
+  6. Saving through a grant can only target a file that already exists, because packet
+     03's FileGrants.resolve goes through a strict path resolution and there is no
+     route that mints a grant for a name the server has not seen. So "Save As" to a new
+     file needs a create path: either a picker grant that may name a missing file or a
+     save-to-a-directory rule. Recorded for packet 13, which is the first screen that
+     offers Save As; nothing in this packet's contract is violated meanwhile, and
+     overwriting an existing file with allow_replace=False is refused with 409
+     project_exists exactly as packet 07 refuses it.
+  7. The capability answer is three fields and no availability probing. has_roots is the
+     only question this packet can answer truthfully from state it owns; anything that
+     would need to reach OBS, start.gg or YouTube belongs to the packet that owns the
+     client, and a capability that reports itself available because a module imported is
+     worse than no capability field.
+  8. Nothing outside the allowlist was touched: no services/, no server/security.py, no
+     models.py, no app.py (Tk), no requirements file, no deleted file, and no existing
+     test edited except the two route inventories above.
+
+Next packet and its exact read/write scope:
+  Packet 06 - registered media byte-range delivery, the last unimplemented Gate A/B
+  dependency of packet 12. Reads tests/server/test_boot.py's static routing for the
+  shape of an /api answer, services/files.py (FileGrants.resolve is the only way a route
+  may learn a path), server/security.py, and this packet's grant-for-a-project-file
+  precedent. Write: new server/media_routes.py
+  (GET/HEAD /api/v1/media/{grant_id}) and the app.py line mounting it, with
+  tests/server/test_media_ranges.py covering MIME, HEAD, Content-Length, 206 partial and
+  suffix ranges, 416, unregistered media, and the session order; it must not modify
+  services/files.py, server/security.py, this packet's routes or models.py. Packet 06
+  will need the /api/v1/media family removed from the "no feature route" loops in
+  tests/server/test_boot.py and tests/server/test_access.py, which is the same
+  inventory-only change this packet made for /project and /capabilities.
+
+## Packet 09 — review fixes R1–R2 (2026-11-29, round 1)
+
+Reviewed against the packet 09 entry above. Two findings: one reported by the reviewer,
+and one that was the same defect one route over, found while auditing every route that
+reads a service return value as a refusal. Neither touched a frozen file —
+services/projects.py, services/editing.py, services/files.py, server/security.py,
+models.py, app.py (Tk) and every requirements file are still byte-identical, and no
+existing test was edited beyond the two route inventories packet 09 was already allowed
+to change.
+
+### R1 — a refused metadata command wrote the field it was not refused on
+
+Finding (reviewer-reported, reproduced here from a fresh workspace):
+- `_update_project_meta` assigned `event_name` and only then validated `duration`. An
+  authenticated POST /api/v1/project/commands at the current revision with
+  `command="update_project_meta"`, `event_name="CHANGED BY REFUSED COMMAND"` and
+  `duration=-1` answered 422 invalid_timestamp, and the next GET /api/v1/project showed
+  the changed name at the original revision: a committed edit no client is ever told
+  about, which is precisely the invariant this packet exists to hold.
+- Red regression (recorded against the unfixed handler, 12 checks):
+  test_a_refused_edit_leaves_the_state_the_revision_and_the_ids_alone[update_project_meta],
+  test_a_refused_meta_duration_writes_none_of_the_metadata[paired-*],
+  test_a_refused_meta_duration_writes_no_event_name_however_it_arrives, and
+  test_a_non_finite_duration_on_the_wire_is_refused_and_writes_nothing. The
+  duration-only body the first round tested with could not have caught this, because the
+  refusal and the write were on different fields.
+
+Changes:
+- server/project_routes.py computes every offered value before assigning any of it
+  (duration validated, name trimmed, then the writes). This is the one command carrying
+  two fields; the other seven are a single call into a service that refuses before it
+  writes, and the command-table comment now says so instead of crediting packet 08's
+  guarantee for all eight.
+- tests/server/test_project_routes.py: 90 -> 98 test functions, 154 -> 172 collected
+  checks. The paired good-name/bad-duration body replaces the duration-only body in the
+  parametrized refusal table, and refused metadata is now checked over three finite
+  negatives both alone and paired, over three spellings of the name, in the reverse
+  direction (a bad name must not write a good duration either), and as the non-finite
+  JSON a lenient client can actually put on the wire.
+
+### R2 — a refused dismiss was a 404 that changed something
+
+Finding (same class, one route over):
+- `recovery` with `action="dismiss"` called `ProjectRepository.dismiss_recovery()` and
+  took its `False` as "nothing to dismiss". That method sets `dismissed = True` before
+  returning `False`, so the 404 left the repository marked dismissed and every later
+  `write` silently wrote no recovery copy until the next load — an invisible state change
+  behind a refusal, and the kind that costs an evening after a crash.
+- Red regression: test_a_refused_dismiss_leaves_the_copy_rule_it_could_not_change failed 2
+  ways against the unfixed route (the flag, and the copy that never appeared).
+
+Change:
+- server/project_routes.py asks `recovery_status().available` before touching the
+  repository, so the answer and the effect agree. A dismiss that does find a copy still
+  dismisses it, and two checks pin both halves. The service was not edited: it is frozen
+  and packet 07's ledger owns its behaviour.
+
+Tested-on-the-wire details worth keeping (they shaped the tests, and a later packet meets
+them again):
+- httpx2 encodes a JSON request body with `allow_nan=False`, so a Python `nan`/`inf`
+  cannot be sent as a value at all. Non-finite durations are therefore probed as raw body
+  text — `NaN`, `Infinity`, `-Infinity` and the overflow number `1e999` — which
+  Starlette's `json.loads` does accept; all four are refused with invalid_timestamp and
+  write nothing.
+- `1e-999` is deliberately not in that list: it loads as `0.0`, which is a duration the
+  project may hold, so a check that it was refused would only be testing the JSON parser.
+
+Targeted/affected checks and results (all re-measured after R1 and R2):
+- python3 -m pytest -q -p no:cacheprovider tests/server/test_project_routes.py ->
+  172 passed in 5.95s.
+- python3 -m pytest -q -p no:cacheprovider tests/server tests/services tests/runtime ->
+  1213 passed, 1 skipped (1195 before this round).
+- The owner check argv, with the sha256 of
+  _sandbox_checks/fullstack_packet09_check.py verified first: 1361 passed, 1 skipped in
+  53.54s (1343 before this round; the +18 are the new checks).
+- Both fixes re-probed by reverting each one in isolation against the packet's own tests:
+  R1 12 failed, R2 2 failed, module restored byte-identical afterwards.
+- git diff --check -> clean. Scope: server/project_routes.py,
+  tests/server/test_project_routes.py and this ledger, on top of round 1's app.py,
+  schemas.py and the two route inventories. Nothing deleted, nothing staged, no commit.
+
+Baseline exceptions: unchanged — the two tests/test_boundary_metadata.py player-ordering
+failures (outside the owner check's test set) and the Windows-only job-object skip in
+tests/runtime/test_processes.py.
+
+Next packet: unchanged — packet 06, registered media byte-range delivery, with the exact
+read/write scope recorded at the end of the packet 09 entry above.

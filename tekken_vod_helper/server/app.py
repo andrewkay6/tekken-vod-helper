@@ -41,7 +41,9 @@ from starlette.websockets import WebSocketClose
 
 from ..runtime.jobs import JobService, JobStore
 from ..services.files import FileGrantError, FileGrants
+from ..services.projects import ProjectRepository
 from .job_routes import add_job_routes
+from .project_routes import PROJECT_RECOVERY_FILENAME, ProjectWorkspace, add_project_routes
 from .schemas import ErrorBody, Grant, GrantRequest, Health, Root, Session
 from .security import (
     BOOTSTRAP_INVALID_MESSAGE,
@@ -491,6 +493,12 @@ def create_app(settings: ServerSettings) -> FastAPI:
     app.state.session_store = store
     app.state.bootstrap_token = store.bootstrap_token
     app.state.file_grants = FileGrants(settings.allowed_roots)
+    # One active project per application, holding the working state, its revision and
+    # its runtime match ids; the unsaved-work copy lives in this application's own data
+    # directory so a second instance can never offer a second project's recovery.
+    app.state.project_workspace = ProjectWorkspace(
+        ProjectRepository(data_dir / PROJECT_RECOVERY_FILENAME)
+    )
     # The lane, and the store behind it, so a feature packet can reach the service it
     # was given rather than one it imported. Registered cleanups run last-registered
     # first, so the order here is the shutdown order the contract asks for: stop the
@@ -506,6 +514,7 @@ def create_app(settings: ServerSettings) -> FastAPI:
 
     _add_access_routes(app)
     add_job_routes(app)
+    add_project_routes(app)
 
     app.add_exception_handler(StarletteHTTPException, _http_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
