@@ -1480,3 +1480,227 @@ Next packet and its exact read/write scope:
   registry; no route and no server change. Packet 11 is represented by
   runtime/processes.py, the runtime package re-exports, ffmpeg_tools' four
   runner keywords, and the two test files named above.
+
+## Packet 07 — project repository and recovery (2026-11-23)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. Three of its project bullets
+  now have an implementation behind them: "Preserve legacy .tvh.json
+  import/export" (byte parity with the legacy writer is pinned against the legacy
+  writer itself), "Atomic replace for JSON writes", and "Never overwrite a user
+  project just by opening or recovering it" (only save writes a caller-supplied
+  path, and load and accept_recovery are proven write-free by a bytes-and-mtime
+  snapshot of the whole tree). "Store runtime IDs, revisions, job history, and
+  recovery metadata separately in app data" is only half taken here: this packet
+  makes the recovery path a constructor argument, and packets 08-09 put the IDs
+  and revisions beside it.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux, pytest 8.4.2). services/projects.py imports the standard
+  library (contextlib, dataclasses, json, os, pathlib, tempfile, typing) plus
+  tekken_vod_helper.models - pinned by an AST check on the module's own import
+  statements, not by eye. No requirements file was touched and nothing new is
+  needed: dependency-report.json is not inside the repository snapshot, but the
+  recorded environment at ../job-logs/dependency-report.json says state ready,
+  Python 3.13, 27 wheels and 76 Debian packages, and this packet asks for no more
+  than tests/test_project_recovery.py already needs (python3-tk, used in a child
+  interpreter by the one check that runs the legacy writer). No native library,
+  external service, network or model call is used or required.
+
+Packet/subpacket:
+  07 (whole packet; no subpackets). Depends on Gate A. Imports nothing from
+  runtime/ or server/, and nothing imports it: app.py keeps its own inline
+  load/save/recovery path untouched, as the packet requires.
+
+Prerequisites and input commits:
+  Packets 00-03, 10 and 11, at 7a87793 ("Imported pinned source baseline"). No
+  commit is made by this task: the owner reviews and applies.
+
+Test-contract commit and expected red result:
+  tests/services/test_projects.py (63 checks). Red before implementation was the
+  missing behaviour itself, one collection error: "ImportError: cannot import name
+  'projects' from 'tekken_vod_helper.services'". No test file that already existed
+  was edited, and no tests/services/__init__.py was added, because tests/runtime
+  and tests/server have none.
+  Every contract bullet was then probed by removing it: 22 mutations of
+  projects.py, run one at a time against the suite. 21 were caught, several by
+  more than one check - dropping the default-character fill red 7, renaming the
+  ".deleted" suffix red 7, making load write red 5, leaving the temporary file
+  behind red 3, quoting a path in an error message red 3, and removing the
+  dismissed rule, the save-clears-recovery rule, accept-leaves-the-copy rule, the
+  missing_media order, the file-vs-directory test, indent/ensure_ascii, the
+  fsync, the allow_replace check, the saved-copy match, or the code for invalid
+  JSON each red 1-4 tests. The one survivor is equivalent code rather than an
+  untested behaviour: replacing os.replace(temporary, path) with
+  temporary.replace(path) survives because pathlib.Path.replace calls os.replace
+  internally (verified against the 3.13 source), so the patched-call and
+  failure-path tests still observe exactly the same call.
+  Two real bugs surfaced while the contract was being written and are now pinned
+  by tests rather than by notes: accept_recovery must not delete the copy it
+  loaded, and the recovery_not_found answer must come from the failed open rather
+  than from a presence pre-check.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - services/projects.py: ProjectError(status, code, message) with .status/.code/
+    .message and fixed text, carrying exactly the five frozen pairs
+    (project_not_found 404, project_invalid 422, project_exists 409,
+    project_write_failed 500, recovery_not_found 404) and chaining whatever really
+    happened as __cause__ instead of quoting it. LoadedProject(state, source_path,
+    missing_media) and RecoveryStatus(available, dismissed_copy), both frozen.
+  - ProjectRepository(recovery_path, *, default_characters=()) with load, save,
+    write_recovery, recovery_status, accept_recovery, dismiss_recovery and
+    delete_recovery. The dismissed copy is the recovery name plus ".deleted",
+    derived the way the legacy app derives it. The two paths and the default roster
+    are fixed at construction; ``dismissed`` is the only mutable state the instance
+    keeps, and there is no module-level state, checked the same way
+    tests/runtime/test_jobs.py checks it.
+  - One writer for every JSON file this module produces: mkstemp in the target
+    directory (so the move stays inside one filesystem), write, flush, os.fsync,
+    os.replace - with the temporary file removed and project_write_failed raised
+    on any failure, including a state whose to_dict() raises, which never reaches
+    the filesystem at all. A successful save retires both recovery copies and
+    clears the flag, and a recovery copy it cannot retire does not fail the save.
+  - write_recovery is the legacy autosave/exit rule without the Tk scheduling:
+    nothing once dismissed; both copies retired when the saved file already holds
+    this state; otherwise the copy is written and the call answers True. The
+    saved-copy check reads and never writes, and treats anything it cannot read as
+    "needs a copy", exactly as _project_needs_temporary_copy did.
+  - load and accept_recovery share one reader, so a recovery copy is validated,
+    default-filled and reported by missing media the same way a project file is;
+    only source_path differs, which is the difference that keeps a recovered
+    project from being saved back over whoever's file it was found beside.
+
+Targeted/affected checks and results:
+  - python3 -m pytest -q -p no:cacheprovider tests/services -> 63 passed.
+  - The owner check (the hash-pinned _sandbox_checks/fullstack_check.py, argv
+    recorded in the packet brief) -> 963 passed, 1 skipped in 44.4s. That run is
+    tests/services, tests/runtime, tests/server and the eight legacy files it
+    names, including tests/test_project_recovery.py, which still characterises the
+    unchanged app.py code path alongside the new service.
+  - Scope, as recorded: git diff --name-status HEAD lists A
+    tekken_vod_helper/services/projects.py, A tests/services/test_projects.py and M
+    docs/full-stack-progress.md, plus _sandbox_review/round-001.json, which the
+    review loop staged and this packet never touched. Restricting to tests/ leaves
+    that one added file with no M and no D, and git ls-tree HEAD -- tests/services
+    is empty: tests/services/test_projects.py is new, not a rewrite of something
+    that existed. So every test file this snapshot already had is byte-identical,
+    which is the rule the packet freezes, and git status --porcelain
+    --untracked-files=all shows no deleted path anywhere.
+  - The parity check runs the legacy _write_project_json in a child interpreter
+    (sys.executable, PYTHONPATH=repo root) built the way tests/
+    test_project_recovery.py builds it - TekkenVodHelperApp.__new__ with a
+    project_state - for the migration fixture, an empty ProjectState and a
+    non-ASCII one. tests/_legacy_controller_subprocess.py was neither used nor
+    edited, and this test module never imports tekken_vod_helper.app in-process.
+  - No test sleeps, and none waits on a socket or an unbounded subprocess.
+
+Manual platform evidence:
+  None required for the POSIX branch, and **Windows is not verified**: an
+  NTFS/SMB/OneDrive-synced target, os.fsync semantics on a network share,
+  os.replace onto a read-only file, and a recovery file left in %TEMP% by the
+  desktop app while a server runs with a different recovery_path all stay with the
+  owner. One compatibility point holds by construction rather than by measurement:
+  because the dismissed name is derived the legacy way, a recovery copy and its
+  ".deleted" marker that the desktop app already wrote are both still seen by a
+  repository pointed at the same directory.
+
+Baseline exceptions (unchanged/resolved/new):
+  - Unchanged: most other repository tests need ignored build/ data absent from
+    this snapshot; per the packet limits they were left alone, and the owner check
+    does not run them.
+  - Unchanged: the tkinter availability rule for the legacy app tests (this host
+    has python3-tk, which the parity child imports).
+  - New: none.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. The legacy writer is already atomic in the same shape as the new one: it writes
+     a sibling "<name>.tmp" and then replaces the destination, so a process that dies
+     between the write and the replace leaves the existing project untouched - the
+     destination only ever changes in the move, which is what the parity test relies
+     on. Two things about that writer are still worth fixing, and the service fixes
+     exactly those. The temporary name is unique rather than a fixed "<name>.tmp", so
+     two writers on one path (an autosave tick and an explicit Save, or two
+     processes) cannot both fill the same sibling file and have one move a copy the
+     other is still writing, and cannot leave that sibling behind on failure. And the
+     bytes are flushed and fsynced before the move, so when the renamed file survives
+     a machine crash the content it carries is on disk rather than only in the page
+     cache. The bytes on success are identical, which is what the parity check pins.
+     app.py still has the old writer, as the packet freezes.
+  2. Legacy _save_project_to calls apply_match_details(show_errors=False) and
+     _sync_paths_to_state() before writing, and _load_project_from calls
+     stop_playback() and repaints seven widget methods after reading. The service
+     takes and returns a plain state instead: folding control values into a project
+     is the shell's job, and a service that did it itself would re-derive fields it
+     was never shown. Callers in packets 05 and 09 have to sync before they save.
+  3. Legacy recovery lives at Path(tempfile.gettempdir()) / "tekken-vod-helper-
+     recovery.tvh.json", so every project that runs in one resolved temporary
+     directory shares one recovery copy - on Windows that directory is normally
+     per-account, and TMPDIR/TEMP/TMP can move it anywhere, so "shared" is per
+     temporary directory rather than per machine. The collision that matters is the
+     first one: two projects opened in the same environment overwrite each other's
+     unsaved work. Taking the path as an argument is what lets the plan store
+     runtime data in app data instead; nothing here decides which path each shell
+     uses.
+  4. The legacy autosave logs "Could not write recovery copy: {exc}", and that
+     exception's text contains the recovery path. The service raises fixed text, so
+     no caller can leak a path through it - but the unchanged desktop log line can.
+  5. A file that exists but cannot be read (permission denied, a directory, an
+     I/O error) has no frozen code: the contract names codes for missing, invalid,
+     exists, write-failed and recovery-missing only. _read answers project_invalid
+     422, which keeps the legacy behaviour of treating every load failure the same
+     and avoids inventing a 403 for a layer with no authorisation model.
+  6. dismiss_recovery when the move itself fails: legacy sets the flag, logs and
+     continues. The contract fixes the return value to "a copy was moved", so this
+     sets the flag (legacy parity) and raises project_write_failed rather than
+     claiming a move that did not happen. delete_recovery and the post-save
+     retirement stay tolerant for the opposite reason: a leftover copy is not a
+     lost project, so a removal that fails simply is not counted.
+  7. allow_replace=False asks Path.exists(), which follows symlinks, so a dangling
+     symlink at the target is not reported as an existing file and the save goes
+     ahead; the atomic move then replaces the link itself with a regular file
+     (rename(2) semantics, verified here) rather than writing through to whatever the
+     link named. A live symlink is reported as existing, because exists() follows it.
+     The legacy writer never looked at the destination at all.
+  8. The saved-copy comparison keeps the legacy json.load(handle) !=
+     state.to_dict() semantics, dict equality and all, including 1 == True for a
+     hand-edited project file.
+  9. missing_media has no legacy equivalent at load: the desktop app finds a
+     missing recording at playback time. A path a filesystem cannot name (an
+     embedded NUL) or cannot stat is reported as missing rather than raising, and
+     no field is ever blanked to "fix" it.
+ 10. _load_default_characters reads characters.txt from the package and sorts it;
+     the service is handed the sequence and copies it per load, which is what makes
+     "each load gets its own list" true. A caller with no roster passes nothing and
+     gets [].
+ 11. The legacy _delete_temporary_project(include_dismissed=False) half - drop the
+     live copy, keep the dismissed marker - has no contract equivalent and was not
+     invented; nothing in this packet needs it.
+
+Decisions or blockers:
+  1. No blocker.
+  2. No re-exports in services/__init__.py. The contract called them optional;
+     files.py set the convention that callers import the module (server/app.py does
+     "from ..services.files import ..."), and importing eagerly from the
+     docstring-only package init would make every service import pull in this one.
+  3. dismissed is a plain public attribute because the contract names it and the
+     shell's prompt logic has to read and reset it; every other repository field is
+     private.
+  4. accept_recovery keeps no existence pre-check: _read maps the failed open to
+     recovery_not_found, so a copy deleted between a check and a read gives the
+     same answer as one that was never there.
+  5. Nothing outside the allowlist was touched: no route, no schema, no job kind,
+     no runtime ID or revision, no app.py or models.py change, no requirements
+     change, and no edit to any existing test.
+
+Next packet and its exact read/write scope:
+  Packet 08 - match editing service. Reads this entry, the public surface of
+  services/projects.py (ProjectRepository, ProjectError, LoadedProject),
+  MatchSegment/ProjectState in tekken_vod_helper/models.py, and only the editing
+  methods of app.py that 08 names. Write: tekken_vod_helper/services/editing.py
+  and tests/services/test_editing.py; stable runtime IDs stay out of
+  MatchSegment.to_dict() in that packet, and the revision contract belongs to 09.
+  Packet 07 is represented by services/projects.py and
+  tests/services/test_projects.py, not by this ledger.
