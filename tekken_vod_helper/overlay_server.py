@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import tempfile
 import threading
@@ -15,10 +16,14 @@ class OverlayServer:
     #: (font, colour, opacity) are not.
     HISTORY_FIELDS = ("description", "subtitle", "p1name", "p1team", "p1score", "p2name", "p2team", "p2score")
 
-    def __init__(self, static_dir: Path, port: int = 1337, history_dir: Optional[Path] = None) -> None:
+    def __init__(self, static_dir: Path, port: int = 1337, history_dir: Optional[Path] = None, *,
+                 runtime_dir: Optional[Path] = None) -> None:
         self.static_dir = static_dir
         self.port = port
-        self.runtime_dir = Path(tempfile.gettempdir()) / "tekken_vod_helper_overlay"
+        # Keyword-only and defaulting to None keeps every existing positional caller working while letting a
+        # caller (or a test) place the served snapshot somewhere other than the shared temp directory.
+        self.runtime_dir = (Path(runtime_dir) if runtime_dir is not None
+                            else Path(tempfile.gettempdir()) / "tekken_vod_helper_overlay")
         # Kept next to the OBS recordings so the post-event archive picks it up. Each line is a wall-clock time
         # plus what the scoreboard showed. With the recording's start time (OBS names files by it) that becomes
         # the position in the VOD where each set's names, round and score went up.
@@ -55,19 +60,53 @@ class OverlayServer:
         self.thread.start()
 
     def stop(self) -> None:
+        # Idempotent: a second stop, or a stop of a server that never started, is a no-op. The fields are
+        # cleared before the socket work so a re-entrant or repeated call cannot shut the same server down
+        # twice, and a later start() on this instance binds fresh.
         if self.httpd is None:
             return
-        self.httpd.shutdown()
-        self.httpd.server_close()
+        httpd, thread = self.httpd, self.thread
         self.httpd = None
         self.thread = None
+        httpd.shutdown()
+        # Closing the listening socket is what releases the port: until server_close returns a subsequent
+        # start() on the same port would see EADDRINUSE.
+        httpd.server_close()
+        if thread is not None:
+            thread.join(timeout=5.0)
 
     def write_state(self, state: OverlayState) -> None:
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         path = self.runtime_dir / "state.json"
         data = state.to_dict()
-        path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        self._publish(path, json.dumps(data, indent=2))
         self._append_history(data)
+
+    def _publish(self, path: Path, payload: str) -> None:
+        """Swap the served snapshot in with one atomic rename.
+
+        The OBS browser source polls state.json while a set is live: writing in place would let a poll open
+        the file mid-write and draw half a scoreline. A uniquely named temporary file in the same directory
+        is filled, flushed, and only then ``os.replace``d over the target, so readers see the old complete
+        file or the new complete file. A failed publication leaves no temp file behind and never reaches the
+        history append — nothing was published, so there is nothing to record as shown.
+        """
+        fd, temp_name = tempfile.mkstemp(prefix=path.name + "-", suffix=".tmp", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            # mkstemp creates 0600; state.json has always been a world-readable regular file for other
+            # local tools (the archive script) to open.
+            os.chmod(temp_name, 0o644)
+            os.replace(temp_name, path)
+        except BaseException:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+            raise
 
     def _append_history(self, data: dict) -> None:
         """Append one line per visible scoreboard change. A history failure never breaks the live overlay."""

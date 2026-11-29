@@ -2714,3 +2714,165 @@ tests/runtime/test_processes.py.
 
 Next packet: unchanged — packet 06, registered media byte-range delivery, with the exact
 read/write scope recorded at the end of the packet 09 entry above.
+
+## Packet 16 — Overlay and OBS service (2026-11-29)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. Three of its pinned rules now
+  have an implementation behind them: the read-only overlay listener stays at
+  127.0.0.1:1337 with the state.json and history-file contracts intact, a port
+  conflict is "visible in the Live screen and can be retried" without stopping VOD
+  editing, and the OBS password never leaves the backend - the redaction is now
+  complete on every outward OBS string, error messages and success strings alike.
+  The plan's "retain port 1337 listener and test conflict/retry, atomic state
+  publication and shutdown ownership" sentence (docs/full-stack-packets.md, packet
+  16) is what the new checks pin.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux, pytest 8.4.2). services/live.py imports the standard
+  library (dataclasses, errno, re, typing) plus tekken_vod_helper.models, .util,
+  .overlay_server and .obs_client - pinned by an AST check on the module's own
+  import statements - and overlay_server.py gained only the already-stdlib os for
+  the atomic rename. No requirements file was touched and nothing new is needed:
+  the recorded environment at ../job-logs/dependency-report.json says state ready,
+  Python 3.13, 27 wheels, 76 Debian packages. Internet is disabled and only one
+  check class touches a socket at all: the loopback HTTP integration on an
+  ephemeral 127.0.0.1 port. No native library or external service is used.
+
+Packet/subpacket:
+  16b - the overlay/OBS extraction of packet 16 plus the round-1 review hardening
+  (complete password redaction on every outward OBS string) and the round-2
+  correction (the final seal is judged on the returned value: the replacement text
+  is itself verified against the password, so a one-letter password living inside
+  "[redacted]" falls back to the empty string, and the required timecode-holding-
+  the-password regression now runs through capture_match as well as check_obs).
+  Extracts the live controller logic of app.py lines 2070-2214, 3091-3113 and
+  6153-6175 into services/live.py; hardens overlay_server.OverlayServer
+  (keyword-only runtime_dir, atomic write_state, cleanly-releasing idempotent
+  stop). app.py, models.py and obs_client.py were never opened for edit, no route
+  was added, and every test file that existed before this packet is byte-identical.
+
+Test-contract commit and expected red result:
+  tests/services/test_live.py (55 checks). Red before implementation was the
+  missing behaviour itself: an import error for tekken_vod_helper.services.live.
+  Coverage: a real loopback server serves state.json byte-exact to
+  OverlayState.to_dict() with no-cache headers; a bound-blocking socket produces
+  OverlayStatus(running=False, error="overlay_port_conflict") without raising and
+  the next call after release succeeds; stop_overlay releases the port (a raw
+  rebind proves no lingering listener) and is idempotent, including as a context
+  manager and on the exception path; OverlayServer start/stop idempotency is tested
+  directly; patched-os.replace failures leave the previous state.json, one history
+  line, and no temp file, and a spy pins that publication goes through a uniquely
+  named temp file + os.replace; swap (names/scores/teams, countries kept), reset
+  and apply all reach state.json; check_obs covers recording/idle/paused/ObsError/
+  unexpected-error; capture_match covers all three timing sources, the 0.25 s
+  refusal, exactly-0.25 s acceptance, previous-end filling, and project-settings
+  defaulting; redaction regressions include the round-1 cases (an ObsError comment
+  of "hunhunter2ter2" - deleting "hunter2" re-forms the password - and a timecode
+  holding the password, each pinned in check_obs AND, after round 2, through
+  capture_match's obs_message with OBS timing still selected; plus a password
+  shaped like a legal timecode that the format gate alone would pass) and the
+  round-2 case: a one-letter password ("e") that lives inside the fixed strings
+  and inside the "[redacted]" marker itself, pinned on the success, error and
+  capture paths to seal to a value containing no occurrence of it; and the
+  headless/AST/frozen-type structural checks the other service packets use.
+
+Targeted/affected checks and results:
+  - python3 -m pytest -q -p no:cacheprovider tests/services/test_live.py
+    -> 55 passed.
+  - python3 -m pytest -q -p no:cacheprovider tests/test_overlay_integration.py
+    tests/test_overlay_history.py tests/test_headless_imports.py tests/services
+    -> 408 passed: both pre-existing overlay contracts and the packet 01 headless
+    import list pass unmodified against the hardened OverlayServer.
+  - Owner check (_sandbox_checks/fullstack_packet16b_check.py, sha256
+    c17f9d3bcb7948fcfca2b88a3b91e3f94adcdabed0d459f3a8a2e496aeab231e, verified
+    before exec) -> 1236 passed, 1 skipped, exit 0. The skip is the pre-existing
+    Windows-only job-object case in tests/runtime/test_processes.py. The check's
+    own assertions - allowlisted paths only, nothing deleted, no existing test
+    file changed - hold: git status lists exactly the two new files, the
+    overlay_server.py edit, and this ledger entry.
+  - No test in test_live.py calls time.sleep and no check leaves the host;
+    loopback binds are on ephemeral ports chosen by the kernel.
+
+Manual platform evidence:
+  None required and none claimed. The OBS WebSocket transport itself stays in
+  obs_client.py, untouched and exercised only through the injected client factory;
+  a real OBS round trip (authentication comments, timecode formats, recording
+  state transitions) remains owner-side, exactly as the packet's fakes model it.
+
+Baseline exceptions (unchanged/resolved/new):
+  - Unchanged: most other repository tests need ignored build/ data absent from
+    this snapshot; the owner check does not run them.
+  - Unchanged: the tkinter availability rule for the legacy app tests (this host
+    has python3-tk, which test_overlay_integration.py imports through app.py), and
+    the one Windows-only skip in tests/runtime.
+  - New: none.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. The frozen LiveError codes include obs_unavailable (503), but the contract
+     also makes check_obs translate every failure into an ObsConnectionStatus
+     rather than raise. So no live.py method raises obs_unavailable today; it is
+     defined as the code the packet 18 route answers with when a status says
+     connected=False and the request must fail. Nothing outward is redacted less
+     for the choice.
+  2. Redaction never deletes and never quotes, and the seal is judged on the value
+     actually returned (round-2 correction). Error paths return fixed text; a
+     server timecode must match H:MM:SS[/MM][.mmm] or it is re-derived as
+     seconds_to_timestamp(duration_seconds); and a final seal replaces - never
+     cuts out, because substring deletion is exactly the reconstruction the first
+     review round named - any message or timecode still holding the password. The
+     replacement is itself verified against the password: a one-letter password
+     like "e" lives inside both the fixed text and "[redacted]", so a colliding
+     replacement falls back to "", the one value no non-empty password can
+     occupy. The cost: an operator can see an empty status string, and otherwise
+     sees "OBS rejected the recording status request." rather than OBS's own
+     comment; the cause is not chained either, since the status object (frozen
+     shape) has no field for it and an OBS comment can echo the authentication
+     string.
+  3. Legacy swap_players swapped names, scores and characters but never teams; the
+     contract for this packet explicitly adds the p1team<->p2team swap. Country
+     fields stay put - the contract does not name them and legacy left them
+     exactly where they were.
+  4. apply_overlay validates structurally (scores must be integers, opacity must be
+     a number, the argument must be an OverlayState) and refuses with
+     invalid_overlay_state, where legacy's Tk layer silently zeroed a half-typed
+     spinbox. Legacy's lenient normalization stays available, unchanged, as the
+     module-level normalize_accent_color/normalize_opacity pair for callers holding
+     raw UI text.
+  5. OverlayStatus.error carries only the machine code (overlay_port_conflict /
+     overlay_start_failed). The OS bind text quotes the address, and OverlayServer
+     startup failures can quote filesystem paths; neither reaches a status.
+  6. capture_match(obs_settings=None) probes the project's own state.obs, the way
+     the controller read the values its OBS panel was showing; passing settings
+     explicitly overrides without touching the project.
+  7. LiveService.__enter__ starts the listener and __exit__ stops it (shutdown
+     ownership), so a body that raises still leaves port 1337 free; start_overlay
+     itself never raises, so the with-block cannot fail on entry for a conflict.
+  8. Following legacy's order, apply_overlay assigns state.overlay before writing
+     the file; a publication failure therefore leaves the project holding the
+     attempted snapshot while state.json keeps serving the last published one.
+  9. normalize_opacity speaks the settings widget's percent scale ("55%", 55) and
+     returns the 0..1 fraction OverlayState stores, matching legacy's
+     "/ 100.0"; it does not reinterpret an already-fraction input as a fraction.
+ 10. redacted_obs_settings is a module-level function and is also reachable as a
+     staticmethod on LiveService, since the contract lists it under the service but
+     it needs no instance.
+
+Decisions or blockers:
+  1. No blocker.
+  2. The overlay server is created eagerly by the constructor from the injected
+     factory; everything about it (bind, publish, shutdown) is still lazy-safe
+     because OverlayServer.__init__ touches no filesystem or socket.
+  3. Nothing outside the allowlist was touched: no app.py, models.py or
+     obs_client.py change, no requirements file, no edit to any existing test, and
+     no file deleted; docs/full-stack-plan.md and README.md needed no edit.
+
+Next packet and its exact read/write scope:
+  Packet 18 - Live screen. Reads this entry and the public surface of
+  services/live.py (LiveService's lifecycle/apply/swap/reset/check_obs/capture_match,
+  OverlayStatus, ObsConnectionStatus, CapturedMatchResult, the five error codes,
+  normalize_accent_color/normalize_opacity/redacted_obs_settings) plus
+  services/brackets.py from 17. Write: the Live routes and the frontend Live screen;
+  it must not modify app.py, models.py, obs_client.py, overlay_server.py or this
+  packet's service. Packet 16 is represented by services/live.py and
+  tests/services/test_live.py, not by this ledger.
