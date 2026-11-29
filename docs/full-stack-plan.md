@@ -24,6 +24,16 @@ credential storage target Windows. Require headless backend tests on Linux.
 Validate the shell on the actual Windows target before building out the UI.
 Mac/Linux desktop distribution is a later milestone with its own smoke tests.
 
+> **2026-11-29 owner decision — cross-platform browser/server-first:**
+> Pivot the primary target from a Windows-only `pywebview` wrapper to a truly
+> cross-platform **browser/server-first** application (`python -m tekken_vod_helper serve`,
+> running locally on Linux, macOS, or Windows — or hosted on devbox over Tailscale).
+> Standard browsers handle the UI and H.264/AAC MP4 playback (with remux/proxy fallback
+> in packet 12). Native desktop shell packaging (`pywebview`, packet 05) and Windows
+> installer bundling (packet 23) become optional later milestones rather than gates on
+> Gates B and C. Credential storage (packet 20) uses a cross-platform provider interface
+> (local store / OS keyring, keeping Windows Credential Manager as one backend).
+
 The [packet backlog](full-stack-packets.md) is the implementation order. The
 [Qwen handoff](full-stack-qwen.md) defines how to execute one packet at a time.
 

@@ -52,7 +52,10 @@ Implement React/TypeScript/Vite skeleton, typed HTTP client and accessible shell
 Add Vitest/Testing Library, a lockfile, reproducible `test/typecheck/build` scripts,
 and a tiny real build artifact for the API static-routing test. No CDN assets.
 
-### 05 — Launcher and single instance
+### 05 — Launcher and single instance *(deferred — optional native desktop wrapper)*
+
+> **2026-11-29:** Deferred under the cross-platform browser/server-first decision.
+> Packets 06 and 12 no longer wait on a Windows `pywebview` shell.
 
 Depends: 02–04. Tests: `tests/desktop/test_lifecycle.py` with fake process/window
 adapters checks readiness timeout, bad instance ID, stale lock, second-launch
@@ -62,15 +65,16 @@ Use the existing app icon. Perform a real Windows launch/close/crash smoke;
 record processes and listeners before/after. Native dialogs register grants through
 the authenticated local channel. Split supervisor and dialog work if needed.
 
-### 06 — Playback feasibility spike
+### 06 — Registered media byte-range delivery
 
-Depends: 05. Tests: `tests/server/test_media_ranges.py` with short generated media
-checks MIME, HEAD, 206/suffix/416 responses, unregistered media rejection.
-Implement only registered direct media delivery and a video test screen. Manually
-record Windows webview audio, seek and codec results against fixtures from the
-architecture, including MKV/proxy experiments using standalone FFmpeg commands.
-Publish measured findings in `docs/full-stack-media-spike.md`. Resolve shell and
-playback strategy here before starting Gate B; delete experimental UI later.
+> **2026-11-29:** Unblocked from packet 05 under the cross-platform browser/server-first
+> decision (depends only on 02–03). Standard browsers use direct H.264/AAC MP4 playback,
+> with MKV remux and proxy transcoding handled by packet 12.
+
+Depends: 02–03. Tests: `tests/server/test_media_ranges.py` with short generated media
+checks MIME, HEAD, 206/suffix/416 responses, unregistered media rejection, and session
+enforcement. Implement `server/media_routes.py` (`GET`/`HEAD /api/v1/media/{grant_id}`)
+wired into `server/app.py`.
 
 **Stream-first option (for the owner to decide).** The reason this migration
 exists is to run a live event: scoreboard, OBS overlay and start.gg. Packets 16–18
