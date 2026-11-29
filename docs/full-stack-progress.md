@@ -1973,3 +1973,206 @@ Next packet and its exact read/write scope:
   revision must not be pushed down into this service.
   Packet 08 is represented by services/editing.py and
   tests/services/test_editing.py, not by this ledger.
+
+## Packet 14 — export planning and artifact service (2026-11-29)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. Its "What the repository
+  tells us" row for "_build_export_jobs, export writers in app.py - Move into
+  UI-independent services and characterize current output" is now done for the
+  planning and writing halves: the plan still comes from
+  boundary_review.export_plan, and the characterisation is the packet 00 golden
+  tree compared byte-for-byte against the service, not against a regenerated
+  expectation. The row's other clause - "a service re-run must keep holding a
+  clip rather than cutting it" - holds because the holds travel with the plan
+  into the manifest, which is what the metadata-only check pins. The plan's own
+  sentence about the README describing copies in match folders is still true of
+  the README and still false of the code: clips are written flat into
+  _youtube_uploads, and the service keeps that layout.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux, pytest 8.4.2, Pillow 12.3.0). upload_text.py imports the
+  standard library (hashlib, re, pathlib, typing) plus tekken_vod_helper.models
+  and .util; exports.py adds boundary_review, thumbnails, ffmpeg_tools and
+  services.upload_text. Both edges are pinned by an AST check on each module's own
+  import statements, not by eye. No requirements file was touched and nothing new
+  is needed: ../job-logs/dependency-report.json records state ready, Python 3.13,
+  27 wheels and 76 Debian packages, and this packet asks for no more than the
+  export tests already needed (this host has python3-tk, so tests/
+  test_app_export_jobs.py runs in-process and needs no xvfb). No native library,
+  external service, network or model call is used or required, and no test runs
+  FFmpeg: the media and imaging seams are injected.
+
+Packet/subpacket:
+  14 (whole packet; both named halves - pure planning and artifact writing -
+  landed together, and the further split the backlog suggests was not needed to
+  keep the change reviewable). Depends on 00, 07 and 08's project state rather
+  than on their code: it imports models, util, boundary_review, thumbnails,
+  ffmpeg_tools and the sibling upload_text. Nothing in server/ or runtime/
+  imports it yet.
+
+Prerequisites and input commits:
+  Packets 00-03, 07, 10 and 11, at 9920038 ("Imported pinned source baseline").
+  No commit is made by this task: the owner reviews and applies.
+
+Test-contract commit and expected red result:
+  tests/services/test_exports.py (39 checks). Red before implementation was the
+  missing behaviour itself, one collection error: "No module named
+  'tekken_vod_helper.services.exports'" - the same shape packet 07 recorded. No
+  existing test file was edited and no tests/services/__init__.py was added,
+  because tests/services, tests/runtime and tests/server have none.
+  The contract's hard points were then probed by removal: deriving the upload ID
+  from match.end instead of the planned end, dropping the held skip, dropping the
+  "no end after the start" skip, omitting the plan summary from the manifest,
+  writing the manifest before the artifacts, passing runner= when the caller
+  supplied none, cutting a clip during a metadata-only export, and re-deriving the
+  payload key order are each caught by at least one check. The title-shortening
+  check is the differential one: it compares the service's copy of the rule
+  against youtube_client.fit_video_title rather than against itself.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner (43 insertions
+  and 190 deletions in app.py, beside the two new service modules).
+
+What this packet adds:
+  - services/upload_text.py: youtube_upload_id, upload_title, upload_description
+    and youtube_metadata_payload, each taking event_name (and, for the
+    description, the project boilerplate) explicitly instead of reading a
+    controller. No Tk, no transport, no module-level state.
+  - services/exports.py: YOUTUBE_UPLOAD_DIRNAME and YOUTUBE_MANIFEST_FILENAME,
+    build_export_plan, format_held_clip_report, plan_export_jobs returning the
+    frozen ExportPlanResult(jobs, plan, held_report), cut_receipt_path,
+    write_cut_receipt, write_match_metadata, write_youtube_metadata,
+    write_upload_sidecars, write_youtube_manifest, write_export_artifacts and
+    execute_export. The last two take the slicer, the thumbnail renderer and an
+    optional owned-process runner as arguments, so packet 15 can wire this same
+    function into a job without going near a widget.
+  - app.py: the twelve named methods now delegate, receipt_path_for delegates to
+    the service's cut_receipt_path so the clip-named receipt rule lives once, and
+    the two filename constants are the service's.
+    self.__dict__["_last_export_plan"] and _clip_reports are still written by
+    _build_export_jobs and _export_plan exactly where they were, which is what
+    lets _confirm_held_clips, the manifest writer and the End field keep reading
+    them. hashlib, safe_relative_name and slugify left app.py's import list with
+    the code that moved; nothing else in the repository referenced them through
+    the app module.
+
+Targeted/affected checks and results:
+  - python3 -m pytest -q -p no:cacheprovider tests/services/test_exports.py
+    -> 39 passed.
+  - The three files that characterise the legacy path, run unchanged:
+    tests/test_app_export_jobs.py, tests/test_cut_receipt.py and
+    tests/test_migration_fixtures.py -> 65 passed. That includes the packet 00
+    subprocess driver, which builds jobs and writes the sidecars and the manifest
+    through app.py and compares them to the golden tree, so the delegation is held
+    by the witness packet 00 froze rather than only by this packet's own tests.
+  - The owner check (the hash-pinned
+    _sandbox_checks/fullstack_packet14_check.py, argv recorded in the brief;
+    sha256 0068b7ed...f8a1b8 verified before running) -> 1002 passed, 1 skipped
+    in 45.50s. Its scope assertion passed on the same run: the only changed paths
+    are app.py, the two services and the one new test file, and the "every test
+    that existed at HEAD is byte-identical" check saw no M and no D under tests/.
+  - Golden byte-for-byte: title.txt, description.txt and youtube.json match the
+    fixture bytes with no translation at all (the payload is pure data, so the
+    jobs were planned against C:/exports/basement-brawl-7 and nothing was written
+    there); match.json and _youtube_uploads/manifest.json match after translating
+    only the temporary export root to that fixture root, the same narrow
+    translation packet 00's driver applies. Every entry's upload ID is recomputed
+    in the test from the independently specified basis string.
+  - No test sleeps, waits on a socket, or reaches FFmpeg, the network or a model.
+
+Manual platform evidence:
+  None required, and **Windows is not re-verified**: the sidecar paths are built
+  with pathlib and str(), so on Windows they render with backslashes exactly as
+  the legacy writer's did - unchanged behaviour, and packet 00's comparison
+  normalises separators rather than claiming a fixture was produced there.
+
+Baseline exceptions (unchanged/resolved/new):
+  - Unchanged: the two tests/test_boundary_metadata.py player-ordering failures
+    the plan records. The owner check does not run that file and nothing here
+    touches it.
+  - Unchanged: most other repository tests need ignored build/ data absent from
+    this snapshot; per the packet limits they were left alone.
+  - New: none.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. upload_description and write_upload_sidecars take one keyword-only argument
+     the frozen signature does not name: boilerplate. Legacy _upload_description
+     ignores the event name entirely and returns
+     project_state.description_boilerplate.strip() or
+     DEFAULT_DESCRIPTION_BOILERPLATE, so a service given only (event_name, job)
+     could write one description for every project and
+     tests/test_app_export_jobs.py::test_upload_sidecars_include_event_and_boilerplate
+     would fail. Keyword-only keeps the documented call shape working. The
+     event_name argument is unused for the same reason the legacy method's was.
+  2. exports.py exposes two functions the frozen list does not:
+     write_youtube_metadata, so the sidecar trio and the app's regenerate path
+     share one writer of youtube.json, and cut_receipt_path, so
+     app.receipt_path_for and the service cannot disagree about which clip a
+     receipt belongs to. Nothing else was added.
+  3. _fit_video_title is the second copy of youtube_client.fit_video_title in the
+     repository, and the contract forced it: upload_text.py may import stdlib,
+     models and util, while youtube_client drags in OAuth constants and the
+     Windows credential transport. The duplication is pinned by a differential
+     test rather than by a comment, so the two halves fail together if either moves.
+  4. _export_worker and _metadata_only_worker were not rewired onto
+     execute_export, even though execute_export reproduces them line for line.
+     The legacy tests replace _write_export_artifacts and _write_youtube_manifest
+     on the instance and monkeypatch app_module.slice_clip, so a worker that
+     called straight into the service would run the real thumbnail renderer past
+     those seams and fail on a machine with no master. The Tk workers keep their
+     per-step seams; execute_export is the entry point packet 15 uses.
+  5. execute_export logs "Exporting match N." / "Generating metadata for match N."
+     and creates the clip's parent directory only for a real cut, because that is
+     what the two workers do: a metadata-only export writes the match folders and
+     never makes an empty clip directory.
+  6. An explicit end past the recording length is capped by the plan and then held
+     by it (resolve_clip_end marks the clamp, and export_plan holds a clamped
+     clip), so the service writes no job for it. That is the controller's current
+     behaviour; the plan doc's "explicit export ends are capped to known
+     duration" is read as the cap the plan reports, not a cut the export performs
+     anyway.
+  7. plan_export_jobs keeps the legacy key access (clip["held"], plan["held"],
+     plan["unplaced_play"]), so a caller-supplied plan has to be an export_plan
+     result; a partial dict raises rather than being quietly repaired here, and
+     format_held_clip_report reads the same two lists the controller's copy did.
+  8. Golden match.json carries review: {"orientation": ..., "decisions": [...]}.
+     That block exists only because the controller builds its plan from the review
+     panel's project, which projects the reading onto the segments before
+     MatchSegment.to_dict() runs. build_export_plan therefore accepts
+     review_project, and the parity test passes the same project the controller
+     does (boundary_review_flow.ReviewFlow(state).project(), which imports
+     headless). A caller that passes nothing gets the plan off the rows as saved -
+     the same difference in evidence the two in-app callers of export_plan already
+     have.
+  9. app.py begins with a UTF-8 byte-order mark, so anything that reads its source
+     for a check has to decode utf-8-sig; the AST checks in the new test file do.
+ 10. write_export_artifacts passes portrait_dir through untouched and lets
+     thumbnails.draw without them. The legacy fallback to the bundled portrait
+     directory stays in the shell, because which directory holds the portraits is
+     a desktop setting and not an export rule.
+
+Decisions or blockers:
+  1. No blocker.
+  2. services/__init__.py gains no re-exports, following files.py and projects.py:
+     callers import the module (app.py does "from .services import exports as
+     export_service"), and the app-facing seam stays the app's own method names.
+  3. ExportPlanResult carries the plan it was built from. An export that planned
+     twice - once for the confirmation dialog, once for the manifest - is the
+     disagreement the plan doc already warns about, and handing the plan along is
+     what makes it impossible rather than unlikely.
+  4. Nothing outside the allowlist was touched: no route, no schema, no job kind,
+     no models.py, boundary_review.py, thumbnails.py or ffmpeg_tools.py change, no
+     requirements change, no docs/full-stack-packets.md change, no edit to any
+     existing test, and no deleted file.
+
+Next packet and its exact read/write scope:
+  Packet 15 - export job API and progress UI. Reads this entry, the public surface
+  of services/exports.py (plan_export_jobs, ExportPlanResult, execute_export and
+  the writers beside them), runtime/jobs.py from packet 10 and
+  runtime/processes.py from packet 11 as the runner execute_export already
+  accepts, plus the frozen manifest and sidecar layout this packet preserves.
+  Write: server/export_routes.py with its schemas and
+  tests/server/test_export_routes.py, and the frontend screen the backlog names,
+  split off if it overruns. Packet 14 is represented by services/exports.py,
+  services/upload_text.py and tests/services/test_exports.py, not by this ledger.

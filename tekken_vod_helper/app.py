@@ -6,7 +6,6 @@ import threading
 import tempfile
 import tkinter as tk
 import ctypes
-import hashlib
 import unicodedata
 import urllib.request
 from pathlib import Path
@@ -16,6 +15,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from .ffmpeg_tools import FfmpegError, extract_frame, probe_duration, require_tool, slice_clip
 from . import boundary_review
 from . import boundary_review_flow
+from .services import exports as export_service
+from .services import upload_text as upload_text_service
 from .models import (
     DEFAULT_DESCRIPTION_BOILERPLATE,
     DEFAULT_OVERLAY_ACCENT_COLOR,
@@ -29,7 +30,7 @@ from .obs_client import ObsClient, ObsError
 from .overlay_server import OverlayServer
 from .startgg_client import BracketSet, TournamentSummary, fetch_bracket_sets, fetch_owned_tournaments, normalize_tournament_slug
 from .thumbnails import Image, find_portrait, make_thumbnail
-from .util import parse_timestamp, safe_relative_name, seconds_to_timestamp, slugify, unique_sorted
+from .util import parse_timestamp, seconds_to_timestamp, unique_sorted
 from .windows_credentials import (
     CredentialError,
     delete_startgg_token,
@@ -65,8 +66,8 @@ APP_ACCENT = DEFAULT_OVERLAY_ACCENT_COLOR
 APP_ACCENT_HOVER = "#c90f4c"
 TEMP_PROJECT_FILENAME = "tekken-vod-helper-recovery.tvh.json"
 TEMP_PROJECT_SAVE_INTERVAL_MS = 30000
-YOUTUBE_UPLOAD_DIRNAME = "_youtube_uploads"
-YOUTUBE_MANIFEST_FILENAME = "manifest.json"
+YOUTUBE_UPLOAD_DIRNAME = export_service.YOUTUBE_UPLOAD_DIRNAME
+YOUTUBE_MANIFEST_FILENAME = export_service.YOUTUBE_MANIFEST_FILENAME
 YOUTUBE_UPLOAD_ID_PATTERN = re.compile(r"(?<![a-z0-9])tvh[-_\s]+(\d{3})[-_\s]+([0-9a-f]{6})(?![a-z0-9])", re.IGNORECASE)
 YOUTUBE_THUMBNAIL_DIRNAME = "tekken-vod-helper-youtube-thumbnails"
 UPLOAD_MANAGER_YOUTUBE_PAGE_SIZE = 25
@@ -116,8 +117,7 @@ def receipt_path_for(job) -> str:
     whole export and it would belong to whichever clip finished last. The promise has to travel with the
     footage it is about.
     """
-    clip = Path(job.clip_path)
-    return str(clip.with_name(clip.stem + ".cut-receipt.json"))
+    return str(export_service.cut_receipt_path(job))
 
 
 class TekkenVodHelperApp(AppWindow):
@@ -4072,30 +4072,16 @@ class TekkenVodHelperApp(AppWindow):
         The receipt names the requested bounds, the mode asked for and the mode used, and for a copy says
         plainly that the delivered source range was not verified.
         """
-        if not isinstance(receipt, dict):
-            return
-        try:
-            Path(receipt_path_for(job)).parent.mkdir(parents=True, exist_ok=True)
-            Path(receipt_path_for(job)).write_text(
-                json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        except OSError as exc:
-            self._thread_log("Could not write cut receipt for {}: {}".format(job.folder_name, exc))
+        export_service.write_cut_receipt(job, receipt, logger=self._thread_log)
 
     def _write_export_artifacts(self, job: ExportJob) -> None:
-        make_thumbnail(
-            self.project_state.video_path,
-            job.match,
-            job.start,
-            job.end,
-            job.thumbnail_path,
-            self._resolved_portrait_dir(),
-            self.project_state.ffmpeg_path,
-            event_name=self.project_state.event_name,
-            background_path=self.project_state.thumbnail_background_path,
+        export_service.write_export_artifacts(
+            self.project_state,
+            job,
+            portrait_dir=self._resolved_portrait_dir(),
             logger=self._thread_log,
+            thumbnail_maker=make_thumbnail,
         )
-        self._write_match_metadata(job)
-        self._write_upload_sidecars(job)
 
     def _export_plan(self) -> Dict[str, object]:
         """The clip list an export would write, taken from the same plan the review tab shows.
@@ -4104,91 +4090,26 @@ class TekkenVodHelperApp(AppWindow):
         clip the pipeline called unresolved could still be written -- or quietly never written at all. Both
         halves now read one plan, so the hold the operator saw is the hold the exporter obeys.
         """
-        plan = boundary_review.export_plan(self._review_panel().flow.project())
+        plan = export_service.build_export_plan(self.project_state,
+                                                review_project=self._review_panel().flow.project())
         reports = self.__dict__.setdefault("_clip_reports", {})
         for clip in plan["clips"]:
             reports[clip["index"]] = clip
         return plan
 
     def _held_clip_report(self, plan: Dict[str, object]) -> str:
-        lines = ["Clip {} at {} is held: {}".format(clip["index"] + 1,
-                                                    seconds_to_timestamp(clip["start"] or 0.0),
-                                                    "; ".join(clip["reasons"]) or "unresolved boundary")
-                 for clip in plan["held"]]
-        for row in plan["unplaced_play"]:
-            lines.append("Uncovered footage %.3f-%.3f (%.1f s) that no clip claims"
-                         % (row["from"], row["to"], row["seconds"]))
-        return "\n".join(lines)
+        return export_service.format_held_clip_report(plan)
 
     def _build_export_jobs(self, output_dir: str) -> List[ExportJob]:
-        matches = self.project_state.sorted_matches()
-        jobs: List[ExportJob] = []
-        output_root = Path(output_dir)
-        video_stem = safe_relative_name(self.project_state.video_path)
-        upload_root = output_root / YOUTUBE_UPLOAD_DIRNAME
         plan = self._export_plan()
         self.__dict__["_last_export_plan"] = plan
-
-        for clip in plan["clips"]:
-            index = int(clip["index"])
-            match = matches[index]
-            end = clip["end"]
-            if clip["held"]:
-                # Reported by _confirm_held_clips and written into the manifest: never silent, never cut.
-                continue
-            if end is None or end <= match.start:
-                self.log("Skipping match {}: the plan gives no end after the start.".format(index + 1))
-                continue
-
-            label = "{}_{}_vs_{}".format(
-                "{:02d}".format(index + 1),
-                slugify(match.player1 or "Player1"),
-                slugify(match.player2 or "Player2"),
-            )
-            if match.character1 or match.character2:
-                label += "_{}_vs_{}".format(slugify(match.character1 or "Character1"), slugify(match.character2 or "Character2"))
-
-            folder_name = slugify(label, "match_{:02d}".format(index + 1))
-            folder = output_root / folder_name
-            upload_id = self._youtube_upload_id(match, index + 1, end)
-            upload_label = slugify(self._upload_title(match), "{}_{}".format(video_stem, folder_name))
-            clip_path = str(upload_root / "{}__{}.mp4".format(upload_id, upload_label))
-
-            jobs.append(
-                ExportJob(
-                    match=match,
-                    index=index + 1,
-                    upload_id=upload_id,
-                    start=match.start,
-                    end=end,
-                    folder_name=folder_name,
-                    clip_path=clip_path,
-                    thumbnail_path=str(folder / "thumbnail.jpg"),
-                    metadata_path=str(folder / "match.json"),
-                    youtube_metadata_path=str(folder / "youtube.json"),
-                    title_path=str(folder / "title.txt"),
-                    description_path=str(folder / "description.txt"),
-                )
-            )
-
-        return jobs
+        return list(export_service.plan_export_jobs(self.project_state,
+                                                    output_dir,
+                                                    plan=plan,
+                                                    logger=self.log).jobs)
 
     def _youtube_upload_id(self, match: MatchSegment, index: int, end: float) -> str:
-        basis = "|".join(
-            [
-                self.project_state.event_name,
-                str(index),
-                "{:.3f}".format(match.start),
-                "{:.3f}".format(end),
-                match.player1,
-                match.player2,
-                match.character1,
-                match.character2,
-                match.round_name,
-            ]
-        )
-        digest = hashlib.sha1(basis.encode("utf-8")).hexdigest()[:6]
-        return "tvh-{:03d}-{}".format(index, digest)
+        return upload_text_service.youtube_upload_id(self.project_state.event_name, match, index, end)
 
     def _display_match_end(self, matches: List[MatchSegment], index: int) -> Optional[float]:
         """The number to show in the End field: the clip's end, not the set's recorded end.
@@ -4232,94 +4153,33 @@ class TekkenVodHelperApp(AppWindow):
         return clip["end"]
 
     def _write_match_metadata(self, job: ExportJob) -> None:
-        payload = job.match.to_dict()
-        payload.update(
-            {
-                "index": job.index,
-                "start_timestamp": seconds_to_timestamp(job.start),
-                "end": job.end,
-                "end_timestamp": seconds_to_timestamp(job.end),
-                "duration": job.end - job.start,
-                "upload_id": job.upload_id,
-                "clip": Path(job.clip_path).name,
-                "clip_path": job.clip_path,
-                "thumbnail": Path(job.thumbnail_path).name,
-                "title_file": Path(job.title_path).name,
-                "description_file": Path(job.description_path).name,
-                "youtube_metadata_file": Path(job.youtube_metadata_path).name,
-                "event_name": self.project_state.event_name,
-            }
-        )
-        with open(job.metadata_path, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2)
-        self._thread_log("Metadata written: {}".format(job.metadata_path))
+        export_service.write_match_metadata(self.project_state.event_name, job, logger=self._thread_log)
 
     def _write_upload_sidecars(self, job: ExportJob) -> None:
-        title = self._upload_title(job.match)
-        description = self._upload_description(job)
-        Path(job.title_path).write_text(title + "\n", encoding="utf-8")
-        Path(job.description_path).write_text(description + "\n", encoding="utf-8")
-        self._write_youtube_metadata(job, title, description)
-        self._thread_log("Upload text written: {}, {}".format(job.title_path, job.description_path))
+        export_service.write_upload_sidecars(
+            self.project_state.event_name,
+            job,
+            boilerplate=self.project_state.description_boilerplate,
+            logger=self._thread_log,
+        )
 
     def _write_youtube_metadata(self, job: ExportJob, title: str, description: str) -> None:
-        payload = self._youtube_metadata_payload(job, title, description)
-        Path(job.youtube_metadata_path).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        export_service.write_youtube_metadata(self.project_state.event_name, job, title, description)
 
     def _youtube_metadata_payload(self, job: ExportJob, title: str, description: str) -> Dict[str, object]:
-        return {
-            "upload_id": job.upload_id,
-            "video_file": Path(job.clip_path).name,
-            "video_path": job.clip_path,
-            "match_folder": job.folder_name,
-            "title": title,
-            "description": description,
-            "thumbnail_path": job.thumbnail_path,
-            "event_name": self.project_state.event_name,
-            "match_index": job.index,
-            "start": job.start,
-            "end": job.end,
-            "start_timestamp": seconds_to_timestamp(job.start),
-            "end_timestamp": seconds_to_timestamp(job.end),
-            "tags": ["KW Tekken", "Tekken", "Tekken 8"],
-            "privacy_status": "private",
-            "self_declared_made_for_kids": False,
-        }
+        return upload_text_service.youtube_metadata_payload(
+            self.project_state.event_name, job, title, description
+        )
 
     def _write_youtube_manifest(self, jobs: List[ExportJob], output_root: Path) -> None:
-        upload_root = output_root / YOUTUBE_UPLOAD_DIRNAME
-        upload_root.mkdir(parents=True, exist_ok=True)
-        entries = []
-        for job in jobs:
-            entries.append(
-                {
-                    "upload_id": job.upload_id,
-                    "video_file": Path(job.clip_path).name,
-                    "video_path": job.clip_path,
-                    "metadata_path": job.youtube_metadata_path,
-                    "thumbnail_path": job.thumbnail_path,
-                    "title_path": job.title_path,
-                    "description_path": job.description_path,
-                    "match_folder": job.folder_name,
-                }
-            )
-        payload = {
-            "version": 1,
-            "upload_directory": str(upload_root),
-            "entries": entries,
-        }
-        plan = self.__dict__.get("_last_export_plan") or {}
-        if plan:
-            # The holds travel with the export. A manifest that lists only what was cut reads as if the
-            # other clips never existed, which is how a held boundary turns into a missing match.
-            payload["held"] = [{"match_index": clip["index"] + 1, "start": clip["start"],
-                                "end": clip["end"], "reasons": clip["reasons"],
-                                "review_kind": clip["review_kind"]} for clip in plan.get("held", [])]
-            payload["unplaced_play"] = plan.get("unplaced_play", [])
-            payload["review_counts"] = plan.get("counts", {})
-        manifest_path = upload_root / YOUTUBE_MANIFEST_FILENAME
-        manifest_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        self._thread_log("YouTube upload manifest written: {}".format(manifest_path))
+        # The holds travel with the export. A manifest that lists only what was cut reads as if the
+        # other clips never existed, which is how a held boundary turns into a missing match.
+        export_service.write_youtube_manifest(
+            jobs,
+            output_root,
+            plan=self.__dict__.get("_last_export_plan") or None,
+            logger=self._thread_log,
+        )
 
     def load_upload_queue(self) -> None:
         try:
@@ -5468,19 +5328,12 @@ class TekkenVodHelperApp(AppWindow):
         self._refresh_upload_pending_summary()
 
     def _upload_title(self, match: MatchSegment) -> str:
-        p1 = match.player1 or "Player 1"
-        p2 = match.player2 or "Player 2"
-        c1 = " ({})".format(match.character1) if match.character1 else ""
-        c2 = " ({})".format(match.character2) if match.character2 else ""
-        parts = ["{}{} vs {}{}".format(p1, c1, p2, c2)]
-        if match.round_name:
-            parts.append(match.round_name)
-        if self.project_state.event_name:
-            parts.append(self.project_state.event_name)
-        return youtube_client.fit_video_title(" - ".join(parts), self.project_state.event_name)
+        return upload_text_service.upload_title(self.project_state.event_name, match)
 
     def _upload_description(self, job: ExportJob) -> str:
-        return self._description_boilerplate()
+        return upload_text_service.upload_description(
+            self.project_state.event_name, job, boilerplate=self.project_state.description_boilerplate
+        )
 
     def _description_boilerplate(self) -> str:
         return self.project_state.description_boilerplate.strip() or DEFAULT_DESCRIPTION_BOILERPLATE
