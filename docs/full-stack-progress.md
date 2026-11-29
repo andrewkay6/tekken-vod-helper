@@ -2176,3 +2176,237 @@ Next packet and its exact read/write scope:
   tests/server/test_export_routes.py, and the frontend screen the backlog names,
   split off if it overruns. Packet 14 is represented by services/exports.py,
   services/upload_text.py and tests/services/test_exports.py, not by this ledger.
+
+## Packet 17 — start.gg bracket service (2026-11-29)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. One of its project bullets now
+  has an implementation behind it: the start.gg half of "Local files / FFmpeg / OBS /
+  start.gg / YouTube / configured local LLM" moves out of the controller - the bracket
+  read, the per-slug cache, the board layout and both set applications are now a
+  service with injected provider calls. The Gate C sequencing note is also partly
+  taken: packets 16-18 were held after Gate B precisely because "the real work is live
+  events" (docs/full-stack-packets.md:76), and this packet is the data half of that
+  three; 18 still owns the routes and the Live screen that consume it.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux, pytest 8.4.2, /home/agent/.sandbox-venv).
+  services/brackets.py imports the standard library (dataclasses, re, typing) plus
+  tekken_vod_helper.models, .util and .startgg_client - pinned by an AST check on the
+  module's own import statements, not by eye, and paired with a check that no network
+  or GUI module is named there at all (urllib, http, socket, requests, graphql,
+  threading, subprocess, time, random). No requirements file was touched and nothing
+  new is needed: dependency-report.json is not inside the repository snapshot, but the
+  recorded environment at ../job-logs/dependency-report.json says state ready, Python
+  3.13, 27 wheels and 76 Debian packages, and this packet asks for no more than
+  tests/test_overlay_integration.py already needs. Internet is disabled for this task
+  and nothing here wants it: the two provider calls are constructor arguments defaulted
+  to the real client functions, and every check injects a fake. No native library,
+  external service or model call is used or required.
+
+Packet/subpacket:
+  17 (whole packet; no subpackets). Depends on 16 per the packet list. Imports nothing
+  from runtime/, server/ or desktop/, and nothing imports it: app.py keeps its own
+  inline fetch/cache/apply path untouched, as the packet requires, and app.py,
+  models.py and startgg_client.py were never opened for edit at all.
+
+Prerequisites and input commits:
+  Packets 00-03, 07, 10 and 11, at 8bf8df7 ("Imported pinned source baseline"). No
+  commit is made by this task: the owner reviews and applies.
+
+Test-contract commit and expected red result:
+  tests/services/test_brackets.py (55 checks). Red before implementation was the
+  missing behaviour itself, one collection error: "ImportError: cannot import name
+  'brackets' from 'tekken_vod_helper.services'". No test file that already existed was
+  edited, and no tests/services/__init__.py was added, because tests/runtime,
+  tests/server and tests/services have none.
+  Every contract bullet was then probed by removing it: 38 mutations of brackets.py,
+  run one at a time against the suite. 37 were caught. The set covers each rule the
+  contract names - label disambiguation and its counter start, cache miss/hit/refresh
+  and the entry a refresh leaves behind, stale-set clearing on an uncached selection,
+  the empty-slug and unknown-tournament refusals, recording the selected slug,
+  fill-only-empty for event name and description, player population, the section tuple
+  and the grand final's column, round stages, numbers and the reset, identifier
+  ranking (disabled, sorted last, base-26 to base-10), the Active state word, both
+  applies' observed-before-remembered inputs, the score reset, the subtitle, the
+  keep report, the row's round name, memory updates including a blank character being
+  refused, an accepted empty token, an upstream error quoted back, a fetch failure
+  relabelled 503, an unknown label answered with an empty set instead of set_not_found,
+  a module-level dict, and importing the controller.
+  Ten were counted exactly, because a first pass recorded only caught/not-caught and
+  the run was repeated for these: never populating players red 5, no label
+  disambiguation red 4, an accepted empty token red 4, stale sets kept on an uncached
+  selection red 3, an unknown label silently applying nothing red 3, importing the
+  controller red 3 (the AST check, the blocked-import check and the selection check that
+  reads the module), a keep never reported red 2, and the score reset, the typed event
+  name and identifier-ranks-sort-last red 1 each.
+  The one survivor is equivalent code rather than an untested behaviour: raising the
+  stage rank of a plain "Final" from 40 to 55 or 65 cannot reorder anything, because
+  that branch is only reached when "grand" is absent from the round text while the
+  50/60 branches require it, and _round_bracket_token puts those two families in
+  different bracket ranks - so any value in 41-89 orders identically. The reachable
+  boundary is pinned: the same mutation to 25 or 15 fails
+  test_round_order_runs_from_round_one_through_the_grand_final_reset, which is what
+  first read as a survivor until the equivalent-value case was checked separately.
+  Several checks were written wrong before they were written right, and the two
+  load-bearing ones are now the test's stated reason for existing: applying a set feeds
+  state.players from the *set's* players only (the outgoing opponent on the row is not
+  evidence about this recording), and a player nothing was remembered for still counts
+  as kept when the segment carries a character, which is legacy's "a familiar name
+  paired with an unfamiliar character" case.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - services/brackets.py: BracketError(status, code, message) with .status/.code/
+    .message and fixed text, carrying exactly the five frozen pairs
+    (credentials_unavailable 503, invalid_tournament_slug 422, bracket_fetch_failed
+    502, tournament_not_found 404, set_not_found 404) and chaining whatever really
+    happened as __cause__ instead of quoting it.
+  - The frozen value types, all six: LabeledSet, BracketRoundGroup,
+    BracketSectionGroup, BracketEventGroup, AppliedOverlaySet and AppliedMatchSet.
+  - Three pure helpers reproducing the controller's rules:
+    disambiguate_set_labels ("Label", "Label (2)", "Label (3)" in input order),
+    group_sets_by_event_and_section (Winners/Losers/Finals/Other in that order, grand
+    finals under Winners, rounds Round 1 through Grand Final Reset, sets by base-26
+    identifier with the (round, id) fallback) and set_state_label.
+  - BracketService(token_provider, *, tournaments_fetcher, sets_fetcher) with
+    fetch_tournaments, fetch_sets, select_tournament, current_sets, grouped_sets,
+    apply_set_to_overlay and apply_set_to_match. The token is read through the provider
+    at the moment of use and never stored, so a rotation takes effect on the next call;
+    the per-slug cache, the loaded tournament list and the active labeled sets belong to
+    the instance, and two instances are proven to share none of them.
+  - tests/services/test_brackets.py: 55 checks over fakes only - cache hit, miss and
+    refresh; URL, bare and prefixed slugs naming one cache entry; a cache answer that
+    survives the token disappearing; stale-set clearing and restore on switching back;
+    fill-only-empty event and description; the three duplicate-label counters; player
+    population through unique_sorted; the four layout/sorting rules; both applies
+    including observed-beats-remembered and score reset; the five error codes with a
+    token string planted in the upstream message; and the module-shape checks.
+
+Targeted/affected checks and results:
+  - python3 -m pytest -q -p no:cacheprovider tests/services -> 118 passed
+    (test_brackets.py 55, test_projects.py 63).
+  - Owner check (the hash-verified
+    _sandbox_checks/fullstack_packet17_check.py, sha256 8b24e497...0064e3, then
+    exec'd) -> 1018 passed, 1 skipped, exit 0. Its fixed set covers tests/services,
+    tests/runtime, tests/server and the packet 00-03, export, receipt, headless-import
+    and overlay/bracket controller contracts, and it enforces the allowlist: only
+    services/brackets.py, tests/services/test_brackets.py and the three permitted docs
+    may differ from HEAD.
+  - Every pre-existing test file is byte-identical: git status --porcelain
+    --untracked-files=all lists exactly the two new files and git diff HEAD is empty,
+    which is the same statement the check makes with its own existing-tests assertion.
+  - tests/test_overlay_integration.py passes unmodified, including the start.gg
+    controller tests this packet reproduces as service rules: cached-set loading,
+    duplicate labels staying selectable, player dropdown population, uncached-clears-
+    and-cached-restores on tournament selection, and the winners-above-losers
+    early-to-late grouping. The unchanged controller and the new service are two
+    implementations of one rule set, which is the point.
+  - No check calls time.sleep and no check reaches the network. The only subprocess
+    checks are the two blocked-import runs, which use the same bounded 180s timeout as
+    tests/services/test_projects.py; the skip is the pre-existing Windows job-object
+    case at tests/runtime/test_processes.py:1335.
+
+Manual platform evidence:
+  None required and none claimed. Every bracket rule in this packet is a pure
+  transformation over values a fake provider returns, so it is observed in-process.
+  What genuinely cannot be checked here is the provider itself: a real start.gg round
+  trip (token expiry, pagination of the admin tournament query, GraphQL errors that
+  carry request details, and the shapes parse_tournament_sets already pins) stays with
+  the owner, exactly as packets 00-03 left their native evidence. The packet's own
+  limit is that ordinary tests make no provider call, and they make none.
+
+Baseline exceptions (unchanged/resolved/new):
+  - Unchanged: most other repository tests need ignored build/ data absent from this
+    snapshot; per the packet limits they were left alone, and the owner check does not
+    run them.
+  - Unchanged: the tkinter availability rule for the legacy app tests (this host has
+    python3-tk, which test_overlay_integration.py imports through app.py), and the one
+    Windows-only skip in tests/runtime.
+  - New: none.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. select_tournament resolves a bare word only against tournaments already loaded,
+     and takes an unfetched tournament only in normalized "tournament/<slug>" form.
+     Legacy has no equivalent of either: use_selected_tournament looked a label up in
+     tournament_by_label and showed a message box on a miss, and
+     _set_selected_tournament_without_fetch always took a TournamentSummary the caller
+     had already got. A bare "someone-elses-event" stays tournament_not_found rather
+     than being guessed into a slug, because a stale combo-box value that silently
+     switches the bracket is the failure this packet exists to prevent.
+  2. select_tournament writes state.startgg.tournament_slug, because that is what the
+     slug var was for; fetch_sets deliberately does not, because legacy only read it
+     there. A caller that fetches without selecting therefore does not move the
+     project's saved slug.
+  3. fetch_sets populates state.players on the cache path as well as the fetch path.
+     The contract names the fill under the fetch branch; legacy _load_bracket_sets
+     filled on both, being the one place both paths went through, and a restored cached
+     tournament with an emptied player list is the difference a test now pins.
+  4. There is no service equivalent of the controller's "no set selected" state. The Tk
+     layer held the pending pick in bracket_set_var and cleared it to "" on every load;
+     the service takes the label as an argument to each apply call instead, so "nothing
+     selected yet" is the caller's fact to keep, and applying a stale label is
+     set_not_found rather than a silent no-op.
+  5. Re-entrancy and threading stayed in the shell. Legacy guarded a second click with
+     fetching_startgg_sets/fetching_startgg_events and did the work on a daemon thread
+     posting to a log queue; the service is synchronous with no flag to clear, which is
+     the packet's "UI-independent" rule, and packet 18 owns not double-fetching.
+  6. _bracket_card_text is not reproduced. The contract froze set_state_label but not
+     the card body, which is three lines of "\nvs\n" layout for a Tk button with no
+     service caller; inventing a public helper for it would put presentation in the
+     layer whose whole point is having none.
+  7. _identifier_rank keeps legacy's use of str.isalpha(), so a non-ASCII letter in an
+     identifier ("É") ranks on its code point instead of being rejected. That is a
+     bug-for-bug parity choice: the fallback path stays reachable and unchanged either
+     way, and silently reordering the board here would be a behaviour change the packet
+     does not ask for.
+  8. kept_observed_players follows legacy's comparison exactly - resolved !=
+     remembered - so it also names a player nothing was ever remembered for. The
+     alternative reading of the contract ("beat a different remembered default") would
+     hide that case, which is the one the legacy log line exists to explain.
+  9. fetch_tournaments stores the loaded list privately and returns a tuple copy, so a
+     caller mutating what it got back cannot change what selection resolves against. No
+     accessor was added for the list: the contract did not ask for one, and packet 18's
+     picker can keep what fetch_tournaments returned.
+ 10. An upstream failure is never quoted. _graphql builds StartggError text from the
+     HTTP body ("start.gg returned HTTP {}: {}"), which is where a token or a request
+     detail could come back, so bracket_fetch_failed answers with fixed text and chains
+     the cause; the app.py log line that prints the exception is unchanged and still
+     prints it.
+ 11. No re-exports in services/__init__.py, for the reason packet 07 recorded: the
+     contract calls them optional and files.py set the convention of importing the
+     module. A test now pins that the package init stays free of imports so this cannot
+     drift quietly.
+ 12. One bug of my own was caught by the contract while it was being written and is
+     fixed, not documented away: select_tournament first keyed its cache lookup on the
+     normalized text the operator had picked, which for a label is the label itself
+     ("tournament/Basement Brawl 4 (tournament/bb)"), so every pick from the list
+     looked uncached and cleared sets that were in fact loaded. The lookup now uses the
+     matched tournament's own slug; the restore-from-cache check is what caught it.
+
+Decisions or blockers:
+  1. No blocker.
+  2. select_tournament returns (None, ()) for a normalized slug no loaded tournament
+     matches, rather than synthesising a TournamentSummary: a name the service never
+     fetched is not something it should let a caller display as if it had.
+  3. select_tournament raises tournament_not_found for an empty or whitespace
+     selection instead of credentials_unavailable, matching legacy's "Fetch and select
+     a start.gg event first." - an unselected event is not a missing token, and
+     credentials_unavailable would send the operator to the wrong field.
+  4. apply_set_to_overlay returns the characters and leaves the overlay model alone,
+     because OverlayState has no character fields to write; the frozen AppliedOverlaySet
+     shape is what says so.
+  5. Nothing outside the allowlist was touched: no app.py, models.py or
+     startgg_client.py change, no route, no schema, no requirements file, no edit to
+     any existing test, and no file deleted.
+
+Next packet and its exact read/write scope:
+  Packet 18 - Live screen. Reads this entry, the public surface of
+  services/brackets.py (BracketService and its seven methods, the five error codes, the
+  group and applied types), services/live.py from 16, and the start.gg and bracket
+  panels of app.py it ports. Write: the Live routes and the frontend Live screen with
+  tests/server and frontend/src/features/live coverage; it must not modify app.py,
+  models.py, startgg_client.py or this packet's service. Packet 17 is represented by
+  services/brackets.py and tests/services/test_brackets.py, not by this ledger.
