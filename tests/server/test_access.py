@@ -471,6 +471,7 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
         "/api/v1/jobs/{job_id}/log",
         "/api/v1/jobs/{job_id}/cancel",
         "/api/v1/capabilities",
+        "/api/v1/media/{grant_id}",
         "/api/v1/project",
         "/api/v1/project/load",
         "/api/v1/project/save",
@@ -495,15 +496,15 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
     assert routes["/api/v1/project/save"] == ["POST"]
     assert routes["/api/v1/project/recovery"] == ["POST"]
     assert routes["/api/v1/project/commands"] == ["POST"]
+    # Packet 06: one grant-addressed media route, read by whole body or byte range.
+    assert routes["/api/v1/media/{grant_id}"] == ["GET", "HEAD"]
 
 
 def test_no_feature_route_or_path_addressed_reader_is_registered(data_dir, vault):
     paths = [route.path for route in make_app(data_dir, vault).routes]
-    # Packet 09 registered ``/api/v1/project`` (and its four action paths) and
-    # ``/api/v1/capabilities``; every other family below is still somebody else's, and
-    # there is still no reader that takes a path from a client.
+    # Packet 09 registered ``/api/v1/project`` and ``/api/v1/capabilities``, and packet 06
+    # registered ``/api/v1/media/{grant_id}``; every other family below stays unregistered.
     for family in (
-        "/api/v1/media",
         "/api/v1/overlay",
         "/api/v1/integration",
         "/api/v1/files/native",
@@ -514,6 +515,11 @@ def test_no_feature_route_or_path_addressed_reader_is_registered(data_dir, vault
         assert not any(path.startswith(family) for path in paths), paths
     assert not any(path.startswith("/api/v1/project/") and path.count("/") > 4
                    for path in paths), paths
+    # Packet 06's media route is addressed by a grant id alone: no stream, thumbnail or
+    # path-naming reader may appear beside it, and the grant id is not a path.
+    assert [path for path in paths if path.startswith("/api/v1/media")] == [
+        "/api/v1/media/{grant_id}"
+    ], paths
     session = open_session(make_app(data_dir, vault))
     for path in ("/api/v1/files/native", "/api/v1/files/content", "/api/v1/media"):
         assert_json_error(session.get(path, params={"path": "/etc/passwd"}), 404, "not_found")

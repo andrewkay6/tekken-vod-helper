@@ -625,6 +625,7 @@ def test_the_only_routes_are_health_and_the_static_build(data_dir, static_dir):
         "/api/v1/jobs/{job_id}",
         "/api/v1/jobs/{job_id}/cancel",
         "/api/v1/jobs/{job_id}/log",
+        "/api/v1/media/{grant_id}",
         "/api/v1/project",
         "/api/v1/project/commands",
         "/api/v1/project/load",
@@ -642,14 +643,18 @@ def test_the_only_routes_are_health_and_the_static_build(data_dir, static_dir):
 def test_no_feature_routes_or_docs_endpoints_are_registered(data_dir, static_dir):
     app = create_app(ServerSettings(data_dir=data_dir, static_dir=static_dir))
     paths = [route.path for route in app.routes]
-    # Packet 09 owns ``/api/v1/capabilities`` and the ``/api/v1/project`` family, both
-    # listed above; the rest of the plan's families stay unregistered.
+    # Packet 09 owns ``/api/v1/capabilities`` and ``/api/v1/project``, and packet 06 owns
+    # ``/api/v1/media/{grant_id}``; the rest of the plan's families stay unregistered.
     for family in (
-        "/api/v1/media",
         "/api/v1/overlay",
         "/api/v1/integration",
     ):
         assert not any(path.startswith(family) for path in paths), paths
+    # Packet 06 owns one media route, addressed by a grant id and by nothing else: no
+    # stream, no thumbnail and no path-addressed reader may appear beside it.
+    assert [path for path in paths if path.startswith("/api/v1/media")] == [
+        "/api/v1/media/{grant_id}"
+    ], paths
     assert "/openapi.json" not in paths
     assert "/docs" not in paths
 

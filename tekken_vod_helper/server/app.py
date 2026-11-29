@@ -43,6 +43,7 @@ from ..runtime.jobs import JobService, JobStore
 from ..services.files import FileGrantError, FileGrants
 from ..services.projects import ProjectRepository
 from .job_routes import add_job_routes
+from .media_routes import add_media_routes
 from .project_routes import PROJECT_RECOVERY_FILENAME, ProjectWorkspace, add_project_routes
 from .schemas import ErrorBody, Grant, GrantRequest, Health, Root, Session
 from .security import (
@@ -514,6 +515,7 @@ def create_app(settings: ServerSettings) -> FastAPI:
 
     _add_access_routes(app)
     add_job_routes(app)
+    add_media_routes(app)
     add_project_routes(app)
 
     app.add_exception_handler(StarletteHTTPException, _http_error_handler)
