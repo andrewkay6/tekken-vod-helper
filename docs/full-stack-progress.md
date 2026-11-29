@@ -1704,3 +1704,272 @@ Next packet and its exact read/write scope:
   MatchSegment.to_dict() in that packet, and the revision contract belongs to 09.
   Packet 07 is represented by services/projects.py and
   tests/services/test_projects.py, not by this ledger.
+
+## Packet 08 — match editing service (2026-11-29)
+
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. The runtime-ID half of its "API
+  project envelope" bullet now has an implementation: "Runtime match IDs live outside
+  legacy ProjectState JSON; they survive edits/reordering within the session and are
+  rebuilt on project load. API edits address IDs, not list indexes. A replacement
+  match-list import returns a new ID mapping atomically." The envelope itself -
+  project_id, revision, expected_revision and the 409 on a stale write - stays with
+  packet 09, and this packet deliberately carries no revision of any kind.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux, pytest 8.4.2). services/editing.py imports the standard
+  library (dataclasses, json, math, typing) plus tekken_vod_helper.models and
+  tekken_vod_helper.util - pinned by an AST check on the module's own import
+  statements, not by eye. No requirements file was touched and nothing new is needed:
+  dependency-report.json is not inside the repository snapshot, but the recorded
+  environment at ../job-logs/dependency-report.json says state ready, Python 3.13,
+  27 wheels and 76 Debian packages, and this packet asks for less than packet 07 did -
+  no child-interpreter Tk, no filesystem, no network, no model, no media, no external
+  service and no native library.
+
+Packet/subpacket:
+  08 (whole packet; no subpackets). Depends on 07. Imports nothing from runtime/ or
+  server/, and nothing imports it: app.py keeps its own inline marking, editing,
+  swapping, deleting and paste-handling untouched, as the packet freezes.
+
+Test-contract commit and expected red result:
+  tests/services/test_editing.py - 65 test functions, 124 collected checks (63 and 113
+  before the round-1 review). Red before implementation was the missing behaviour
+  itself, one collection error: "ImportError:
+  cannot import name 'editing' from 'tekken_vod_helper.services'". No test file that
+  already existed was edited, and no tests/services/__init__.py was added, because
+  tests/services, tests/runtime and tests/server have none.
+  Every contract bullet was then probed by removing it, one mutation at a time, against
+  the whole suite (no -x, so each run also reports *how many* checks the bullet carries).
+  The current pass is 40 mutations and all 40 go red: near-duplicate window removed 3,
+  that window made inclusive 1 (it is what holds the accepted 0.25s boundary), preceding
+  open match never closed 3, an explicit end overwritten by a new start 1, unsorted insert
+  1, mark_start not rounding 1, set_start not re-sorting the project list 1, set_start
+  ignoring its own end 1, set_end never clearing 3, set_end accepting an end at its own
+  start 2, no duration clamp 2, no millisecond rounding 2, the finite-or-negative check
+  gone 14, negatives alone accepted 4, OverflowError no longer caught by _number_of 4 and
+  by _time_of 3, timestamp text never parsed 3, the last match deletable 3, the count
+  taken before the id is resolved 1, swap leaving the characters alone 2, details keeping
+  their whitespace 2, an omitted field treated as empty 1, rosters never refreshed 1,
+  character memory never written 5, memory keyed without normalising 5, slots ignored 1,
+  segment beating the observed slots 1, unsorted export 1, non-list import 2, an import
+  that skips a bad row instead of refusing 7, an import end at or before its start 1, an
+  import that mutates before validating 27, an import dropping the rosters 1, the id
+  prefix ignored 1, ids renumbered on every read 85, a module-level container 1,
+  importing the controller 3, importing Tk 3, an import error quoting the failing row 1
+  and a timestamp error quoting the rejected value 2.
+  That pass is the re-measurement of two earlier ones, and their history is what the
+  shape of the suite owes. Round one ran 43 mutants: 38 went red and 5 survived. Three
+  survivors were equivalent mutants rather than untested behaviour - the _retire call on
+  delete, the map clear on import and the isinstance guard on a paste row each duplicate a
+  rule another path already enforces (the identity prune in _sync, the never-reused
+  counter, and MatchSegment.from_dict raising on anything it cannot read) - and each was
+  confirmed by removing the line *together with* its duplicate, which goes red. The other
+  two were mutants that had changed nothing (a "shared" counter never incremented, and an
+  unused attribute posing as a leak); redesigned as real mutations - a genuinely
+  session-shared counter, and error text quoting the input - they went red too.
+  The round-1 review then found a gap the whole suite had missed, described under
+  "Contract gaps" item 14 and fixed here: a time too large to become a float raised
+  OverflowError out of the service instead of answering invalid_timestamp, so 11 more
+  checks went into the suite and the two except tuples that translate it are themselves
+  now mutant-tested.
+  One real test bug surfaced this way and is fixed rather than noted: the import check
+  collected the old ids with set(id_by_start(session)), which returns that dict's
+  start-time keys, so "a replaced import's old ids stop resolving" passed against a
+  mutant that kept every one of them live. It now reads .values(), passes against the
+  implementation, and fails against that mutant.
+  Two contract bullets the first draft could not observe were added rather than assumed:
+  that state.matches itself is kept in start order (list_matches sorts on read and so
+  does ProjectState.to_dict, so an unsorted project list was invisible to every other
+  check), and that a refused timestamp says the same fixed words whatever it rejected.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - services/editing.py (533 lines): EditingError(status, code, message) with
+    .status/.code/.message and fixed text, carrying exactly the five frozen pairs
+    (match_not_found 404, match_duplicate_start 409, invalid_timestamp 422,
+    cannot_delete_last_match 409, invalid_match_json 422) and chaining whatever really
+    happened as __cause__ instead of quoting it. ManagedMatch(match_id, segment),
+    frozen, holding the live segment rather than a copy. EditingSession(state, *,
+    id_prefix="m_") with list_matches, get_match, mark_start, set_start, set_end,
+    update_details, swap_players, delete_match, remembered_character,
+    character_for_player, export_matches_json and import_matches_json, plus a read-only
+    .state.
+  - The numbering. Ids come off a per-session counter in sorted-start order and are
+    keyed to the MatchSegment object's identity, never to its position, so a reorder, a
+    swap, a details edit and deletes all around a match leave its address alone; and
+    nothing ever reissues an id, so a stale client address resolves to no match instead
+    of to whatever now sits in its old slot. MatchSegment is an unhashable mutable
+    dataclass, hence the identity key, and the id -> segment map holds the strong
+    reference that keeps an id() from being recycled underneath the session.
+  - Legacy behaviour extracted: the 0.25s near-duplicate window and the round-then-
+    compare order (mark_match_start); the "close the immediately preceding open match"
+    rule, with an explicit end left alone; the keep-one-match delete floor
+    (delete_selected_match); the strip-and-apply details rule with unique_sorted rosters
+    (apply_match_details); _remember_player_character's casefolded, whitespace-collapsed
+    key, taken from ProjectState.player_key so the write and read normalisations cannot
+    drift apart; swap moving names and characters together
+    (swap_selected_match_players); observed-then-remembered character precedence with
+    side-only observations ignored (_character_for_player); and the raw paste reader
+    (_load_matches_json_text), including its start_time/end_time/char1/char2/round
+    aliases and its merge-never-prune rosters.
+  - Deliberately not extracted: the review journal. apply_match_details,
+    _apply_human_start and _apply_human_end route a typed field through boundary_review
+    when the row carries machine evidence, which needs the review panel and the flow,
+    not a service this packet may reach for. A recovered row's typed fields therefore
+    stay flat here; see the gap note below. The video-path, selection and message-box
+    guards are shell behaviour too: a service has no current time, no selected row and
+    no dialog.
+  - No runtime id appears in anything this module writes. export_matches_json is
+    json.dumps([m.to_dict() for m in sorted_matches()], indent=2) and models.py is
+    untouched, which two checks pin from opposite ends: the exported objects carry at
+    most the legacy key set, and a filled segment's to_dict carries exactly it.
+
+Targeted/affected checks and results:
+  - python3 -m pytest -q -p no:cacheprovider tests/services/test_editing.py ->
+    124 passed in 0.27s.
+  - The owner check argv, with the sha256 of
+    _sandbox_checks/fullstack_packet08_check.py verified first: 1087 passed, 1 skipped
+    in 44.93s. The skip is tests/runtime/test_processes.py:1335, "Windows job objects",
+    pre-existing on Linux and not this packet's.
+  - Scope, from git status --porcelain --untracked-files=all: only
+    tekken_vod_helper/services/editing.py, tests/services/test_editing.py and this
+    ledger. Nothing deleted; every test file present at HEAD is byte-identical, which
+    the owner check asserts directly, and tests/services held exactly one file before
+    this packet.
+  - No test sleeps, waits on a socket or writes anything to disk; the only filesystem
+    use is reading this module's own source for the import-boundary check. The two
+    headless checks run the service in a child interpreter with tkinter, customtkinter,
+    vlc and PIL.ImageTk blocked, then again with fastapi, starlette, pydantic and
+    uvicorn added, and assert afterwards that neither tekken_vod_helper.app nor
+    tekken_vod_helper.server is in sys.modules.
+
+Manual platform evidence:
+  None, and none is possible for this packet: it is pure state manipulation with no
+  widget, path, process or clock, so there is no window, codec or filesystem behaviour
+  to observe on Windows or anywhere else. The one question that sounds platform-shaped -
+  whether an id() can be reused under the identity key - is answered by the language
+  rule rather than by an operating system: CPython keeps an object's id for as long as
+  the object is referenced, and every mapped segment is referenced by the session.
+
+Baseline exceptions (unchanged/resolved/new):
+  - Unchanged: most other repository tests need ignored build/ data absent from this
+    snapshot; per the packet limits they were left alone, and the owner check does not
+    run them.
+  - New: none.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. Rejection beat clamping. The contract has set_start and set_end both refuse a
+     negative time and clamp into [0.0, duration]; no value can be both, so the explicit
+     rejection wins and the clamp only ever moves a value down from above. Legacy clamped
+     instead (min(max(start, 0.0), ...)), so a typed -5 silently became a mark at the
+     front of the timeline. app.py still does; the service does not, because the frozen
+     contract says to reject.
+  2. Legacy's other clamp is real damage that the contract avoids: min(...,
+     max(duration, 0.0)) pins every typed time to 0.0 whenever the duration is still
+     unknown, which is exactly the state of a recovered or not-yet-probed project. The
+     service clamps only when duration > 0, as frozen. Worth recording because the
+     difference is invisible in the desktop app, where a video is always loaded first.
+  3. mark_start takes a number, and the text it is handed is not timestamp text. The
+     contract puts parse_timestamp on set_start and set_end and not on mark_start, which
+     is the playback position, so mark_start converts with float() and rejects the result
+     only for finiteness and sign. Measured consequence, stated because the first draft
+     of this entry got it wrong: mark_start("12"), mark_start(" 12.75 ") and even
+     mark_start("1_2") succeed (Python's own underscore leniency gives 12.0), while
+     mark_start("00:01:00"), mark_start("abc") and mark_start("") raise
+     invalid_timestamp. Numeric text is therefore accepted rather than refused; tightening
+     that would be a stricter rule than the frozen signature asks for, and the shell hands
+     this method a float either way.
+  4. There is no near-duplicate rule on set_start, and none was invented: the 0.25s
+     window belongs to marking a new start. A typed start can therefore be moved next
+     to, or exactly onto, another match. Legacy behaved the same way.
+  5. A session may hold no matches at all. The keep-one-match floor is legacy's delete
+     rule, and an empty list is what a project looks like before the first mark;
+     refusing to construct a session over one would push a state model onto a service
+     that the contract does not have.
+  6. Import accepts "[]" and leaves no matches. It is a JSON list, the legacy paste
+     dialog took it, and refusing it would be the delete floor smuggled into a
+     replacement. Whether the API should refuse an empty timeline is packet 09's call.
+  7. character_for_player raises match_not_found for an unknown match_id rather than
+     answering as though no segment had been named. The contract names no other code,
+     and "no such match" is a different fact from "this player has no character".
+  8. In update_details an omitted field keeps its value and an empty string clears it,
+     which is the contract's "provided fields ... omitted fields stay unchanged". A
+     non-string is stored as its stripped str() and None as "": there is no frozen code
+     for "that is not a string", and a sixth error code would be the larger design this
+     packet was told not to invent. A DTO layer that type-checks belongs to packet 09.
+  9. Import validates through MatchSegment.from_dict and then re-checks the numbers, so
+     the legacy aliases keep working, a segment's recovery and review blocks survive a
+     paste, and NaN/Infinity - which json.loads accepts as JavaScript literals, and
+     which legacy wrote straight out to the project file - are refused. from_dict still
+     reads start: true as 1.0; that leniency was not tightened, because the contract
+     lists what to reject and a boolean is not in it.
+ 10. Import merges the rosters and never prunes them, and leaves player_characters
+     exactly as it found it, both as _load_matches_json_text did. Dropping the characters
+     of the matches a paste replaced would delete memory about people who may well be in
+     the next paste.
+ 11. A segment added to state.matches behind the session's back is numbered by the next
+     read instead of vanishing from list_matches, and one removed by hand stops
+     resolving. A caller is entitled to hold the state it passed in, so the session may
+     not report a different set of matches than that state contains.
+ 12. mark_start does not clamp to duration: the contract's validation for it is "finite
+     and >= 0.0", and a live mark during a recording that is still growing must not be
+     capped by a stale length. Everything else about the project is likewise outside this
+     service, which never reads or writes paths, overlay, obs or startgg.
+ 13. The review-journal gap is the one real behavioural difference from legacy in the
+     methods this packet extracts, and it is not papered over: on a row carrying machine
+     evidence the desktop app records a typed name, start or end as an answer against
+     that evidence, and this service writes the flat field only. Nothing here can tell
+     the two apart, so a caller that shows recovered rows must keep using the journal
+     until the packet that owns it lands.
+ 14. A time too large to become a float answers invalid_timestamp rather than raising.
+     This was the round-1 review finding, and the suite had missed it with 113 checks and
+     the owner check both green: ``parse_timestamp`` converts an ``MM:SS`` field through
+     ``int()``, so ``"9" * 400 + ":00"`` arrives at an int-to-float conversion that raises
+     OverflowError, and ``float()`` on an ``int`` past float range raises the same. Both
+     crossed ``mark_start``, ``set_start`` and ``set_end`` as a non-contract exception -
+     which an HTTP layer would have turned into a 500 for what is a typo in a text field.
+     The service translates it at the two boundaries that already translated ValueError,
+     with util.py untouched as this packet freezes, and refuses rather than clamping:
+     pinning an unrepresentable time to the end of the video would silently mark a
+     location nobody typed. The import path needed no change and says so in code, not
+     prose - a paste row is gated by ``MatchSegment.from_dict``, so an overflowing start
+     there answers invalid_match_json, the code for "that paste is not match JSON".
+
+Decisions or blockers:
+  1. No blocker.
+  2. No re-exports in services/__init__.py, repeating the packet 07 decision: files.py
+     and projects.py set the convention that callers import the module, and importing
+     eagerly from a docstring-only package init would make every service import pull in
+     this one. The contract called the re-exports optional.
+  3. The session edits the ProjectState it was handed, in place, and exposes it
+     read-only as .state: a caller that already holds the state sees every change with no
+     second object to keep in step, which is what packet 09 needs to answer a command
+     with the updated project. Nothing is copied and nothing is re-read.
+  4. Three enforcement paths were kept despite each being individually redundant, listed
+     here so the next reader does not delete the wrong one: _retire on delete and the map
+     clear on import both duplicate _sync's identity prune, and the isinstance guard
+     duplicates from_dict failing on a non-dict. The tests pin the behaviour (a deleted
+     id and a replaced import's ids both stop resolving), and removing a rule together
+     with its backup goes red.
+  5. EditingError is built from (status, code, message) like projects.ProjectError rather
+     than files.FileGrantError's four-argument shape with details: this contract
+     specifies no details, and a second error idiom for the same job helps nobody.
+  6. Nothing outside the allowlist was touched: no route, no schema, no revision or
+     expected_revision, no runtime id in MatchSegment.to_dict or in any file format, no
+     app.py or models.py change, no requirements change, and no edit to any existing test.
+
+Next packet and its exact read/write scope:
+  Packet 09 - project API and revision conflict. Reads this entry, the public surface of
+  services/projects.py (ProjectRepository, ProjectError, LoadedProject) and
+  services/editing.py (EditingSession's twelve methods, ManagedMatch, EditingError's five
+  codes), the existing application and auth shape under server/, and the packet 03 session
+  policy. Write: server/project_routes.py, its DTOs and tests/server/test_project_routes.py.
+  The project envelope, expected_revision and the 409 on a stale write belong there with
+  the match-id mapping in responses; no new editing behaviour belongs in a route, and the
+  revision must not be pushed down into this service.
+  Packet 08 is represented by services/editing.py and
+  tests/services/test_editing.py, not by this ledger.
