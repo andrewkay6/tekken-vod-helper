@@ -2876,3 +2876,273 @@ Next packet and its exact read/write scope:
   it must not modify app.py, models.py, obs_client.py, overlay_server.py or this
   packet's service. Packet 16 is represented by services/live.py and
   tests/services/test_live.py, not by this ledger.
+
+## Packet 12 — playback preparation and cache (2026-11-29)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. The "Media and file UX" gate now
+  has its strategy half implemented: "Direct playback for a proven compatible source",
+  "Remux compatible MKV streams to a cached MP4 without changing source timing",
+  "generate an H.264/AAC preview proxy as a cancellable job", "Exports always use the
+  original source", "Preserve source timestamp mapping in proxy metadata, including
+  nonzero starts and variable frame rate", and the cache rules ("Cache by source
+  identity... write into a temporary artifact and publish on success, invalidate
+  changed sources, cap disk usage, and never evict active playback") are one module.
+  What is still not implemented is the delivery beside it: no server route consumes
+  PlaybackService yet (packet 06's byte-range media routes and packet 13's editor are
+  the first callers), and the plan's 3-second/1-second acceptance budgets stay the
+  owner's measured claim, not this packet's.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux, pytest 8.4.2, /home/agent/.sandbox-venv).
+  runtime/playback.py is stdlib only (contextlib, errno, hashlib, inspect,
+  itertools, json, logging, os, re, stat, tempfile, dataclasses, pathlib,
+  typing, collections.abc) plus the two neighbouring modules the contract
+  allows -
+  .processes and ..services.files - pinned by an AST check on the module's own
+  imports and paired with two blocked-import subprocess checks (tkinter,
+  customtkinter, vlc, PIL.ImageTk; fastapi, starlette, pydantic, uvicorn).
+  runtime.jobs is permitted by the contract but imports nothing from it. No
+  requirements file was touched and no new dependency, native library or service
+  is needed: ../job-logs/dependency-report.json records state ready, Python 3.13,
+  27 wheels and 76 Debian packages, and this packet asks for no more than packets
+  10 and 11 already needed. Internet is disabled and nothing wants it; no test
+  invokes FFmpeg or ffprobe - the prober and the runner are constructor
+  arguments, exercised with fakes.
+
+Packet/subpacket:
+  12 (whole packet, "12b" in the owner-loop brief; the split the packet list
+  allows was not needed). The packet list's dependencies are 06 and 10-11; what
+  this module actually consumes is 03 (FileGrants.resolve is the only way a path
+  enters) and 11 (ProcessRunner's exception surface is what cancellation and
+  failure are reported through). Nothing imports the new module yet: the
+  runtime package __init__ re-exports are the contract's optional ones, and no
+  route, schema or client file was touched.
+
+Prerequisites and input commits:
+  Packets 00-03, 07, 08, 10, 11, 14 and 17, at 14713c7 ("Imported pinned source
+  baseline"). No commit is made by this task: the owner reviews and applies.
+
+Test-contract commit and expected red result:
+  tests/runtime/test_playback.py (99 checks; no tests/runtime/__init__.py was
+  added, matching the other tests/runtime files). The round-1 tree had no
+  runtime/playback.py at all, so red before implementation was
+  ModuleNotFoundError: No module named 'tekken_vod_helper.runtime.playback' -
+  the missing behaviour itself. Module and checks were then authored in one
+  round: the frozen strategy table (19 parameterized container/codec/extension
+  cases plus VFR and reason-text rules), realistic ffprobe JSON parsing with the
+  frozen argv pinned exactly, direct/remux/proxy flows through the service with
+  a fake media tool, cache hit without a second child, size-only and mtime-only
+  invalidation, strategy-change separation, the 12.5s-origin and VFR round trip
+  with the original source preserved on both the miss and the hit, cancellation
+  at the pre-spawn gate / through a cancel_check keyword / through a composed
+  cancel_requested attribute (restored afterwards) / mid-build after the child
+  was already stopped, every failure mapping (non-zero exit, start error,
+  timeout, ENOSPC from the child, ENOSPC from the publish replace, an
+  unfittable budget), leftover .tmp exclusion and purge, LRU order, active-hold
+  eviction refusal, same-key replace versus over-budget refusal, grant
+  enforcement (FileGrantError propagates; a vanished file is media_not_found),
+  error-code/status freezing with path-free messages, the frozen dataclass
+  shapes, no module-level mutable state, and the two blocked-import subprocess
+  checks - the second of which drives a real direct prepare with the web layer
+  blocked. Reviews in rounds 2 through 5 rejected nine defects and residual
+  fixes between them, and every one arrived with its regression: a budget
+  refusal that had already destroyed an inactive entry when the refusal was
+  discovered (admission now computes the plan before anything moves);
+  eviction counted as done by a rename when only an unlink frees disk
+  (retained staged names keep counting against the budget until swept);
+  reclaim that destroyed the victims it had already released when a later
+  unlink failed (every release is now proven first by unlinking a hardlink
+  to the same inode, releases run newest-victim-first with a replaced
+  same-key artifact and sidecar last, and any refusal rolls every
+  unreleased name back); a same-key replacement whose commit renamed over
+  the old artifact and left the old sidecar stranded (both are now staged
+  by rename and handed back by rollback, byte-for-byte); metadata writes
+  that swallowed ENOSPC after the irreversible steps (the sidecar is
+  written, proven and placed inside the transaction before the commit, and
+  its failures translate like every other I/O failure); an overstated
+  remux-origin claim that even a pinned -avoid_negative_ts flag does not
+  justify (the finished build is probed before publication and its measured
+  origin persisted and reused - see gap 6); and raw OSErrors escaping build
+  or publication setup with the cache path in it (mkdir, mkstemp, stat,
+  enumeration, write, rename and unlink now all translate, ENOSPC to
+  disk_full and other I/O failures to preparation_failed, the incoming
+  build is removed on every failure path, and every publication failure
+  rolls the transaction back). The file stands at 99 checks. Every existing
+  test file stays byte-identical (the owner check pins that against git)
+  and the fixed set passes: 1280 passed, 1 skipped.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - runtime/playback.py: PlaybackError (codes media_not_found/404,
+    probe_failed/422, preparation_cancelled/499, disk_full/507,
+    preparation_failed/500; messages are fixed text quoting no path, the detail
+    goes to the logger); MediaProbe (frozen; container keeps ffprobe's
+    lowercased compound format_name verbatim because that is what needs
+    disambiguating); PlaybackStrategy and PlaybackDecision;
+    choose_playback_strategy(probe, *, extension="") returning a non-empty
+    human reason; SourceTimeMapping (preview_to_source/source_to_preview with
+    the origin clamp); SourceIdentity (resolved path, size, mtime_ns, strategy;
+    versioned deterministic SHA-256 cache_key, so a re-recorded source
+    invalidates quietly); PlaybackCache (budgeted, <key>.mp4 artifacts with
+    <key>.meta.json sidecars, unique .tmp builds created by new_temp_file,
+    publish as admission/stage/metadata/commit/proven-reclaim - victims
+    chosen and planned before anything moves, staged by rename together
+    with a replaced same-key artifact and sidecar, the new sidecar written
+    and placed before the commit, every release proven first on a same-inode
+    hardlink probe and released newest-first with the replacement last, and
+    every failure path translated, rolled back, and leaving the incoming
+    build removed and un-reclaimed bytes still counted against the budget -
+    LRU eviction over inactive entries only, acquire/release/hold reference
+    counts, purge_incomplete, disk_full rather than an evicted hold or a
+    quietly-exceeded budget); probe_media_with_runner
+    (the frozen ffprobe argv, JSON interpretation, VFR from r_frame_rate vs
+    avg_frame_rate divergence over 1%); PreparedPlayback; and
+    PlaybackService.prepare - grant id in, playable path out, direct never
+    touching the cache at all, a hit never starting a child (its preview
+    origin comes from the sidecar, or from measuring the artifact when the
+    sidecar cannot be read), a finished build probed before publication so
+    the mapping carries the file's measured origin, and every failure or
+    cancellation path, build setup included, leaving no temp file, no
+    half-published artifact, no destroyed preexisting byte and no raw
+    OSError.
+  - runtime/__init__.py re-exports the ten public playback names (the contract
+    calls them optional; services.files set the module-import convention and
+    tests pin that services' init stays import-light - the runtime init already
+    imported jobs and processes there, and playback keeps the package
+    importable with GUI and web dependencies blocked).
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. ffprobe cannot tell MKV from WebM, or MP4 from MOV, from the container name
+     alone: "matroska,webm" and "mov,mp4,m4a,3gp,3g2,mj2" each cover two files.
+     The extension argument disambiguates when the caller gives one. Without it
+     the hybrid name is treated as Matroska (never direct) and the compound
+     name as MP4 - the conservative direction, because an MKV served direct is
+     a broken player and a MOV remuxed is only a cache entry. With ".mov" the
+     MP4 name demotes to MOV and the plan's "MKV/MOV... are remuxed" wins over
+     the contract's bullet, which lists the compound name as direct-capable;
+     the brief's own test table names ".mkv" and never ".mov" as direct, and
+     the plan rule is the one the owner decided on 2026-11-29.
+  2. VFR is evaluated before container and codecs: even a compatible H.264/AAC
+     MP4 with a variable frame rate is proxied, because the contract's proxy
+     bullet names "VFR sources needing constant-frame-rate preview" and no
+     remux can fix a frame rate.
+  3. The contract names the runner's cancellation exception
+     "ProcessCancelledError"; packet 11 froze it as ProcessCancelled. The real
+     class is caught and mapped to preparation_cancelled.
+  4. The contract says "forwards cancel_check to runner.run", but
+     ProcessRunner.run has no such keyword - its cancellation source is the
+     constructor argument, read per poll. The service therefore forwards
+     through whichever channel the runner offers: a run that accepts a
+     cancel_check keyword gets it; otherwise a runner exposing the
+     cancel_requested attribute (ProcessRunner's shape) gets a temporary
+     composition of its own callable with cancel_check, restored in a finally;
+     a runner offering neither is cancellable at the pre-spawn gate and the
+     post-build gate only. A shared ProcessRunner is consequently not safe for
+     concurrent prepare calls - one runner per build, which is packet 11's own
+     prescription, and the progress callback path never runs under a lock.
+  5. SourceTimeMapping's frozen field list defaults preview_start_time but not
+     the two fields after it, which no dataclass can construct; is_vfr got
+     False and original_source_path got Path() as defaults, keeping the
+     declared order and the declared default.
+  6. preview_start_time policy: measured from the artifact, never inferred.
+     Review round 2 rejected inferring it from the command's silence about
+     rebasing; review round 3 rejected the replacement claim that pinning
+     -avoid_negative_ts make_zero makes the presentation start zero - that
+     flag floors decoding (DTS), while reordered H.264 can present after it
+     decodes, and per-stream offsets move the result again. The command
+     still pins the floor (a negative-origin capture must not produce
+     negative media time) and never -copyts, but the mapping's preview
+     origin is now what ffprobe reports for the finished build: measured
+     before publication, persisted in the sidecar, read back on cache hits,
+     and re-measured from the artifact when a sidecar cannot be read. A fake
+     prober answers the source and the artifact with different origins, and
+     one test pins the argv policy, the measured mapping and the persisted
+     origin together. Direct playback still maps to itself because its
+     artifact is the source file. The cost is one extra ffprobe child per
+     build and per sidecar-less hit, through the same injectable seam.
+  7. disk_full covers both causes the contract names, but only where ENOSPC
+     is a Python errno - raised by the runner call, or by the cache's own
+     mkdir, mkstemp, stat, directory enumeration, metadata write, rename or
+     unlink; all of it is translated in one place, every publish failure -
+     setup, metadata or late - rolls the transaction back and removes the
+     incoming build, so no raw path-bearing OSError, no orphaned temp and
+     no half-applied eviction escape. An FFmpeg child
+     dying on a full disk exits non-zero without an OSError, and that stays
+     preparation_failed: telling the two apart would mean parsing the child's
+     stderr, which quotes the command line, which quotes media paths, and
+     those do not go into errors.
+  8. Surface added beyond the frozen names, all in service of them:
+     SourceIdentity.for_source (one place stats an identity),
+     PlaybackCache.cache_dir/max_bytes/artifact_path/total_bytes/
+     active_count/new_temp_file/load_preview_origin, PlaybackService.cache,
+     and the STAGE_* progress strings ("probing", "preparing", "publishing",
+     "cache-hit", "ready" - a miss emits "probing" twice, source first and
+     finished build second). publish takes the caller's temp file because
+     FFmpeg needs an output path before any cache bookkeeping exists;
+     new_temp_file creates the unique .tmp. Artifact keys are only accepted
+     as 64-char lowercase hex, so acquire/release/hold can be called with
+     route-supplied text without letting it walk the filesystem.
+  9. Holds and access order are per-instance in-memory bookkeeping over
+     on-disk sizes; there is no cross-process cache lock, which one delivery
+     process makes unnecessary and a later multiprocess story would own.
+10. The budget accounts every byte this cache keeps: finalized artifacts
+    plus every transient media name still on disk - staged victims and
+    staged replacements (<key>.evict-<n>.tmp) and the same-inode probes
+    that prove their release (<key>.probe-<n>.tmp) - because a .tmp name
+    cannot exempt kept media from a disk limit; debris is counted until it
+    is actually gone (publish sweeps what it can before planning;
+    purge_incomplete claims the rest). Staged and pending metadata names
+    (<key>.meta-<n>.tmp, <key>.meta-old-<n>.tmp) are swept alike but not
+    counted, matching the sidecar's exclusion from the budget, and
+    in-progress builds belong to their builders; total_bytes reports
+    exactly what is counted, and an existing artifact whose size cannot be
+    read fails the operation rather than being counted as zero.
+11. A refused publication moves nothing it can move back. Admission raises
+    disk_full with every name untouched; staging (victims, a replaced
+    same-key artifact and its sidecar), metadata write and placement, and
+    the commit are all renames, and a failed step rolls back the steps
+    before it; the one irreversible phase - releasing staged names - begins
+    only after every release has been proven by unlinking a hardlink to the
+    same inode, runs newest-victim-first with the replaced artifact and
+    sidecar last, and on failure un-commits by rename and renames every
+    unreleased name back. The review round 5 exception it replaces - a
+    victim destroyed because a later unlink failed - survives only as a
+    race: the probe attempted that exact unlink moments before on the same
+    inode, so a release failing after passing its probe is the filesystem
+    changing under the transaction, reported with its residue counted,
+    never a loss the design schedules.
+
+Decisions or blockers:
+  1. No blocker.
+  2. FileGrantError from an unknown grant propagates unchanged: the registry
+     owns the status of "no grant has this id", and the service does not
+     relabel it. media_not_found is for what the grant still points at but the
+     disk no longer holds - a vanished file, or a registered directory.
+  3. prepare re-probes through the injected prober (or ffprobe) on every call
+     and never caches probes: a direct decision must not be made on stale
+     data, and the prober seam is where a later probe cache belongs. The
+     same seam measures the finished build's presentation origin before it
+     is published, so one mapping claim never outlives the file it describes.
+  4. A same-key republish replaces in place and competes only with other
+     entries' bytes; if the rebuild alone exceeds the budget it is refused and
+     the published artifact survives untouched - a failed retry never loses
+     what already worked.
+  5. Nothing outside the allowlist was touched: no server/, no app.py, no
+     edits to runtime/jobs.py, runtime/processes.py, services/files.py or
+     ffmpeg_tools.py, no requirements file, no route, no existing test
+     changed, and no file deleted.
+
+Next packet and its exact read/write scope:
+  Packet 06 - registered media byte-range delivery. Reads this entry, the
+  public surface of runtime/playback.py (PlaybackService.prepare and
+  PreparedPlayback's nine fields, PlaybackCache.acquire/release/hold around
+  whatever is served, the five PlaybackError codes, SourceTimeMapping for the
+  UI's time math) and services/files.py from 03. Write: server/media_routes.py
+  (GET/HEAD /api/v1/media/{grant_id}) wired into server/app.py with
+  tests/server/test_media_ranges.py; it must not modify this packet's module,
+  which already refuses every input except a grant id. Packet 12 is
+  represented by runtime/playback.py and tests/runtime/test_playback.py, not
+  by this ledger.
