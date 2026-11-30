@@ -34,3 +34,10 @@ tokens.json
 # Stray local screenshots
 /pil.png
 /window.png
+
+# Frontend (packet 04): installed packages, build output, TypeScript incremental
+# state, and the offline npm bundle a sandbox snapshot carries in (never committed).
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+frontend/.offline-npm/
