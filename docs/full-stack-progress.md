@@ -3146,3 +3146,307 @@ Next packet and its exact read/write scope:
   which already refuses every input except a grant id. Packet 12 is
   represented by runtime/playback.py and tests/runtime/test_playback.py, not
   by this ledger.
+
+## Packet 19 — upload matching and local review service (2026-11-30)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. Its upload row - "Preserve matching,
+  review, local saves, explicit submission, playlist behavior" - now has a service behind the
+  first three of those four words. The plan's on-disk note that
+  "_youtube_uploads/manifest.json keeps version, upload_directory and entries" is the input
+  contract this module reads, and the relocation problem packet 14's own docstring warned about
+  ("the upload review reads that tree back from the manifest, so relocating a file here breaks a
+  consumer that never appears in this module's imports") is now a consumer that is in the
+  service layer and is tested against a real relocated tree.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux, pytest 8.4.2, /home/agent/.sandbox-venv).
+  services/upload_review.py imports the standard library (json, re, unicodedata,
+  collections.abc, pathlib, typing) plus tekken_vod_helper.services.exports, for the two path
+  constants the writer in 14 owns. That ceiling is pinned by an AST check over the module's own
+  import statements and by a source-text check that names no transport at all (urllib, http,
+  socket, requests, subprocess, threading, youtube_client, oauth, googleapiclient, ImageTk, vlc,
+  customtkinter, time.sleep, urlopen). No requirements file was touched and nothing new is
+  needed: the recorded environment at ../job-logs/dependency-report.json says state ready,
+  Python 3.13, 27 wheels and 76 Debian packages, and this packet needs no package the export
+  service already imports. Internet is disabled for this task and nothing wants it - the module
+  has no provider seam to inject, because reading the live video list is packet 20's job and a
+  review session is handed the snapshots it needs. No native library, external service or model
+  call is used or required.
+
+Packet/subpacket:
+  19, whole packet in one pass rather than the two "matching and pending-edit subpackets" the
+  packet list offers: the ambiguity rules and the pending-edit rules share one ownership
+  decision (which row holds which video), and splitting them would have meant writing
+  list_rows twice. Depends on 14. Imports nothing from runtime/, server/, desktop/ or app.py,
+  and nothing imports it yet: app.py keeps its inline controller path untouched, as the packet
+  requires. app.py, models.py, youtube_client.py and services/exports.py were never opened for
+  edit, and services/__init__.py gained no re-export (see gap 8).
+
+Prerequisites and input commits:
+  Packets 00-03, 07, 08, 10, 11, 14 and 17, at ce5c513 ("Imported pinned source baseline"). No
+  commit is made by this task: the owner reviews and applies.
+
+Test-contract commit and expected red result:
+  tests/services/test_upload_review.py (114 test functions, 171 collected checks). Red before
+  implementation was the missing module itself, one collection error: "ImportError: cannot
+  import name 'upload_review' from 'tekken_vod_helper.services'". No existing test file was
+  edited and no tests/services/__init__.py was added, matching the other test directories.
+  Every contract bullet was then probed by removing it: 43 single-text mutations of
+  upload_review.py, run one at a time against the suite with -x. All 43 were caught and there
+  were no survivors. The set covers each rule the contract names - heuristic claims computed
+  among the rows still eligible, saved-match reservation, contested-saved detection and refusal,
+  two-videos-one-row, one-video-two-rows, a video another row saved, hyphen/underscore/space
+  separators, filename IDs, metadata-title matching, the ID stripped from a title key, digest
+  case, every ID in a title counted, malformed UTF-8 refused as a manifest, non-list entries, a
+  path leaking into manifest_not_found, ambiguous_match and save_failed statuses, a module-level
+  dict, a non-atomic save, a temporary file left behind, a save dropping the file's own keys,
+  text sidecars never written, save-all rewriting clean rows, the dirty and saved-locally flags,
+  both default-visibility directions, an explicit visibility override ignored, a revert keeping
+  its pending edits or its local metadata, an edit writing to disk, manual-match conflict
+  refusal/recording/re-match/unknown-video, a duplicate upload ID resolved by taking the first
+  row, a corrupt sidecar crashing a load, the metadata thumbnail left at its origin path, the
+  match folder never searched, relocation applied to clips, and importing the controller or the
+  YouTube transport. Two probes needed their anchor corrected before they applied (the saved
+  normalization line appears twice, and a revert short-circuit was written differently); both
+  were then caught. The module was restored and re-verified byte-identical after the run.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - services/upload_review.py: UploadReviewError(code, message) carrying .code, a derived
+    .status and fixed text, over exactly the six frozen pairs (manifest_not_found 404,
+    manifest_invalid 422, row_not_found 404, invalid_metadata 422, ambiguous_match 409,
+    save_failed 500). Nothing filesystem-related is chained as __cause__, because OSError and
+    UnicodeDecodeError both put the absolute path into their own text.
+  - extract_upload_id, upload_ids_in, upload_title_match_key and canonical_upload_id: the
+    ID/title normalization legacy split across _extract_upload_id and _upload_title_match_key,
+    with the one deliberate improvement in this packet (gap 3).
+  - load_export_entries: accepts the export root or _youtube_uploads/, refuses a missing or
+    unreadable manifest with a code instead of an exception naming the file, resolves the four
+    relocated sidecar fields by the same three-step search the controller used (match folder,
+    then export root), reads each row's youtube.json, rewrites the thumbnail path inside it, and
+    backfills an entry's upload_id from that sidecar.
+  - match_videos_to_entries: saved-ID precedence, upload-ID matching in a title or filename in
+    either separator spelling, metadata-title matching as the weak fallback, and ownership
+    settled before any heuristic runs - a video two rows saved-match to is contested and both
+    rows come back ambiguous and unmatched; heuristic claims are computed only among the rows
+    still looking, so a settled row cannot occupy a free video; two videos for one row, one video
+    for two rows, a video somebody else saved and two manifest rows sharing an ID are each
+    refused with a reason string and the candidate list.
+  - UploadReviewSession(entries, videos, *, saved_matches) plus from_export: per-instance rows,
+    live snapshots, pending edits and saved matches, with list_rows, set_manual_match,
+    default_visibility, effective_metadata, edit_row, save_row_locally, save_all_locally and
+    revert_row_to_live. Editing touches no file; saving rewrites only its own row's youtube.json
+    (through a temporary file and a rename, carrying every key the export wrote) plus title.txt
+    and description.txt when the export left them; revert is in memory.
+  - tests/services/test_upload_review.py: 171 checks over the real relocated golden fixture and
+    synthetic relocated trees built in tmp_path - every relocated youtube.json and thumbnail.jpg
+    resolved, loading writes zero bytes, the three error codes that must not name a folder, a
+    parametrized malformed-byte table, separator and ambiguity matching in both the function and
+    the session, the two reviewer-named ownership edge cases, the edit/save/revert cycle with
+    byte-and-mtime snapshots of the whole tree, an injected rename failure proving a half-written
+    file cannot exist, and the module-shape checks (AST import ceiling, no transport named, no
+    module-level mutable state, three blocked-dependency subprocess runs).
+
+Targeted/affected checks and results (all re-measured after the probe run):
+  - python3 -m pytest -q -p no:cacheprovider tests/services -> 452 passed (281 before this
+    packet; the +171 are this file).
+  - Owner check (the hash-verified _sandbox_checks/fullstack_packet19_check.py, sha256
+    1dd978ed...92ba verified first, then exec'd) -> 1532 passed, 1 skipped in 54.56s, exit 0
+    (1361 before this packet). Its fixed set covers tests/services, tests/runtime, tests/server
+    and the export, migration-fixture, headless-import, cut-receipt, util and overlay
+    controller contracts, and it enforces the allowlist: only services/upload_review.py,
+    services/__init__.py, tests/services/test_upload_review.py and the three permitted docs may
+    differ from HEAD, with nothing deleted and no existing test changed.
+  - Every pre-existing test file is byte-identical: git status --porcelain
+    --untracked-files=all lists exactly the two new files and this ledger, git diff HEAD is empty
+    and git diff --check is clean.
+  - The three blocked-dependency checks run the whole review - load the relocated golden tree,
+    match, edit, save to disk, refuse a missing manifest - with Tk/VLC/customtkinter/PIL.ImageTk
+    blocked, then with the HTTP stack blocked, then with socket, ssl, urllib, http, requests and
+    googleapiclient blocked too, which is the strongest in-repo statement this packet can make
+    about "zero external mutation".
+  - No check calls time.sleep, no check reaches a network or a provider, and the only
+    subprocess checks are the three blocked-import runs, using the same bounded 180s timeout as
+    tests/services/test_brackets.py. The one skip is the pre-existing Windows job-object case in
+    tests/runtime/test_processes.py.
+
+Manual platform evidence:
+  None required and none claimed. Every rule here is a transformation over files on disk and
+  video snapshots a test supplies, so it is all observed in-process. What genuinely cannot be
+  checked here is what this packet deliberately does not touch: whether a saved pairing still
+  names a video that exists after a month in Studio, and what YouTube says about a metadata
+  update - both belong to packet 20's transport and packet 21's submission job.
+
+Baseline exceptions (unchanged/new):
+  - Unchanged: most other repository tests need ignored build/ data absent from this snapshot;
+    per the packet limits they were left alone, and the owner check does not run them.
+  - Unchanged: the tkinter availability rule for the legacy app tests, and the Windows-only skip
+    in tests/runtime.
+  - New: none.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. saved_matches is keyed upload_id -> video_id, which is the inverse of the legacy on-disk
+     video_matches.json (the controller's own error text calls it "YouTube video IDs mapped to
+     upload IDs"). The contract froze the service direction, so this packet reads no
+     video_matches.json and writes none: a loader that silently inverted that file could hide a
+     real one-to-many mapping, and inventing the on-disk format is not this packet's call. The
+     caller that owns persistence inverts it, and one check pins that a pairing survives being
+     handed to a new session that way.
+  2. save_row_locally writes youtube.json. The Tk controller never did - its "save locally"
+     moved in-memory row state and the file was only ever written by the export - so this is the
+     packet's chosen contract, not a port. It preserves the file's own key order and every field
+     outside the five the editor owns, which is what keeps a saved row comparable to an export row
+     apart from those fields.
+  3. upload_ids_in reads every ID in a title where legacy's single search read the first. A video
+     titled "tvh-001-... also tvh-002-..." is evidence about two clips; taking the first would
+     match one row and leave the other stranded behind a video it can never get. Both rows are
+     now refused with multiple_entries.
+  4. A save is allowed for a row with no match or an ambiguous match. Legacy's
+     save_selected_upload_changes_locally refused anything unmatched because its "saved" flag
+     feeds the submit queue; here the row's identity is its export ID and the files it writes are
+     its own, so refusing would stop the operator saving text they cannot submit until the match
+     is fixed. Refusal for ambiguity is kept where it belongs: addressing a row two manifest rows
+     both claim, and a manual match over a video another row saved, are both ambiguous_match.
+  5. youtube_video_id and metadata_updated_at are not written. The controller's
+     _refresh_upload_tree reads them for an "Updated" badge, but nothing in the review path writes
+     them, and a timestamp would make a saved row non-deterministic to compare. Packet 21's
+     submission path owns "was this submitted".
+  6. default_visibility forces "public" on a matched row that still carries export metadata, even
+     when the live video is private - bug-for-bug with _default_upload_visibility. The contract's
+     parenthetical asks only that a live public video is never demoted, and honouring that while
+     quietly promoting a live-private row would be a second behaviour change; one check pins the
+     forced value for each of the three live states so the choice is visible rather than
+     accidental. A row with no local metadata keeps what is live instead.
+  7. load_export_entries rewrites the metadata's thumbnail_path but leaves video_path as
+     recorded. Clips are the one thing a metadata-only export does not carry, so resolving a
+     clip's new home would be a guess about a file nobody opened; a pinned check says so. Loading
+     also backfills an entry's upload_id from its sidecar, because the controller's queue read
+     that key from either place.
+  8. No re-exports in services/__init__.py, for the reason packets 07 and 17 recorded: the
+     contract calls them optional, every sibling service is imported by module, and a test now
+     pins that the package init stays free of imports so this cannot drift quietly.
+  9. An edit equal to the row's baseline is dropped rather than remembered, and the baseline for
+     visibility is the effective value, not the file's. Comparing against the row's own pending
+     value instead - the first draft of this code - meant an operator could never undo a typo by
+     retyping the original: the edit differed from the edit and the row stayed dirty forever. One
+     check drives that exact sequence.
+ 10. revert_row_to_live is in memory only. Legacy emptied the row and its metadata entry so the
+     editor refilled from the YouTube snapshot, and promised nothing about the file; rewriting
+     youtube.json on a revert would make a "stop showing this" gesture an edit the operator never
+     asked to save. A check pins both halves: the row shows live, the file still holds the last
+     save.
+ 11. Videos with no video_id are not candidates, and an entry with no upload_id stays a row -
+     unmatched, with unmatched_reason missing_upload_id - rather than being dropped, because a
+     manifest row that cannot be seen is how a clip silently disappears from the queue.
+
+Decisions or blockers:
+  1. No blocker.
+  2. A stale saved match (its video is no longer in the snapshot) falls through to the heuristics
+     with saved_video_id still reported, rather than being refused as ambiguous: the operator's
+     record is not a conflict, it is one candidate fewer than they thought, and the review screen
+     has to be able to say "this video is gone" without hiding the clip.
+  3. set_manual_match clears the row's pending edits and its locally saved values. Legacy did
+     exactly this ("This replaces pending edits for this video") and the reason survives the
+     rewrite: what was typed against the old pairing is not what the operator wants on the new
+     clip.
+  4. save_all_locally does not roll back. Rows are independent files; a row whose folder is
+     unreachable raises save_failed after its predecessors were saved, and the failing row and
+     every later one stay dirty, which is what a caller can report honestly. One check pins the
+     split.
+  5. Nothing outside the allowlist was touched: no app.py, models.py, youtube_client.py or
+     services/exports.py change, no route, no schema, no requirements file, no edit to any
+     existing test, and no file deleted.
+
+Next packet and its exact read/write scope:
+  Packet 20 - credentials and YouTube authorization. Reads this entry, the public surface of
+  services/upload_review.py (the six error codes, load_export_entries, match_videos_to_entries,
+  UploadReviewSession and its nine methods, and the fact that a session is handed live video
+  snapshots rather than fetching them), services/brackets.py's credential-provider precedent, and
+  youtube_client.py's auth half. Write: the credential provider adapter and local authorization
+  routes with tests/services/test_credentials.py and tests/server/test_youtube_auth.py coverage;
+  it must not modify app.py, models.py, youtube_client.py or this packet's service. Packet 19 is
+  represented by services/upload_review.py and tests/services/test_upload_review.py, not by this
+  ledger.
+
+## Packet 19 — review fix R1 (2026-11-30, round 3)
+
+Reviewed against the packet 19 entry above. One finding, reported by the reviewer and
+reproduced here from a fresh working tree before anything was changed. It touches no frozen
+file: services/exports.py, services/upload_text.py, models.py, app.py (Tk), youtube_client.py,
+services/__init__.py and every requirements file are still byte-identical, and no existing test
+was edited - the only files that differ from HEAD are this packet's service, this packet's test
+file and this ledger.
+
+### R1 - a repeated explicit visibility request cancelled itself
+
+Finding (reviewer-reported, confirmed by running the candidate as it stood):
+- edit_row measured a requested visibility against _effective_visibility(index), which already
+  includes the row's pending privacy edit. So the second identical request compared "private"
+  with the "private" the first request had just put there, decided nothing had changed, dropped
+  the pending edit and returned dirty=False with the visibility back at the row's default.
+- Reproduced on a matched row over the golden fixture (export privacy_status "private", live
+  "public"): request 1 -> private/dirty, request 2 -> public/clean, and the save_row_locally
+  that followed wrote "public" into youtube.json. The operator's explicit choice was not merely
+  hidden, it was thrown away and the default was saved in its place - the one thing a local save
+  is allowed to never do to a deliberate field.
+- The mirror image was wrong the same way: private then back to public - returning to exactly
+  what the row showed before the edit - left a pending privacy edit and a dirty row, where every
+  other field in the same call would have collapsed to clean.
+- Not limited to the forced-public case. An unmatched row (baseline "private", no live video at
+  all) lost a repeated "unlisted" request identically, so the defect was in what the baseline was
+  computed from, not in the matched-row default rule.
+- Red regression (recorded against the unfixed code, 6 of the 7 new checks failing):
+  test_repeating_a_visibility_request_keeps_it_pending_and_is_what_saves (all three live
+  visibilities), test_repeating_a_visibility_request_on_an_unmatched_row_keeps_it_pending,
+  test_returning_a_visibility_to_what_the_row_showed_before_the_edit_is_not_an_edit, and
+  test_a_saved_visibility_becomes_the_baseline_later_edits_are_compared_to. The seventh,
+  test_an_explicit_visibility_survives_an_edit_to_another_field, passed before and after: it pins
+  the neighbouring promise that editing a different field does not clear a pending visibility.
+- Why round 2's own mutation set missed it, recorded because it is a limit of the method and not
+  luck: a probe removes a rule that exists, and this defect was an absent distinction - the
+  baseline was simply taken from the pending-aware reader. Nothing in the round 2 suite asked a
+  second question of the same field, so no probe could see the difference between "what the row
+  showed before this edit" and "what the row shows now". Only a state transition across two calls
+  can fail here, which is what the new checks are.
+
+Change:
+- services/upload_review.py: _effective_visibility takes a keyword-only ignore_pending flag, and
+  edit_row now builds its comparison baseline with ignore_pending=True - the saved value, the
+  export metadata, or what is live once a revert discarded it, with the matched-row public
+  default still applied. The display path (default_visibility, effective_metadata, list_rows)
+  keeps using the pending-aware answer unchanged, so what a caller sees and what a caller is
+  measured against are finally two different, correctly chosen things. One guarded branch and one
+  call site; no error code, contract signature or on-disk format moved.
+
+Tested and results (all re-measured after the fix):
+- python3 -m pytest -q -p no:cacheprovider tests/services/test_upload_review.py -> 178 passed
+  (171 before this round; the +7 are the new checks).
+- python3 -m pytest -q -p no:cacheprovider tests/services -> 459 passed (452 before this round).
+- Owner check (the hash-verified
+  _sandbox_checks/fullstack_packet19_check.py, sha256 1dd978ed...92ba verified first, then
+  exec'd) -> 1539 passed, 1 skipped in 54.93s, exit 0 (1532 before this round; the +7 are this
+  fix's checks).
+- The contract mutation set was re-run whole against the fixed module: 44 mutations, 44 caught,
+  0 survivors, module verified byte-identical afterwards. Two probes are new and belong to this
+  fix: measuring the baseline against the pending value again - i.e. reverting exactly this
+  change - fails
+  test_repeating_a_visibility_request_keeps_it_pending_and_is_what_saves[live-public], and
+  removing the pending branch from the display path fails
+  test_a_visibility_the_review_cannot_offer_is_refused. The two probes whose anchors were wrong
+  in round 2 were corrected and both are caught.
+- git status --porcelain --untracked-files=all lists exactly the two packet files and this
+  ledger; git diff HEAD is empty for every tracked file, git diff --check is clean, nothing was
+  deleted, nothing staged, no commit.
+
+Baseline exceptions: unchanged - the two tests/test_boundary_metadata.py player-ordering
+failures (outside the owner check's test set), the build/ fixture data absent from this
+snapshot, and the Windows-only job-object skip in tests/runtime/test_processes.py.
+
+Next packet: unchanged - packet 20, credentials and YouTube authorization, with the exact
+read/write scope recorded at the end of the packet 19 entry above. Packet 20 owns fetching the
+live video snapshots a review session is handed, and reads
+UploadReviewSession.default_visibility with this fix in place: an explicit visibility choice is
+kept from the moment it is made, however often the form is submitted before it is saved.
