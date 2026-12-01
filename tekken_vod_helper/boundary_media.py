@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from . import local_model
 from .ffmpeg_tools import FfmpegError, probe_duration, require_tool
+from .resources import cutting_policy_path
 
 
 class TransportUncertain(ValueError):
@@ -33,7 +34,7 @@ ALLOWED_STATES = frozenset([
     "unknown",
 ])
 _FMT = "bestvideo[height<=360][vcodec^=avc1][protocol=m3u8_native]/bestvideo[height<=360][vcodec^=avc1]/bestvideo[height<=360][ext=mp4]/worstvideo"
-_POLICY = Path(__file__).resolve().parents[1] / "docs" / "cutting-policy.md"
+_POLICY = cutting_policy_path()
 
 # Request revision marker. A v1 batch hashed the cutting policy but never put its text in the
 # request, so v1 fingerprints cannot be presented as results of the policy-aware classifier.

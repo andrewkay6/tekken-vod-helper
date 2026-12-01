@@ -16,8 +16,9 @@ from .boundary_reasoning import (
     WINDOW_ALGORITHM,
 )
 from .models import MatchSegment, ProjectState
+from .resources import cutting_policy_path
 
-_POLICY = Path(__file__).resolve().parents[1] / "docs" / "cutting-policy.md"
+_POLICY = cutting_policy_path()
 _GAMEPLAY = frozenset(["gameplay", "vs_screen", "stage_intro", "character_select"])
 _PROMPT = frozenset(["controller_prompt", "controller_disconnected"])
 

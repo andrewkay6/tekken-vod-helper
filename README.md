@@ -16,6 +16,27 @@ The first version is a manual-review workflow:
   - upload-ready `title.txt` and `description.txt`,
   - `match.json` metadata.
 
+## Install
+
+To use the web app rather than change it, install a release wheel and run one command —
+no clone, no Node, and uv brings its own Python:
+
+```sh
+uv tool install https://github.com/andrewkay6/tekken-vod-helper/releases/download/v0.1.0/tekken_vod_helper-0.1.0-py3-none-any.whl
+tvh
+```
+
+`tvh` serves on loopback and opens your browser signed in. Prerequisites (uv, FFmpeg),
+the options, where your data and credentials live on Linux, macOS and Windows, and the
+current gaps are in [the install guide](docs/install.md). Wheels are attached to each
+[release](https://github.com/andrewkay6/tekken-vod-helper/releases);
+[`.github/workflows/release.yml`](.github/workflows/release.yml) builds one from a `v*`
+tag after smoke-installing it on all three systems.
+
+Everything below is the development setup, which is what you want in order to change the
+app. The rest of this README describes the legacy desktop app and running the server from
+a source checkout; both still work and neither is what an installed `tvh` runs.
+
 ## Requirements
 
 - Python 3.8+ (the desktop app; the headless backend targets Python 3.13 — see [docs/full-stack-plan.md](docs/full-stack-plan.md))

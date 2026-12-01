@@ -159,6 +159,20 @@ describes the Python that the Windows setup script creates for the Tk shell, and
 resolves exactly as before. Nothing in the new backend, its tests or its packaging
 has ever run on 3.8, and no packet should infer otherwise.
 
+> **2026-12-01 packet 23a — the installable distribution exists.** `pyproject.toml` now
+> carries the packaging metadata for the headless server set (`requirements-server.txt`
+> resolved for Python 3.13, the GUI packages behind an optional `desktop` extra),
+> `scripts/build_release.py` stages the built UI inside the package and produces a pure
+> `py3-none-any` wheel, and that wheel installs `tvh`, which serves on loopback and opens
+> the browser already signed in. The requirements files above keep their job: they are how
+> a checkout and the legacy desktop setup install, and `requirements.txt` still resolves as
+> it always did. The dependency list is deliberately duplicated in `pyproject.toml` — a
+> build backend cannot resolve a requirements file without a network — and
+> `tests/distribution/test_pyproject.py` fails when the two disagree. Not in this packet:
+> the Windows no-prerequisites bundle with FFmpeg inside it (23b) and the cutover of
+> `python -m tekken_vod_helper` (25). See the packet 23a entry in
+> [the ledger](full-stack-progress.md).
+
 ## Target boundaries and contracts
 
 ```text

@@ -41,3 +41,8 @@ node_modules/
 frontend/dist/
 *.tsbuildinfo
 frontend/.offline-npm/
+
+# Distribution (packet 23a): the built web UI and the cutting policy that
+# scripts/build_release.py stages inside the package before building the wheel. The
+# committed sources stay frontend/dist (built, ignored above) and docs/cutting-policy.md.
+tekken_vod_helper/_web/

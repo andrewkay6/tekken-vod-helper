@@ -4680,3 +4680,219 @@ before the state it produced is folded back into the draft.
 Next packet: unchanged — packet 13b, the playback-preparation UI (with its cancel and retry) once
 the route exists, and the Playwright integration once the pinned toolchain can carry it, with the
 exact read/write scope recorded at the end of the packet 13a entry above.
+
+## Packet 23a - installable wheel and the `tvh` launcher (2026-12-01)
+
+Current architecture revision:
+  docs/full-stack-plan.md, plus one dated note in its runtime/dependency section. The
+  cross-platform half of packet 23 is now real: a user on Linux, macOS or Windows installs one
+  wheel with uv and runs `tvh`, with no clone, no Node and no Python of their own. The Windows
+  no-prerequisites bundle (bundled FFmpeg, PyInstaller-style, scoped here as 23b) and the
+  cutover of `python -m tekken_vod_helper` (packet 25) are not in this packet, and `__main__.py`
+  still opens the legacy desktop app.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux), setuptools 84.2.1, build 1.6.1, fastapi 0.165.x, uvicorn 0.54.0;
+  node 24.x and npm 11.19.1 for the frontend build only. The new first-party modules import
+  stdlib plus the package's own server code: resources.py is os/sys/pathlib/typing, launcher.py
+  adds asyncio/contextlib/signal/threading/time/webbrowser and uvicorn. No new third-party
+  dependency appears anywhere - `build` and `setuptools` already sat in requirements-build.txt
+  from packet 01's split, and `packaging` (already a pytest dependency) is the only import the
+  new tests lean on beyond the standard library. Internet is disabled and nothing wants it: the
+  wheel is built offline with `--no-isolation`, the UI with the vendored offline npm runner, and
+  no test installs, downloads or phones home.
+
+Packet/subpacket:
+  23a, the cross-platform distribution half of packet 23. The Windows bundle is 23b and no
+  pyinstaller file exists yet.
+
+Prerequisites and input commits:
+  Packets 00-04, 06-14a, 16-17, 19-20 and 22a at c26d102 ("Imported pinned source baseline").
+  No commit is made by this task: the owner reviews and applies.
+
+Test-contract commit and expected red result:
+  tests/distribution/ - test_pyproject.py (10 checks), test_resources.py (21),
+  test_launcher.py (30) and test_build_release.py (14): 75 checks, all running, none skipped.
+  Red before implementation was ModuleNotFoundError for tekken_vod_helper.resources and
+  tekken_vod_helper.launcher, plus the missing pyproject.toml. Four modules rather than one
+  because tests/** carries no `__init__.py` (the limits forbid adding one), so a test module's
+  basename is its import identity; none of the four names collides with tests/, tests/server,
+  tests/services or tests/runtime.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - pyproject.toml: setuptools.build_meta at requirements-build.txt's range, distribution name
+    tekken-vod-helper, requires-python >=3.13, version dynamic from
+    tekken_vod_helper.__version__, the four-package headless dependency set with a `desktop`
+    extra carrying customtkinter/python-vlc, and `tvh = tekken_vod_helper.launcher:main`. The
+    requirements*.txt files are untouched, so every existing setup resolves as before.
+  - tekken_vod_helper/resources.py: web_dir() (packaged `_web`, else the checkout's
+    frontend/dist, else None), cutting_policy_path() (packaged copy, else docs/cutting-policy.md)
+    and default_data_dir(sys_platform, environ) - Linux `$XDG_DATA_HOME/tvh` falling back to
+    `~/.local/share/tvh`, macOS `~/Library/Application Support/TVH`, Windows
+    `%LOCALAPPDATA%\TVH` falling back to `~\AppData\Local\TVH`. Each resolver is a pure function
+    of its arguments, which is what lets one test module drive all three operating systems from
+    Linux, and nothing consults the working directory.
+  - tekken_vod_helper/launcher.py: `main(argv, *, browser_opener, serve)`. --data-dir (created,
+    parents included), --allowed-root (repeatable; the home directory when none is given),
+    --port (0 by default), --no-browser, --version, --help. Binds 127.0.0.1 through the same
+    create_app and ServerSettings as the server entry point, installs the same access-log
+    credential filter, prints one flushed
+    `open: http://127.0.0.1:<port>/api/v1/session/bootstrap?token=…` line once the socket is
+    really listening, opens it unless told not to, warns in one line about a missing
+    ffmpeg/ffprobe and keeps running, reports a missing UI in one line with exit 2 and no
+    traceback, and returns 0 when asked to stop.
+  - scripts/build_release.py: `npm ci` then `npm run build` (or `--npm CMD`), a clear refusal
+    when index.html or build.json is missing, then a wheel built from a staging copy in a
+    temporary directory with frontend/dist placed at tekken_vod_helper/_web and
+    docs/cutting-policy.md copied inside the package. The working tree is left exactly as it was
+    found; the wheel path is printed, and a directory holding two wheels is refused rather than
+    guessed at.
+  - .github/workflows/release.yml: build on a pushed `v*` (Node 22, Python 3.13, the tag has to
+    equal `v` + the package version, artifact upload); a three-OS smoke that installs the wheel
+    with uv, runs `tvh --version`, serves with --no-browser on a fixed port, polls
+    /api/v1/health for the build_id read out of the wheel, fetches / for the built UI and stops
+    it; and a release job that is the only write-authorized job and runs only on tags.
+    `workflow_dispatch` builds and smokes without publishing. Actions pinned to majors,
+    top-level permission `contents: read`. That release job deliberately has no checkout, so it
+    names the target with `GH_REPO: ${{ github.repository }}`: `gh` works the repository out of
+    the git directory it is standing in, and with none it stops at "not a git repository" after
+    an otherwise green build and smoke.
+  - docs/install.md, the user-facing page — uv from `dnf` on Fedora and `pacman` on Arch, where
+    the distribution packages it, and from the official installer on Debian and Ubuntu, where it
+    is not in the default repositories; an Install section in README.md above the (unchanged)
+    development setup; MANIFEST.in; `tekken_vod_helper/_web/` in .gitignore.
+  - boundary_media.py and boundary_workflow.py: `_POLICY = cutting_policy_path()`. The name
+    stays a module attribute, which is what tests/test_boundary_profiles.py patches.
+
+Targeted checks and results (all measured against the final source):
+  - python3 -m pytest -q -p no:cacheprovider <the owner check's fixed set> -> 2210 passed,
+    8 skipped in 77s. Both skips are pre-existing and unrelated: 1 Windows job-object case in
+    tests/runtime/test_processes.py and the 7 tests/server/test_frontend_build.py checks that
+    ask for TVH_FRONTEND_DIST.
+  - python3 -m pytest -q -rs -p no:cacheprovider tests/distribution -> 75 passed, no skip, and
+    the same run with frontend/dist and node_modules deleted -> 75 passed. Every launcher test
+    builds its own fake packaged UI in tmp_path and injects it as resources.web_dir, because the
+    owner check runs pytest before it builds the frontend: a suite that leaned on a local build
+    passes in a tree that happens to be built and fails in a clean checkout. The fixed set above
+    was run the same way, with frontend/dist absent.
+  - python3 frontend/.offline-npm/run.py ci && … run build -> built, build_id
+    web-9db1a9464923.
+  - python3 scripts/build_release.py --skip-frontend --out <tmp> -> one wheel, and
+    `git status --porcelain --untracked-files=all` byte-identical before and after: no build/,
+    no *.egg-info, no _web, no copied policy in the repository.
+  - The wheel was inspected by hand once and is inspected by test_build_release.py every run:
+    the UI at _web/index.html + build.json + assets/*.js, overlay_static and its assets,
+    characters.txt, the icons, launcher.py and server/app.py,
+    tekken_vod_helper/cutting-policy.md; Requires-Python >=3.13; the four headless dependencies
+    with the desktop pair behind `extra == "desktop"`; `tvh = tekken_vod_helper.launcher:main`;
+    and none of tests/docs/backtests/prototypes/frontend/scripts/portraits/_sandbox_*, no *.pyc,
+    no __pycache__, no .ts/.tsx.
+  - Owner check _sandbox_checks/fullstack_packet23a_check.py (sha256 3a874138...26b2e verified
+    first, then exec'd) -> FULLSTACK_PACKET23A_CHECK_PASSED. That run includes installing the
+    wheel into a fresh venv with no repository on sys.path and, from an unrelated directory with
+    a throwaway HOME and XDG_DATA_HOME, `tvh --version`, `tvh --help`, `tvh --no-browser` and its
+    open line, the health build_id, the built `/`, `$XDG_DATA_HOME/tvh` created, and a clean exit
+    inside 20 seconds of SIGTERM.
+
+Manual platform evidence:
+  None beyond Linux. The sandbox has no macOS or Windows host and no network, so the release
+  workflow has never executed: the three-OS smoke is written for review, not verified here, which
+  is exactly what "keep it small and readable; build_release.py carries the logic" is buying.
+  The first real run is the owner's.
+
+Baseline exceptions (unchanged/new):
+  Unchanged: the two player-ordering failures in tests/test_boundary_metadata.py recorded in the
+  plan's baseline are not in this packet's fixed set and were not touched. New: none. No existing
+  test was edited and nothing was deleted.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. "Print the line once the socket is listening" is not something uvicorn's public entry point
+     can be asked. It binds inside its own startup, and its `bind_socket()` hands back a bound
+     but not yet listening socket - the listen happens in `create_server`. So the launcher binds
+     the socket, hands it to `Server.serve(sockets=[…])`, and waits for `server.started`, which
+     uvicorn sets after that returns, before announcing. A check asserts the console was still
+     empty at the moment the ready callback ran, and a child-process check asserts the line
+     arrives on a pipe, i.e. that it is flushed rather than buffered.
+  2. uvicorn re-raises the signal that ended its shutdown, after restoring the handlers it
+     found. Left alone, `tvh` stopped by SIGTERM dies *by* SIGTERM and Ctrl+C looks like a crash.
+     The launcher owns SIGINT/SIGTERM for the life of the server with handlers that record
+     nothing, so stopping because you were asked exits 0. A second Ctrl+C still forces the exit,
+     because uvicorn sees that one itself.
+  3. `services/detection.py` and `ffmpeg_tools.py` were read and deliberately not changed.
+     detection's `_PROJECT_ROOT` is only ever a PYTHONPATH entry for the worker child; installed,
+     that resolves to the install prefix, which the child already has, so the worker still
+     imports the package. ffmpeg_tools' candidate list includes a source-root directory an
+     install does not have; a missing candidate is a miss and PATH still answers. Both stop being
+     harmless in 23b, where the bundle *is* a directory beside the interpreter.
+  4. Portraits are not bundled. They are gitignored third-party art, so a wheel carrying them
+     would be redistributing it; portrait resolution was left alone and the export screen that
+     would notice is recorded as a follow-up, in docs/install.md too.
+  5. The dependency list is duplicated between pyproject.toml and requirements-server.txt because
+     a build backend cannot read the latter without a network and a parser. The duplication is
+     not trusted: test_pyproject.py resolves both requirements files for Python 3.13 with markers
+     applied (packaging) and fails on a name, a specifier or an unexpected conditional. It also
+     pins that `[build-system].requires` carries setuptools alone - `build` sits in
+     requirements-build.txt as the CLI the script invokes, not as a backend need.
+  6. A refused run creates nothing: the data directory is made after the UI lookup and the file
+     roots are validated, so the first typo does not leave a directory behind. Pinned twice.
+  7. The default file root is the whole home directory, which is a real consequence chosen so a
+     fresh install can open a recording. docs/install.md states it and shows `--allowed-root`.
+     The alternative - no default - makes the Editor unopenable without a command line nobody has
+     read the manual for.
+  8. Two `tvh` against one data directory is unsupported, and says so in the launcher, the docs
+     and here. Single instance and second-launch focus stay deferred with packet 05.
+  9. Upgrading is `uv tool install --force <new URL>`. `uv tool upgrade` re-resolves a tool's
+     dependencies, and a tool pinned to one exact wheel URL has nothing newer to resolve, so it
+     is not the upgrade path here. That is reasoned from how a URL install is pinned; the sandbox
+     has no network to check it against uv's current documentation, so the guidance is unverified
+     until the owner's first real install, with the CI behaviours in follow-up 1.
+ 10. `python -m tekken_vod_helper.server` keeps its own parser - hand-supplied --data-dir, no
+     default root, no browser, the existing `bootstrap:` line. Sharing one parser between the
+     operator-facing launcher and the explicit server mode would blur the only thing the two
+     differ in, so a check asserts `--no-browser` is absent from the server's help while
+     `--static-dir` is still in it.
+ 11. The CI smoke masks the credential when it dumps the server log. That line is single-use and
+     the job never spends it, but a workflow log is a permanent artifact.
+
+Decisions or blockers:
+  1. No blocker.
+  2. Namespace package discovery (`namespaces = true`) rather than plain `find`: the asset
+     directories inside the package are data, and with plain find setuptools warns that each one
+     "would be ignored" while adding every file anyway. The wheel is identical either way; the
+     release log is not.
+  3. `web_dir()` prefers the packaged copy over a checkout build on purpose, so an install is
+     never shadowed by a stale frontend/dist in some tree sharing the interpreter.
+  4. build_release.py gained `--repo` on top of the frozen options, so a test can build a wheel
+     from a fake tree in seconds instead of from this one; the release path never passes it.
+  5. Nothing outside the allowlist moved: no existing test file, no deletion, no change to
+     docs/full-stack-packets.md, no frontend source, no requirements file, `__main__.py`
+     untouched.
+
+Follow-ups:
+  1. The release workflow's first real run (owner). It cannot execute in a sandbox with no
+     network, so what it carries is written for review and not verified: whether
+     astral-sh/setup-uv puts `tvh` on PATH on all three runners; whether the `uv tool install
+     --force` upgrade path in docs/install.md is what uv does for a URL install (gap 9); whether
+     the credential-masking sed holds on Windows' bash; and whether `kill "$pid"` stops the
+     native `tvh.exe` the smoke starts, or whether that step wants `taskkill //F //T //PID` (or a
+     server started from pwsh) instead. The run also proves the release job's `GH_REPO`, which no
+     local check can reach.
+  2. Packet 23b, the Windows no-prerequisites bundle: this wheel's contents behind a
+     PyInstaller-style executable with FFmpeg bundled - where gap 3 above stops being harmless -
+     plus the licensing note packet 23 asks for about redistributing FFmpeg.
+  3. Portraits: how a user who owns the art gets it onto an installed app, and what the export
+     screen does while there are none.
+  4. Packet 25, the cutover: `python -m tekken_vod_helper` becomes the web app, the transitional
+     legacy command is named, and README's desktop-first framing is rewritten.
+  5. Packet 24's headless acceptance can now install an artifact rather than assemble a checkout.
+
+Next packet and its exact read/write scope:
+  Packet 23b if the owner wants the second half of 23 now; 13b still leads otherwise. 23b reads
+  launcher.py's option surface, resources.py's three resolvers, scripts/build_release.py's
+  staging rules, the smoke job's shape in release.yml, and ffmpeg_tools.py's bundle-root
+  candidates. It writes a bundle script, its own tests/distribution module, its own
+  release.yml job, and the licensing note. It should not change what a wheel contains or what
+  `tvh` prints.
