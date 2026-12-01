@@ -1,0 +1,239 @@
+/* One plain stylesheet, no framework and no remote font or image.
+
+  The measurements are for a 360px-wide phone: nothing here is wider than the viewport,
+  the nav wraps instead of scrolling sideways, and text keeps a readable measure on a
+  desktop. Light and dark are the operating system's choice through `prefers-color-scheme`
+  plus the `light dark` color scheme, so form controls and scrollbars match.
+*/
+
+:root {
+  color-scheme: light dark;
+  --app-bg: #f6f6f8;
+  --app-surface: #ffffff;
+  --app-text: #16161d;
+  --app-muted: #5b5b66;
+  --app-border: #d0d0d8;
+  --app-accent: #6b21a8;
+  --app-accent-text: #ffffff;
+  --app-danger: #a01b2e;
+  --app-danger-bg: #fceced;
+  --app-focus: #1c62d9;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --app-bg: #121217;
+    --app-surface: #1c1c23;
+    --app-text: #ececf1;
+    --app-muted: #a8a8b4;
+    --app-border: #35353f;
+    --app-accent: #c084fc;
+    --app-accent-text: #16161d;
+    --app-danger: #ff9aa5;
+    --app-danger-bg: #3a161b;
+    --app-focus: #8ab4f8;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--app-bg);
+  color: var(--app-text);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Cantarell, "Noto Sans",
+    "Helvetica Neue", Arial, sans-serif;
+  font-size: 1rem;
+  line-height: 1.5;
+  /* A phone must never scroll sideways to read the app. */
+  overflow-x: hidden;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.app__header {
+  background: var(--app-surface);
+  border-bottom: 1px solid var(--app-border);
+  padding: 0.75rem 1rem;
+}
+
+.app__name {
+  font-size: 1.2rem;
+  margin: 0 0 0.5rem;
+}
+
+.nav__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.nav__link {
+  border-radius: 6px;
+  color: var(--app-text);
+  display: inline-block;
+  padding: 0.4rem 0.65rem;
+  text-decoration: none;
+}
+
+.nav__link:hover {
+  background: var(--app-bg);
+  text-decoration: underline;
+}
+
+.nav__link[aria-current="page"] {
+  background: var(--app-accent);
+  color: var(--app-accent-text);
+  font-weight: 600;
+}
+
+.workspace {
+  flex: 1;
+  padding: 1rem;
+}
+
+.workspace__panel {
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  max-width: 70ch;
+  padding: 1rem;
+}
+
+.workspace__heading {
+  font-size: 1.1rem;
+  margin: 0 0 0.5rem;
+}
+
+/* Focus lands here after navigation; a subtle underline marks it without a box. */
+.workspace__heading:focus {
+  outline: none;
+}
+
+.workspace__heading:focus-visible {
+  text-decoration: underline;
+  text-decoration-color: var(--app-focus);
+  text-decoration-thickness: 3px;
+  text-underline-offset: 0.3em;
+}
+
+.workspace__body {
+  margin: 0;
+}
+
+.screen {
+  margin: 0 auto;
+  padding: 1.5rem 1rem;
+  width: 100%;
+}
+
+.screen__heading {
+  font-size: 1.2rem;
+  margin: 0 0 0.5rem;
+}
+
+.screen__body {
+  margin: 0 0 1rem;
+}
+
+/* The whole startup message is a live region, so it is announced when it appears. */
+.screen[role="status"] {
+  color: var(--app-muted);
+}
+
+.error-notice {
+  background: var(--app-danger-bg);
+  border: 1px solid var(--app-danger);
+  border-radius: 8px;
+  color: var(--app-text);
+  padding: 1rem;
+}
+
+.error-notice__heading {
+  color: var(--app-danger);
+  font-size: 1.2rem;
+  margin: 0 0 0.5rem;
+}
+
+.error-notice__message {
+  margin: 0 0 0.5rem;
+}
+
+/* The code is a smaller detail line under the message the user actually reads. */
+.error-notice__code {
+  color: var(--app-muted);
+  font-size: 0.8em;
+  margin: 0 0 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.button {
+  background: var(--app-accent);
+  border: 0;
+  border-radius: 6px;
+  color: var(--app-accent-text);
+  cursor: pointer;
+  font: inherit;
+  padding: 0.5rem 0.9rem;
+}
+
+.button:hover {
+  filter: brightness(1.08);
+}
+
+/* Off-screen until it takes focus, so keyboard users get it and mouse users do not. */
+.skip-link {
+  background: var(--app-accent);
+  color: var(--app-accent-text);
+  left: 0;
+  padding: 0.5rem 0.9rem;
+  position: absolute;
+  top: -3rem;
+  z-index: 1;
+}
+
+.skip-link:focus {
+  top: 0;
+}
+
+:where(a, button, [tabindex]):focus-visible {
+  outline: 3px solid var(--app-focus);
+  outline-offset: 2px;
+}
+
+@media (min-width: 40rem) {
+  .app__header {
+    align-items: center;
+    display: flex;
+    justify-content: space-between;
+    padding: 1rem 1.5rem;
+  }
+
+  .app__name {
+    margin: 0;
+  }
+
+  .workspace {
+    padding: 1.5rem;
+  }
+}

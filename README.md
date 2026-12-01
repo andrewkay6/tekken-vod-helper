@@ -94,6 +94,18 @@ Use the large **Export Clips** button under the match editor to export the curre
 
 Set **Event** above the match list to include the event name in thumbnails, metadata, titles, and descriptions. Choose an optional thumbnail background image in **Settings -> Thumbnail background**. Put reusable social links or other upload boilerplate in **Settings -> Description boilerplate**.
 
+## Frontend
+
+The web UI is a React/TypeScript/Vite application in `frontend/`, served by the same process as the API. Node is only needed to build it; the packaged app ships its output.
+
+```powershell
+python frontend/.offline-npm/run.py ci   # or: npm ci, from frontend/
+python frontend/.offline-npm/run.py run build
+python -m tekken_vod_helper.server --data-dir DIR --static-dir frontend/dist
+```
+
+The server prints a one-time bootstrap link when it starts; open that link in your browser to sign the session in. `frontend/dist/build.json` carries the build id the server reports at `/api/v1/health`. Use `python frontend/.offline-npm/run.py run test` or `run typecheck` for the frontend checks. See [the full-stack plan](docs/full-stack-plan.md) and [the packet ledger](docs/full-stack-progress.md).
+
 ## Portraits
 
 By default, portraits load from the repository-level `portraits` folder. You can override the folder in **Settings**. If a saved project points to a portrait folder that no longer exists, the app falls back to the default portraits.

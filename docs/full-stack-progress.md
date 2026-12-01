@@ -3450,3 +3450,247 @@ read/write scope recorded at the end of the packet 19 entry above. Packet 20 own
 live video snapshots a review session is handed, and reads
 UploadReviewSession.default_visibility with this fix in place: an explicit visibility choice is
 kept from the moment it is made, however often the form is submitted before it is saved.
+
+## Packet 04 - frontend foundation (2026-11-30)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. The 2026-11-29 browser/server-first
+  decision now has the browser half it was waiting for: "One application, two deliberate
+  modes" is served by one process that answers /api/v1 and serves the built page, and the
+  plan's frontend routing contract (client-side path routes, deep links and refresh handled by
+  the SPA fallback, only /assets/* static) is implemented and tested against a real bundle
+  rather than asserted in prose. What this packet deliberately does not close is every feature
+  screen: the five workspaces are navigation, headings and one sentence each, because packets
+  13, 15, 18, 21 and 22 own what goes inside them.
+
+Current runtime/library versions:
+  Node v24.22.1 (the pinned package.json engines field allows it: "^20.19.0 || >=22.12.0"),
+  npm itself absent - every frontend command here runs through the vendored offline runner,
+  python3 frontend/.offline-npm/run.py ci|run test|run typecheck|run build, and installs from
+  the offline cache only. Pinned and untouched by this packet: React 19.3.1, Vite 8.3.8,
+  @vitejs/plugin-react 6.3.0, Vitest 4.1.12, jsdom 27.4.0, TypeScript 5.9.3,
+  @testing-library/react 16.3.3, @testing-library/dom 10.4.2, @testing-library/user-event
+  14.6.10, @types/react and @types/react-dom 19.3.0, @types/node 20.19.43. Python side:
+  CPython 3.13.5, pytest 8.4.2. No package was added, removed or upgraded, no requirements
+  file was touched, and no new runtime, service, display or network dependency is needed:
+  the frontend's only runtime requirement is a browser that can reach the server, and the one
+  new Python test file imports pytest, starlette.testclient and tekken_vod_helper.server.app -
+  the same three the boot test already needs - over json, os, re, pathlib and typing. Internet
+  is disabled and nothing wanted it - the built page fetches no URL outside its own origin,
+  pinned by a source scan and by a test over the built index.html.
+
+Packet/subpacket:
+  04 (whole packet; no subpackets). Depends on 02 and 03, and on nothing else: it is a client
+  of the frozen API surface, not a change to it. Nothing imports it from Python except the new
+  static-routing test, which imports the built bytes, not the source.
+
+Prerequisites and input commits:
+  Packets 00-03, 06-12, 14, 16, 17 and 19, at b808f91 ("Imported pinned source baseline").
+  No commit is made by this task: the owner reviews and applies. frontend/package.json,
+  frontend/package-lock.json, frontend/.npmrc and frontend/public/ were never opened for edit,
+  and are byte-identical to the baseline.
+
+Test-contract commit and expected red result:
+  frontend/src/App.test.tsx (18 checks) and frontend/src/api/client.test.ts (17 checks),
+  written against the contract before the shell and client were readable by the runner. Red
+  before implementation is a resolution failure, not an assertion: with the four implementation
+  files absent, vitest exits 1 with 2 failed files and "no tests", saying Failed to resolve
+  import "./App" and Failed to resolve import "./client". The third contract file is the Python
+  one: tests/server/test_frontend_build.py is 6 test functions and 7 collected checks (the
+  page-serving one is parametrized over / and /editor), and it is red in the one way that
+  matters - it refuses to be silently absent, skipping when TVH_FRONTEND_DIST is unset and
+  failing when TVH_REQUIRE_FRONTEND_BUILD=1 says a build was promised. No existing test was
+  edited and no tests/server/__init__.py was added, matching the other test directories.
+
+Implementation commit:
+  Applied by the owner on 2026-11-30 as "Add the frontend foundation (packet 04)", together
+  with the review's three follow-ups: the stylesheet check in test_frontend_build.py now also
+  asserts a text/css content type; ErrorNotice takes alwaysRetry, and the API-unavailable
+  screen passes it, so Retry is offered there even for a 5xx that says it is not retryable
+  (App.test.tsx covers that case); and a workspace heading that takes keyboard focus shows a
+  focus-coloured underline instead of no visible cue.
+
+What this packet adds:
+  - frontend/src/api/client.ts: the typed HTTP client, and the one place the frozen access
+    rules live. Health, Session, Capabilities, ProjectFeatures and ErrorBody mirror
+    server/schemas.py field for field, including build_id being nullable because app.py answers
+    None when no static build is configured. ApiError extends Error carrying status (0 when the
+    request never got an answer), code, details and retryable, with message left as the
+    server's own text. ApiClient takes { fetch?, baseUrl? } so a test injects a fake fetch and
+    no test needs a socket. health(), session() and capabilities() sit over a generic
+    request<T>(method, path, body?) that puts every call under /api/v1, sends
+    credentials: "same-origin" always, adds Accept: application/json, and sends a JSON body only
+    when it has one. Mutations are never sent without a token: X-TVH-CSRF is filled from the
+    token session() cached, and session() is read on demand before the first mutation, so a
+    page that only displays never pays for a write it will not make. Three failure shapes are
+    mapped and no other: an error envelope becomes the ApiError it describes; a non-JSON or
+    malformed error body becomes bad_response at the HTTP status, retryable only when the
+    status is 5xx (a 4xx is an answer about this request, and repeating it only asks again to
+    be refused); a rejected fetch becomes status 0, network_unavailable, retryable true. The
+    token is held in a private field and appears in no message, no log line and no render.
+  - frontend/src/App.tsx: the shell and its startup. Health, then session, then capabilities,
+    in that order because that is the user's order - an unreachable server is worth saying
+    before anything else, and an unsigned browser cannot answer any other question. Five
+    states: loading (role="status", "Connecting to Tekken VOD Helper…"); API unavailable, for a
+    health/session/capabilities failure at status 0 or 5xx, as role="alert" headed "Can't reach
+    Tekken VOD Helper" with the server's message and a Retry that re-runs startup from the
+    top; not signed in, for a 401 unauthenticated from session(), headed "Open the app from its
+    startup link" with one sentence saying the server prints a one-time link when it starts,
+    plus Retry, and deliberately no token field - the browser is never asked to paste a secret;
+    a fourth error state for an answer that is neither unreachable nor unauthenticated, such as
+    the 403 the Host/Origin checks raise, which gets the error treatment rather than being
+    claimed as "can't reach"; and ready, which renders <header> with <h1>Tekken VOD Helper</h1>,
+    <nav aria-label="Workspaces"> and <main>.
+  - Routing, by path, through the History API: the five workspaces in order are Editor
+    /editor, Export /export, Live /live, Upload /upload and Detection /detection. Links are
+    real <a href>s so middle-click and copy-address work; a plain left click is intercepted
+    into pushState, popstate is handled so browser back works, and the active link carries
+    aria-current="page". "/" and any unknown path are corrected to /editor with
+    history.replaceState, so the address bar never shows a route the app ignored. Focus moves
+    to the workspace <h2> (tabIndex -1) when a navigation happens and not on first paint,
+    because an app that grabbed the heading on load would take it away from whatever a reader
+    was on. "Skip to content" is the first focusable element and points at the main landmark.
+  - Capability gating: Editor and Export need features.project. Live, Upload and Detection have
+    no flag in this build, and a workspace with no flag set for it says "Not available in this
+    build yet." - the same sentence a false flag says, because from where the operator stands
+    the two are one fact.
+  - frontend/src/ErrorNotice.tsx: the one error presentation. The server's message as text, the
+    code on a smaller <code> line under it, Retry only when repeating could end differently
+    (retryable, or status 0). details is never rendered - it is a JSON document, and raw JSON,
+    stack traces and the CSRF token have no place on screen.
+  - frontend/vite.config.ts: the React plugin, Vitest on jsdom with frontend/vitest.setup.ts
+    (Testing Library cleanup, and the address bar reset back to / so one test's navigation is
+    not another test's deep link), and the tvh-build-manifest plugin, which emits
+    dist/build.json as {"build_id": "web-<12 hex>"}. The digest is a SHA-256 over the sorted
+    emitted file names and their contents, taken before the manifest itself is emitted, so the
+    id cannot depend on its own value and identifies the bundle rather than the moment it was
+    built - which is what packet 05's readiness wait needs, and what a timestamp would make
+    unanswerable.
+  - frontend/index.html (title, the /assets/kwtekken-icon-32.png tab icon, #root, /src/main.tsx
+    and nothing remote), frontend/src/main.tsx (mounts <App /> with a real ApiClient),
+    frontend/tsconfig.json (strict, noEmit, react-jsx, moduleResolution Bundler, covering src
+    and vite.config.ts, and emitting no .tsbuildinfo into the tree), and
+    frontend/src/styles.css: one plain stylesheet, system fonts, light and dark through
+    prefers-color-scheme, measured for a 360px phone with nothing wider than the viewport, and
+    long error codes broken with overflow-wrap rather than a horizontal scrollbar.
+  - tests/server/test_frontend_build.py routes the real bundle through packet 02's create_app:
+    health's build_id equals build.json's, / and the /editor deep link both return the built
+    index.html as text/html with its root element, every /assets script and stylesheet the page
+    names is served with a JavaScript or CSS content type, the tab icon is 200 image/png, an
+    unowned /api/v1 path still answers the JSON envelope rather than 200 of HTML, and neither
+    the page nor its CSS reaches off-origin. This is the file that catches a bundler drifting
+    off the contract by accident: a base path that stops being /, an icon that starts coming
+    from a CDN, or a manifest the server cannot read.
+  - README.md gains a Frontend section: how to install, how to build, and how to run both
+    halves from one process -
+      python3 frontend/.offline-npm/run.py ci
+      python3 frontend/.offline-npm/run.py run build
+      python -m tekken_vod_helper.server --data-dir DIR --static-dir frontend/dist
+    - with the one-time bootstrap link the server prints at startup as the way in, and the
+      test/typecheck commands named for the same offline runner.
+
+Targeted/affected checks and results (all re-measured after the last edit):
+  - python3 frontend/.offline-npm/run.py run test -> 35 passed (2 files: 18 App, 17 client).
+  - python3 frontend/.offline-npm/run.py run typecheck -> clean, exit 0.
+  - python3 frontend/.offline-npm/run.py run build -> exit 0; dist/index.html 0.53 kB,
+    dist/assets/index-*.js 226.04 kB, dist/assets/index-*.css 2.87 kB, dist/build.json, and the
+    two public icons copied under dist/assets/ where the server will actually look for them.
+  - Determinism, because it is a contract and not a hope: two builds of this working tree both
+    answer {"build_id":"web-06fc8e328f10"}, and the JS and CSS file names hash to the same
+    digests. Nothing in the tree emits a .tsbuildinfo.
+  - TVH_FRONTEND_DIST=frontend/dist TVH_REQUIRE_FRONTEND_BUILD=1 python3 -m pytest -q -rs
+    tests/server/test_frontend_build.py -> 7 passed in 0.46s, no skip line.
+  - The owner check's Python set (tests/services, tests/runtime, tests/server,
+    test_project_recovery, test_migration_fixtures, test_headless_imports, test_cut_receipt,
+    test_util, test_app_export_jobs, test_overlay_integration, test_overlay_history,
+    test_thumbnail_dual_character) with the real build exported -> 1811 passed, 1 skipped in
+    66.44s. The one skip is packet 09's recorded Windows-only job-object skip, not this file.
+  - Owner check _sandbox_checks/fullstack_packet04_check.py (sha256 734b64d3...6fe0 verified
+    first, then exec'd) -> FULLSTACK_PACKET04_CHECK_PASSED.
+  - Scope, verified and not assumed: git status lists exactly this packet's files, README.md and
+    this ledger; tekken_vod_helper/, every requirements file, frontend/package.json, the
+    lockfile, frontend/.npmrc and frontend/public/ are byte-identical to b808f91; no existing
+    test changed and nothing was deleted. frontend/dist/, node_modules/ and
+    frontend/.offline-npm/ stay gitignored, so the built bytes are evidence here and an artifact
+    there, never a diff.
+  - Recorded because it is a fact about this handoff and not about the code: when this round
+    opened, the staged index blob of every packet file was 0 bytes while its worktree content
+    was intact - so any git checkout, git stash or index-only commit would have shipped twelve
+    empty files and a green-looking diff. The blobs were restored from the worktree and
+    re-staged, and each file is now byte-identical between worktree and index
+    (git diff --name-only is empty for every packet file).
+
+Manual platform evidence:
+  None claimed, and none needed to trust what is here: every state, route and error mapping is
+  observed in jsdom, and the served-build contract is observed through Starlette's TestClient
+  against bytes the real bundler emitted. What genuinely cannot be checked in a headless Linux
+  container is the part a human sees - that the nav is comfortable at 360px, that the OS dark
+  theme reads correctly on a specific panel, and that a real screen reader announces the loading
+  and alert regions in the order written. Those are three eyeball checks for the owner on a real
+  browser, and none of them changes a byte of the API contract this packet obeys.
+
+Baseline exceptions (unchanged/new):
+  - Unchanged: most other repository tests need ignored build/ data absent from this snapshot;
+    per the packet limits they were left alone, and the owner check does not run them.
+  - Unchanged: the tkinter availability rule for the legacy app tests, and the Windows-only skip
+    in tests/runtime.
+  - New: none. The frontend's own commands need Node and the vendored offline cache, which is
+    why the owner check runs them and a bare pytest does not.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. Health.build_id is typed string | null, because schemas.Health declares
+     str | None = None: a server started with no --static-dir is healthy and has no web build,
+     and a client that typed it non-null would be wrong on the one path that is easiest to hit
+     in development. Nothing renders it in this packet.
+  2. The startup contract names three failure states and left the rest open. A 4xx that is
+     neither unreachable nor unauthenticated - a 403 from packet 03's Host/Origin checks, or a
+     401 whose code is not unauthenticated - is presented as an error with its own message and
+     no Retry unless the server said retryable. The alternative, folding it into "Can't reach
+     Tekken VOD Helper", would tell an operator to retry something that is being refused on
+     purpose. One check pins the distinction.
+  3. request<T> returns undefined for an empty 2xx body rather than failing to parse it. No
+     route answers empty today; the rule exists so that a future DELETE-shaped route does not
+     force a bad_response on success, and one check pins it.
+  4. Capabilities.has_roots and the other three feature flags are typed and read but not gated
+     on: this packet's five screens consume only features.project. Packet 13 is the first caller
+     that will care about editing, and jobs about the export and detection screens.
+  5. Live, Upload and Detection are gated by a per-workspace flag that says "this packet has no
+     screen here" rather than by an invented capability, because ProjectFeatures has no field
+     for them and the packet limits forbid touching a schema. When those packets land they flip
+     their own flag; no server change is implied or needed.
+  6. The bundler emits build.json at the dist root and everything the page loads under
+     /assets/, which is exactly the two places app.py is willing to read - _read_build_id wants
+     the manifest at <static_dir>/build.json, and /assets is the only mount. An asset Vite put
+     anywhere else would 404 in production and pass in dev; that asymmetry is why the id, the
+     mount point and the deep-link routes are all pinned by the Python test rather than by the
+     build succeeding.
+  7. No clock is rendered anywhere in this packet, so the 12-hour AM/PM rule has no surface to
+     be tested on yet. It is recorded here so that packets 13 and 15 implement it once, from the
+     contract, instead of each rediscovering the requirement.
+
+Decisions or blockers:
+  1. No blocker.
+  2. The app is mounted with a real ApiClient in main.tsx and receives the client as a prop, so
+     the shell's tests substitute a fake object instead of mocking a module - no fetch mock
+     leak, and no network, in any test.
+  3. Startup reads the session on the way up even though nothing renders the token. That is
+     deliberate: it is how the shell learns the operator is signed out, and it warms the CSRF
+     token so the first mutation in a later packet is one request, not two.
+  4. package.json's scripts are the only build interface, and the offline runner is how they are
+     reached here. On a normal machine with npm installed, npm ci && npm run build inside
+     frontend/ is the same three commands; README says so in those words.
+  5. Nothing outside the allowlist moved: no tekken_vod_helper/ file, no schema, no route, no
+     requirements file, no pinned dependency, no file in frontend/public/, no existing test, and
+     nothing deleted.
+
+Next packet and its exact read/write scope:
+  Packet 13 - editor screen, the first screen this shell was built to host. Reads this entry,
+  the AppApiClient seam and the props App takes, the WORKSPACES table and its feature gating,
+  ErrorNotice's contract, ApiClient.request for the packet 09 project routes, the routing and
+  focus rules this packet pins, and the 12-hour time rule recorded in gap 7 above. Write:
+  frontend/src/features/editor/ plus Editor.test.tsx, the Editor placeholder in this packet's
+  shell, and tests/server coverage only where a project route is actually consumed; it must not
+  touch tekken_vod_helper/, any pinned dependency, or this packet's client rules. Packets 15,
+  18, 21 and 22 replace the remaining four placeholders on the same terms. Packet 04 is
+  represented by frontend/ as built and by tests/server/test_frontend_build.py, not by this
+  ledger.
