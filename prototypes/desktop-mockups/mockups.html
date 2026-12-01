@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TVH Window Mockups</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#0e1014; --panel:#161920; --panel2:#1c2029; --raise:#232836; --line:#2a303c; --line2:#353c4a;
+  --text:#e8eaef; --muted:#959cab; --dim:#6b7280;
+  --accent:#e8175d; --accent-soft:rgba(232,23,93,.14); --accent-line:rgba(232,23,93,.55);
+  --danger:#e5484d; --ok:#3fb27f; --warn:#e2a336; --blue:#4c8dff;
+  --r:8px; --r-sm:6px;
+}
+*{box-sizing:border-box}
+::-webkit-scrollbar{display:none}
+body{margin:0;background:#05060a;color:var(--text);font:13px/1.4 Inter,system-ui,sans-serif;padding:40px;display:flex;flex-direction:column;gap:60px;align-items:flex-start}
+.win{background:var(--bg);border:1px solid #000;overflow:hidden;display:flex;flex-direction:column;position:relative}
+.menubar{height:30px;display:flex;align-items:center;gap:2px;padding:0 8px;background:#12151b;border-bottom:1px solid var(--line);flex:none}
+.menubar span{padding:4px 10px;border-radius:5px;color:#c9ccd4}
+.menubar span.on{background:var(--raise);color:var(--text)}
+.menubar .spacer{flex:1}
+.menubar .mode{display:flex;gap:2px;background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:2px}
+.menubar .mode b{font-weight:500;padding:3px 10px;border-radius:5px;color:var(--muted)}
+.menubar .mode b.on{background:var(--raise);color:var(--text)}
+.body{flex:1;min-height:0;padding:14px;display:flex;flex-direction:column;gap:12px}
+h1{font-size:17px;font-weight:600;margin:0}
+h2{font-size:12px;font-weight:600;margin:0 0 10px;color:#cfd3dc;letter-spacing:.01em}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:12px}
+.row{display:flex;gap:8px;align-items:center}
+.col{display:flex;flex-direction:column;gap:8px}
+.grow{flex:1;min-width:0}
+label.l{color:var(--muted);font-size:12px;font-weight:500;flex:none}
+.input{height:32px;border:1px solid var(--line2);background:#0b0d11;border-radius:var(--r-sm);padding:0 10px;display:flex;align-items:center;gap:8px;color:var(--text);min-width:0}
+.input.ph{color:var(--dim)}
+.input.focus{border-color:var(--accent-line);box-shadow:0 0 0 3px var(--accent-soft)}
+.input .caret{margin-left:auto;color:var(--dim);font-size:10px}
+.input .count{margin-left:auto;color:var(--dim);font-size:11px;font-variant-numeric:tabular-nums}
+textarea.input,.ta{height:auto;padding:8px 10px;align-items:flex-start;white-space:pre-wrap;line-height:1.45}
+.btn{height:32px;padding:0 14px;border-radius:var(--r-sm);border:1px solid var(--line2);background:var(--raise);color:var(--text);display:inline-flex;align-items:center;justify-content:center;gap:6px;font-weight:500;white-space:nowrap}
+.btn.ghost{background:transparent}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.danger{background:transparent;border-color:rgba(229,72,77,.6);color:#ff8a8d}
+.btn.sm{height:26px;padding:0 10px;font-size:12px}
+.btn.icon{width:32px;padding:0}
+.kbd{font:500 10px/1 Inter;color:var(--dim);border:1px solid var(--line2);border-radius:4px;padding:2px 4px;margin-left:4px}
+.mono{font-family:"JetBrains Mono",monospace;font-size:12px;font-variant-numeric:tabular-nums}
+.muted{color:var(--muted)} .dim{color:var(--dim)}
+.status{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ok);flex:none}
+.dot.warn{background:var(--warn)} .dot.off{background:var(--dim)}
+.av{width:26px;height:26px;border-radius:50%;background:#2b3140 center/cover;flex:none;border:1px solid var(--line2);display:grid;place-items:center;font-size:10px;font-weight:600;color:#cfd3dc}
+.av.lg{width:44px;height:44px}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{text-align:left;font-weight:500;color:var(--muted);font-size:11.5px;padding:7px 10px;border-bottom:1px solid var(--line);background:var(--panel2);position:sticky;top:0}
+td{padding:7px 10px;border-bottom:1px solid #1f2430;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+tr.sel td{background:var(--accent-soft)}
+tr.sel td:first-child{box-shadow:inset 3px 0 0 var(--accent)}
+.tablewrap{border:1px solid var(--line);border-radius:var(--r);overflow:hidden;background:#0f1116}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);padding:0 2px}
+.tabs b{font-weight:500;color:var(--muted);padding:8px 12px;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs b.on{color:var(--text);border-color:var(--accent)}
+.pill{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:10px;font-size:11px;font-weight:500;background:var(--raise);color:#c9ccd4}
+.pill.ok{background:rgba(63,178,127,.14);color:#7fd8ad}
+.pill.warn{background:rgba(226,163,54,.14);color:#f0c46e}
+.pill.acc{background:var(--accent-soft);color:#ff7aa6}
+.score{display:flex;align-items:center;border:1px solid var(--line2);border-radius:var(--r-sm);overflow:hidden;height:32px;flex:none}
+.score b{width:40px;text-align:center;font-size:16px;font-weight:700;font-variant-numeric:tabular-nums}
+.score i{font-style:normal;width:28px;height:100%;display:grid;place-items:center;background:var(--raise);color:var(--muted)}
+.fieldgrid{display:grid;grid-template-columns:auto 1fr;gap:10px 12px;align-items:center}
+.footer{display:flex;gap:8px;justify-content:flex-end;padding:12px 14px;border-top:1px solid var(--line);background:#12151b;flex:none}
+.label{position:absolute;left:0;top:-30px;color:#9aa1ad;font:600 13px Inter}
+.winwrap{position:relative}
+.titlebar{height:32px;background:#1a1d24;border-bottom:1px solid #000;display:flex;align-items:center;justify-content:center;color:#c9ccd4;font-size:12.5px;font-weight:500;position:relative;flex:none}
+.titlebar .tl{position:absolute;right:10px;display:flex;gap:8px}
+.titlebar .tl i{width:12px;height:12px;border-radius:50%;background:#3a404c}
+</style>
+</head>
+<body>
+
+<!-- 1. Overlay Control -->
+<div class="winwrap"><div class="label">Main window: Overlay Control (920 × 800)</div>
+<div class="win" id="overlay" style="width:920px;height:800px">
+  <div class="titlebar">KWTekken Overlay Control<div class="tl"><i></i><i></i><i></i></div></div>
+  <div class="menubar"><span>File</span><span>Mode</span><span>Tools</span><span>Help</span><div class="spacer"></div>
+    <div class="mode"><b class="on">Overlay</b><b>VOD Editor</b><b>Upload</b></div></div>
+  <div class="body">
+    <div class="row" style="justify-content:space-between"><h1>Overlay Control</h1>
+      <div class="row"><span class="status"><span class="dot"></span>OBS connected</span><span class="status" style="margin-left:14px"><span class="dot"></span>Overlay live on :1337</span></div></div>
+    <div class="card col" style="gap:10px">
+      <h2>Overlay</h2>
+      <div class="row"><label class="l" style="width:52px">Title</label><div class="input grow">Basement Brawl #11 (CAFE EDITION)</div></div>
+      <div class="row"><label class="l" style="width:52px">Round</label><div class="input grow">Winners Quarter-Final</div></div>
+      <div style="height:4px"></div>
+      <div class="row">
+        <label class="l" style="width:52px">P1</label>
+        <div class="input grow">googy<span class="caret">▼</span></div>
+        <div class="input" style="width:230px"><span class="av" style="background-image:url(portraits/Nina.webp)"></span>Nina<span class="caret">▼</span></div>
+        <div class="score"><i>−</i><b>2</b><i>+</i></div>
+      </div>
+      <div class="row">
+        <label class="l" style="width:52px">P2</label>
+        <div class="input grow">PWDDA | Ariz<span class="caret">▼</span></div>
+        <div class="input" style="width:230px"><span class="av">RE</span>Reina<span class="caret">▼</span></div>
+        <div class="score"><i>−</i><b>1</b><i>+</i></div>
+      </div>
+      <div class="row" style="margin-top:4px">
+        <div class="btn grow">⇄ Swap Players</div><div class="btn grow">Reset Scores</div><div class="btn grow">Match JSON…</div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>start.gg Bracket</h2>
+      <div class="row">
+        <div class="grow col" style="gap:3px"><div>Basement Brawl #11 · Tekken 8 Singles</div><div class="muted" style="font-size:12px">Set 14 · Winners Quarter-Final · googy vs PWDDA | Ariz</div></div>
+        <div class="btn">Open Bracket Picker…<span class="kbd">Ctrl B</span></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>VOD History</h2>
+      <div class="row"><div class="grow muted" style="font-size:12px">12 matches saved tonight · last at 9:41 PM</div><div class="btn primary">Save Current Overlay as VOD Match</div></div>
+    </div>
+  </div>
+</div></div>
+
+<!-- 2. VOD Editor -->
+<div class="winwrap"><div class="label">Main window: VOD Editor (1280 × 820)</div>
+<div class="win" id="vod" style="width:1280px;height:820px">
+  <div class="titlebar">KWTekken VOD Helper<div class="tl"><i></i><i></i><i></i></div></div>
+  <div class="menubar"><span>File</span><span>Mode</span><span>Tools</span><span>Help</span><div class="spacer"></div>
+    <div class="mode"><b>Overlay</b><b class="on">VOD Editor</b><b>Upload</b></div></div>
+  <div class="body" style="flex-direction:row;gap:12px">
+    <div class="col" style="width:720px;gap:10px">
+      <div style="position:relative;border-radius:var(--r);overflow:hidden;border:1px solid var(--line);aspect-ratio:16/9;background:#000 url(frame-60.jpg) center/cover"></div>
+      <div class="card" style="padding:10px 12px">
+        <div style="position:relative;height:34px">
+          <div style="position:absolute;inset:14px 0 auto 0;height:6px;border-radius:3px;background:#2a303c"></div>
+          <div style="position:absolute;top:14px;left:0;width:41%;height:6px;border-radius:3px;background:#5b6476"></div>
+          <!-- match segments -->
+          <div style="position:absolute;top:2px;left:4%;width:6%;height:8px;border-radius:2px;background:#3c4a63"></div>
+          <div style="position:absolute;top:2px;left:11%;width:7%;height:8px;border-radius:2px;background:#3c4a63"></div>
+          <div style="position:absolute;top:2px;left:19%;width:5%;height:8px;border-radius:2px;background:#3c4a63"></div>
+          <div style="position:absolute;top:2px;left:25%;width:8%;height:8px;border-radius:2px;background:#3c4a63"></div>
+          <div style="position:absolute;top:2px;left:38%;width:6%;height:8px;border-radius:2px;background:var(--accent)"></div>
+          <div style="position:absolute;top:2px;left:46%;width:7%;height:8px;border-radius:2px;background:#3c4a63"></div>
+          <div style="position:absolute;top:8px;left:41%;width:2px;height:20px;background:#fff;border-radius:1px"></div>
+          <div style="position:absolute;top:24px;left:0;right:0;display:flex;justify-content:space-between" class="dim mono"><span style="font-size:10px">0:00</span><span style="font-size:10px">2:14:07</span></div>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <div class="btn icon" title="Previous match"><svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><rect x="2" y="2" width="2" height="10"/><path d="M12 2v10L5 7z"/></svg></div><div class="btn">−5s</div><div class="btn primary" style="width:84px">▶ Play</div><div class="btn">+5s</div><div class="btn icon" title="Next match"><svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><rect x="10" y="2" width="2" height="10"/><path d="M2 2v10l7-5z"/></svg></div>
+          <div class="mono" style="margin-left:10px;font-size:14px">0:55:12.480 <span class="dim">/ 2:14:07.000</span></div>
+          <div class="grow"></div>
+          <span class="pill">1×</span>
+        </div>
+      </div>
+      <div class="card col" style="padding:10px 12px;gap:8px">
+        <div class="row"><div class="btn grow">Start Now<span class="kbd">S</span></div><div class="btn grow">End Now<span class="kbd">E</span></div><div class="btn grow">Insert New Match<span class="kbd">N</span></div><div class="btn grow">Go To Start</div></div>
+        <div class="row"><label class="l" style="width:34px">Start</label><div class="input mono" style="width:140px">0:54:58.200</div><label class="l" style="width:30px;text-align:right">End</label><div class="input mono" style="width:140px">1:01:12.040</div><div class="btn">Apply</div></div>
+      </div>
+    </div>
+    <div class="col grow" style="gap:10px">
+      <div class="tabs"><b class="on">Matches</b><b>Boundary review <span class="pill warn" style="margin-left:4px">3</span></b></div>
+      <div class="row"><label class="l">Event</label><div class="input grow">Basement Brawl #11 (CAFE EDITION)</div></div>
+      <div class="status"><span class="dot"></span>2026-11-19 19-26-51 [1440p].mp4 · 2:14:07 · 18 matches</div>
+      <div class="tablewrap" style="height:236px">
+        <table>
+          <tr><th style="width:34px">#</th><th style="width:86px">Start</th><th style="width:86px">End</th><th>Players</th><th>Characters</th></tr>
+          <tr><td>11</td><td class="mono">0:38:02</td><td class="mono">0:44:51</td><td>Kazumi vs Tetsu</td><td>Lili / Bryan</td></tr>
+          <tr><td>12</td><td class="mono">0:45:10</td><td class="mono">0:50:33</td><td>Lowkey vs Brisk</td><td>Jin / Feng</td></tr>
+          <tr><td>13</td><td class="mono">0:50:40</td><td class="mono">0:54:30</td><td>Mochi vs ARK</td><td>Xiaoyu / King</td></tr>
+          <tr class="sel"><td>14</td><td class="mono">0:54:58</td><td class="mono">1:01:12</td><td>googy vs PWDDA | Ariz</td><td>Nina / Reina</td></tr>
+          <tr><td>15</td><td class="mono">1:01:30</td><td class="mono">1:07:45</td><td>Tetsu vs Lowkey</td><td>Bryan / Jin</td></tr>
+          <tr><td>16</td><td class="mono">1:08:02</td><td class="mono dim">—</td><td>Brisk vs Mochi</td><td>Feng / Xiaoyu</td></tr>
+        </table>
+      </div>
+      <div class="card col" style="gap:9px">
+        <h2 style="margin:0 0 2px">Selected Match</h2>
+        <div class="row"><label class="l" style="width:46px">P1</label><div class="input grow">googy<span class="caret">▼</span></div><div class="input" style="width:170px"><span class="av" style="background-image:url(portraits/Nina.webp)"></span>Nina<span class="caret">▼</span></div><div class="btn icon" title="Portraits">▦</div></div>
+        <div class="row"><label class="l" style="width:46px">P2</label><div class="input grow">PWDDA | Ariz<span class="caret">▼</span></div><div class="input" style="width:170px"><span class="av">RE</span>Reina<span class="caret">▼</span></div><div class="btn icon">▦</div></div>
+        <div class="row"><label class="l" style="width:46px">Round</label><div class="input grow">Winners Quarter-Final</div><label class="l">Notes</label><div class="input grow ph">Optional</div></div>
+        <div class="row"><div class="btn grow">Open Bracket Picker…</div><div class="btn">⇄ Swap</div><div class="btn">Apply Details</div></div>
+      </div>
+      <div class="grow"></div>
+      <div class="row"><div class="btn primary grow" style="height:38px;font-size:14px">Export Clips</div><div class="btn" style="height:38px">Generate Metadata Only</div></div>
+    </div>
+  </div>
+</div></div>
+
+<!-- 3. Upload Manager -->
+<div class="winwrap"><div class="label">Main window: Upload Manager (1280 × 820)</div>
+<div class="win" id="upload" style="width:1280px;height:820px">
+  <div class="titlebar">KWTekken Upload Manager<div class="tl"><i></i><i></i><i></i></div></div>
+  <div class="menubar"><span>File</span><span>Mode</span><span>Tools</span><span>Help</span><div class="spacer"></div>
+    <div class="mode"><b>Overlay</b><b>VOD Editor</b><b class="on">Upload</b></div></div>
+  <div class="body">
+    <div class="row">
+      <h1 style="margin-right:12px">Upload Manager</h1>
+      <div class="btn">Load Videos</div><div class="btn">Load Metadata Folder…</div><div class="btn">Match Selected Video…</div><div class="btn">Save All Pending Changes</div>
+      <div class="grow"></div>
+      <div class="btn danger">Submit to YouTube…</div>
+    </div>
+    <div class="row" style="gap:18px"><span class="status"><span class="dot"></span>Signed in to KW Tekken · 18 videos loaded</span><span class="status"><span class="dot warn"></span>6 pending changes saved locally</span><span class="status"><span class="dot off"></span>2 unmatched</span></div>
+    <div class="row" style="align-items:stretch;gap:12px">
+      <div class="card col" style="width:300px;gap:8px">
+        <div style="aspect-ratio:16/9;border-radius:6px;background:#000 url(frame-100.jpg) center/cover;border:1px solid var(--line)"></div>
+        <div class="row"><span class="pill ok">Matched by ID</span><span class="pill">tvh-bb11-014</span></div>
+        <div class="btn sm">Choose Thumbnail…</div>
+      </div>
+      <div class="card col grow" style="gap:9px">
+        <div class="row"><h2 style="margin:0">Pending Changes</h2><div class="grow"></div><div class="btn sm">Revert This Entry</div><div class="btn sm">Save This Entry</div></div>
+        <div class="fieldgrid">
+          <label class="l">Title</label><div class="input">googy (Nina) vs PWDDA | Ariz (Reina) · Basement Brawl #11 Winners QF<span class="count">71/100</span></div>
+          <label class="l">Tags</label><div class="input">tekken 8, kw tekken, basement brawl, nina, reina</div>
+          <label class="l">Visibility</label><div class="row"><div class="input" style="width:160px">Public<span class="caret">▼</span></div><span class="muted" style="font-size:12px;margin-left:8px">Not made for kids</span></div>
+          <label class="l" style="align-self:start;margin-top:8px">Description</label><div class="input ta" style="height:84px">Basement Brawl #11 (CAFE EDITION) — Winners Quarter-Final
+googy (Nina) vs PWDDA | Ariz (Reina)
+
+KW Tekken is the local Tekken community for Kitchener-Waterloo…</div>
+        </div>
+      </div>
+    </div>
+    <div class="tablewrap grow" style="min-height:0">
+      <table>
+        <tr><th style="width:70px">Thumb</th><th style="width:90px">State</th><th style="width:150px">Status</th><th style="width:120px">YouTube ID</th><th style="width:120px">Upload ID</th><th>Current Title</th></tr>
+        <tr><td><div style="width:48px;height:27px;border-radius:3px;background:url(frame-20.jpg) center/cover"></div></td><td><span class="pill">Private</span></td><td><span class="pill ok">Saved</span></td><td class="mono">x8Kq2mZ1aPw</td><td class="mono">tvh-bb11-013</td><td>Mochi (Xiaoyu) vs ARK (King) · Basement Brawl #11</td></tr>
+        <tr class="sel"><td><div style="width:48px;height:27px;border-radius:3px;background:url(frame-100.jpg) center/cover"></div></td><td><span class="pill">Private</span></td><td><span class="pill warn">Pending edit</span></td><td class="mono">Rf04LmTqY7c</td><td class="mono">tvh-bb11-014</td><td>2026-11-19 19-26-51 part 14</td></tr>
+        <tr><td><div style="width:48px;height:27px;border-radius:3px;background:url(frame-140.jpg) center/cover"></div></td><td><span class="pill">Private</span></td><td><span class="pill ok">Saved</span></td><td class="mono">p2ZtW9eHn0s</td><td class="mono">tvh-bb11-015</td><td>Tetsu (Bryan) vs Lowkey (Jin) · Basement Brawl #11</td></tr>
+        <tr><td><div style="width:48px;height:27px;border-radius:3px;background:#222"></div></td><td><span class="pill">Private</span></td><td><span class="pill">Unmatched</span></td><td class="mono">Yb7Rc3uLk1E</td><td class="mono dim">—</td><td>2026-11-19 19-26-51 part 16</td></tr>
+      </table>
+    </div>
+  </div>
+</div></div>
+
+<!-- 4. Bracket Picker -->
+<div class="winwrap"><div class="label">Separate window: start.gg Bracket Picker (1180 × 700)</div>
+<div class="win" id="bracket" style="width:1180px;height:700px">
+  <div class="titlebar">start.gg Bracket Picker<div class="tl"><i></i><i></i><i></i></div></div>
+  <div class="body" style="flex-direction:row;gap:12px">
+    <div class="col" style="width:330px;gap:10px">
+      <div class="row"><div class="input grow ph">Search tournaments</div><div class="btn icon" title="Refresh Tournaments">↻</div></div>
+      <div class="status"><span class="dot"></span>14 tournaments · refreshed 9:12 PM</div>
+      <div class="tablewrap grow">
+        <table>
+          <tr><th>Tournament</th><th style="width:72px">Date</th></tr>
+          <tr class="sel"><td>Basement Brawl #11 (CAFE EDITION)</td><td class="muted">Nov 19</td></tr>
+          <tr><td>KW Tekken Weekly #42</td><td class="muted">Nov 12</td></tr>
+          <tr><td>Basement Brawl #10</td><td class="muted">Oct 22</td></tr>
+          <tr><td>KW Tekken Weekly #41</td><td class="muted">Oct 15</td></tr>
+          <tr><td>Fall Clash 2026</td><td class="muted">Oct 4</td></tr>
+          <tr><td>KW Tekken Weekly #40</td><td class="muted">Sep 24</td></tr>
+          <tr><td>Basement Brawl #9</td><td class="muted">Sep 17</td></tr>
+        </table>
+      </div>
+    </div>
+    <div class="col grow" style="gap:10px;min-width:0">
+      <div class="row"><div class="grow col" style="gap:2px"><div style="font-weight:600">Basement Brawl #11 (CAFE EDITION)</div><div class="muted" style="font-size:12px">Tekken 8 Singles · 24 entrants · bracket cached 9:12 PM</div></div>
+        <div class="tabs" style="border:0"><b class="on">Winners</b><b>Losers</b><b>Finals</b></div><div class="btn icon">↻</div></div>
+      <div class="card grow" style="position:relative;overflow:hidden;background:#0f1116">
+        <svg style="position:absolute;inset:0" width="100%" height="100%">
+          <g stroke="#3a4152" stroke-width="2" fill="none">
+            <path d="M200 92 H222 V140 H244"/><path d="M200 188 H222 V140"/>
+            <path d="M200 284 H222 V332 H244"/><path d="M200 380 H222 V332"/>
+            <path d="M432 140 H454 V236 H476"/><path d="M432 332 H454 V236"/>
+            <path d="M664 236 H690"/>
+          </g>
+          <g stroke="var(--accent)" stroke-width="2" fill="none"><path d="M200 92 H222 V140 H244"/></g>
+        </svg>
+        <div style="position:absolute;left:24px;top:14px;width:176px" class="muted">Winners Quarter-Final</div>
+        <div style="position:absolute;left:244px;top:14px;width:188px" class="muted">Winners Semi-Final</div>
+        <div style="position:absolute;left:476px;top:14px;width:188px" class="muted">Winners Final</div>
+        <div style="position:absolute;left:690px;top:14px;width:150px" class="muted">Grand Final</div>
+        <style>.bc{position:absolute;width:176px;border:1px solid var(--line2);background:var(--panel);border-radius:7px;overflow:hidden;font-size:12px}.bc div{display:flex;justify-content:space-between;padding:6px 9px}.bc div+div{border-top:1px solid var(--line)}.bc .w{font-weight:600}.bc .s{color:var(--muted);font-variant-numeric:tabular-nums}.bc.sel{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}.bc .tag{position:absolute;right:6px;top:-9px}</style>
+        <div class="bc sel" style="left:24px;top:68px"><div class="w">googy<span class="s">2</span></div><div>PWDDA | Ariz<span class="s">1</span></div></div>
+        <div class="bc" style="left:24px;top:164px"><div class="w">Kazumi<span class="s">3</span></div><div>Brisk<span class="s">0</span></div></div>
+        <div class="bc" style="left:24px;top:260px"><div class="w">Tetsu<span class="s">3</span></div><div>Mochi<span class="s">2</span></div></div>
+        <div class="bc" style="left:24px;top:356px"><div>Lowkey<span class="s">1</span></div><div class="w">ARK<span class="s">3</span></div></div>
+        <div class="bc" style="left:244px;top:116px;width:188px"><div>googy<span class="s">–</span></div><div>Kazumi<span class="s">–</span></div></div>
+        <div class="bc" style="left:244px;top:308px;width:188px"><div>Tetsu<span class="s">–</span></div><div>ARK<span class="s">–</span></div></div>
+        <div class="bc" style="left:476px;top:212px;width:188px"><div class="dim">TBD</div><div class="dim">TBD</div></div>
+        <div class="bc" style="left:690px;top:212px;width:150px"><div class="dim">TBD</div><div class="dim">TBD</div></div>
+      </div>
+      <div class="row"><div class="grow status">Selected: Set 14 · googy vs PWDDA | Ariz · Winners Quarter-Final</div><div class="btn">Close</div><div class="btn primary">Use This Set</div></div>
+    </div>
+  </div>
+</div></div>
+
+<!-- 5. Settings -->
+<div class="winwrap"><div class="label">Separate window: Settings (880 × 680)</div>
+<div class="win" id="settings" style="width:880px;height:680px">
+  <div class="titlebar">Settings<div class="tl"><i></i><i></i><i></i></div></div>
+  <div class="body" style="flex-direction:row;padding:0;gap:0">
+    <div class="col" style="width:190px;padding:14px 10px;gap:2px;border-right:1px solid var(--line);background:#12151b">
+      <div class="btn ghost" style="justify-content:flex-start;background:var(--raise);border-color:transparent">General</div>
+      <div class="btn ghost" style="justify-content:flex-start;border-color:transparent;color:var(--muted)">Stream Visual Settings</div>
+      <div class="btn ghost" style="justify-content:flex-start;border-color:transparent;color:var(--muted)">YouTube</div>
+    </div>
+    <div class="col grow" style="padding:18px 20px;gap:14px">
+      <h1>General</h1>
+      <div class="fieldgrid" style="grid-template-columns:150px 1fr auto">
+        <label class="l">Output folder</label><div class="input ph">&lt;video name&gt;_matches next to the video</div><div class="btn">Browse…</div>
+        <label class="l">Portrait folder</label><div class="input ph">Bundled portraits</div><div class="btn">Browse…</div>
+        <label class="l">Thumbnail background</label><div class="input">~/Pictures/kw/bb11-cafe-bg.png</div><div class="btn">Browse…</div>
+        <label class="l">ffmpeg</label><div class="input"><span class="dot"></span>/usr/bin/ffmpeg · 7.1</div><div class="btn">Browse…</div>
+        <label class="l">ffprobe</label><div class="input"><span class="dot"></span>/usr/bin/ffprobe · 7.1</div><div class="btn">Browse…</div>
+        <label class="l">start.gg token</label><div class="input">••••••••••••••••••••<span class="pill ok" style="margin-left:auto">Saved</span></div><div class="row" style="gap:6px"><div class="btn">Replace</div><div class="btn ghost">Clear</div></div>
+      </div>
+      <div class="fieldgrid" style="grid-template-columns:150px 1fr">
+        <label class="l" style="align-self:start;margin-top:8px">Description boilerplate</label>
+        <div class="input ta" style="height:96px">KW Tekken is the local Tekken community for Kitchener-Waterloo. Find events, VODs, photos, and community links at https://kwtekken.ca
+
+Join us on Discord for brackets, casuals, streams, and the next local.</div>
+        <span></span><div class="row"><span style="width:16px;height:16px;border-radius:4px;border:1px solid var(--line2);background:#0b0d11;display:inline-block"></span>Re-encode for more exact cuts</div>
+        <label class="l">Recovery backups</label><div class="row"><div class="btn">Clear Recovery Backups</div><span class="muted" style="font-size:12px">3 backups · 41 MB</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="footer"><div class="btn ghost" style="margin-right:auto">Use Defaults</div><div class="btn">Cancel</div><div class="btn primary">Save</div></div>
+</div></div>
+
+<!-- 6. Character picker -->
+<div class="winwrap"><div class="label">Separate window: Choose P1 Character (640 × 560)</div>
+<div class="win" id="character" style="width:640px;height:560px">
+  <div class="titlebar">Choose P1 Character<div class="tl"><i></i><i></i><i></i></div></div>
+  <div class="body">
+    <div class="row"><div class="input focus grow">ni<span style="width:1px;height:16px;background:var(--text)"></span></div><span class="muted" style="font-size:12px">2 of 43</span></div>
+    <style>.cg{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}.ct{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:8px 6px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:12px}.ct .av{width:64px;height:64px;border-radius:8px}.ct.sel{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}.ct.fade{opacity:.28}</style>
+    <div class="cg">
+      <div class="ct sel"><span class="av" style="background-image:url(portraits/Nina.webp)"></span>Nina</div>
+            <div class="ct"><span class="av" style="background-image:url(portraits/Kunimitsu.webp)"></span>Kunimitsu</div>
+      <div class="ct fade"><span class="av" style="background-image:url(portraits/Alisa.webp)"></span>Alisa</div>
+      <div class="ct fade"><span class="av" style="background-image:url(portraits/Anna.webp)"></span>Anna</div>
+      <div class="ct fade"><span class="av" style="background-image:url(portraits/Asuka.webp)"></span>Asuka</div>
+      <div class="ct fade"><span class="av" style="background-image:url(portraits/Azucena.webp)"></span>Azucena</div>
+      <div class="ct fade"><span class="av" style="background-image:url(portraits/Bryan.webp)"></span>Bryan</div>
+      <div class="ct fade"><span class="av" style="background-image:url(portraits/Claudio.webp)"></span>Claudio</div>
+      <div class="ct fade"><span class="av" style="background-image:url(portraits/Clive.webp)"></span>Clive</div>
+      <div class="ct fade"><span class="av" style="background-image:url(portraits/Dragunov.webp)"></span>Dragunov</div>
+      <div class="ct fade"><span class="av" style="background-image:url(portraits/Feng.webp)"></span>Feng</div>
+      <div class="ct fade"><span class="av" style="background-image:url(portraits/King.webp)"></span>King</div>
+      <div class="ct fade"><span class="av" style="background-image:url(portraits/Lili.webp)"></span>Lili</div>
+      <div class="ct fade"><span class="av" style="background-image:url(portraits/Jin.webp)"></span>Jin</div>
+      <div class="ct fade"><span class="av" style="background-image:url(portraits/Xiaoyu.webp)"></span>Xiaoyu</div>
+    </div>
+  </div>
+</div></div>
+
+<!-- 7. Match JSON -->
+<div class="winwrap"><div class="label">Separate window: Match JSON (880 × 620)</div>
+<div class="win" id="matchjson" style="width:880px;height:620px">
+  <div class="titlebar">Match JSON<div class="tl"><i></i><i></i><i></i></div></div>
+  <div class="body">
+    <div class="status"><span class="dot"></span>12 captured matches · last capture 9:41 PM</div>
+    <div class="tablewrap" style="height:210px">
+      <table>
+        <tr><th style="width:34px">#</th><th style="width:90px">Start</th><th style="width:90px">End</th><th>Players</th><th>Characters</th></tr>
+        <tr><td>10</td><td class="mono">9:18:44 PM</td><td class="mono">9:24:02 PM</td><td>Mochi vs ARK</td><td>Xiaoyu / King</td></tr>
+        <tr><td>11</td><td class="mono">9:25:10 PM</td><td class="mono">9:31:40 PM</td><td>Kazumi vs Brisk</td><td>Lili / Feng</td></tr>
+        <tr class="sel"><td>12</td><td class="mono">9:34:16 PM</td><td class="mono">9:41:03 PM</td><td>googy vs PWDDA | Ariz</td><td>Nina / Reina</td></tr>
+      </table>
+    </div>
+    <div class="card col" style="gap:9px">
+      <h2 style="margin:0">Selected Match</h2>
+      <div class="row"><label class="l" style="width:46px">Start</label><div class="input mono grow">9:34:16 PM</div><label class="l" style="width:46px;text-align:right">End</label><div class="input mono grow">9:41:03 PM</div></div>
+      <div class="row"><label class="l" style="width:46px">P1</label><div class="input grow">googy</div><label class="l" style="width:46px;text-align:right">Char</label><div class="input grow"><span class="av" style="background-image:url(portraits/Nina.webp)"></span>Nina<span class="caret">▼</span></div></div>
+      <div class="row"><label class="l" style="width:46px">P2</label><div class="input grow">PWDDA | Ariz</div><label class="l" style="width:46px;text-align:right">Char</label><div class="input grow"><span class="av">RE</span>Reina<span class="caret">▼</span></div></div>
+      <div class="row"><label class="l" style="width:46px">Round</label><div class="input grow">Winners Quarter-Final</div><label class="l" style="width:46px;text-align:right">Notes</label><div class="input grow ph">Optional</div></div>
+    </div>
+    <div class="row"><div class="btn danger">Delete</div><div class="grow"></div><div class="btn">Refresh</div><div class="btn">Copy JSON</div><div class="btn">Raw JSON…</div><div class="btn primary">Apply Details</div></div>
+  </div>
+</div></div>
+
+<!-- 8. Recover project -->
+<div class="winwrap"><div class="label">Separate window: Recover temporary project? (520 × 210)</div>
+<div class="win" id="recover" style="width:520px;height:210px">
+  <div class="titlebar">Recover temporary project?<div class="tl"><i></i><i></i><i></i></div></div>
+  <div class="body" style="gap:8px">
+    <div style="font-weight:600;font-size:14px">Unsaved work from a previous session was found</div>
+    <div class="muted">bb11-cafe.tvh.json · 18 matches · autosaved today at 9:52 PM</div>
+    <div class="grow"></div>
+    <div class="row"><div class="btn danger">Delete</div><div class="grow"></div><div class="btn">Skip</div><div class="btn primary">Load</div></div>
+  </div>
+</div></div>
+
+<!-- 9. Match YouTube video -->
+<div class="winwrap"><div class="label">Separate window: Match YouTube video to export (760 × 520)</div>
+<div class="win" id="ytmatch" style="width:760px;height:520px">
+  <div class="titlebar">Match YouTube video to export<div class="tl"><i></i><i></i><i></i></div></div>
+  <div class="body">
+    <div class="card row" style="gap:12px"><div style="width:120px;aspect-ratio:16/9;border-radius:5px;background:#222"></div>
+      <div class="col" style="gap:3px"><div style="font-weight:600">2026-11-19 19-26-51 part 16</div><div class="muted mono" style="font-size:11.5px">Yb7Rc3uLk1E · uploaded Nov 20, 10:14 AM</div></div></div>
+    <div class="row"><div class="input grow focus">brisk<span style="width:1px;height:16px;background:var(--text)"></span></div><span class="muted" style="font-size:12px">2 of 18 exports</span></div>
+    <div class="tablewrap grow">
+      <table>
+        <tr><th style="width:130px">Upload ID</th><th>Title</th><th style="width:110px">Status</th></tr>
+        <tr class="sel"><td class="mono">tvh-bb11-016</td><td>Brisk (Feng) vs Mochi (Xiaoyu) · Basement Brawl #11 Losers R2</td><td><span class="pill">Unmatched</span></td></tr>
+        <tr><td class="mono">tvh-bb11-011</td><td>Kazumi (Lili) vs Brisk (Feng) · Basement Brawl #11 Winners R1</td><td><span class="pill ok">Matched</span></td></tr>
+      </table>
+    </div>
+    <div class="row"><div class="grow"></div><div class="btn">Cancel</div><div class="btn primary">Use This Match</div></div>
+  </div>
+</div></div>
+
+</body>
+</html>
