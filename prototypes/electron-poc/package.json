@@ -1,0 +1,26 @@
+{
+  "name": "tvh-electron-poc",
+  "productName": "TVH Shell PoC",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Proof of concept: Electron shell for Tekken VOD Helper",
+  "author": "Andrew Kay",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist:linux": "electron-builder --linux AppImage",
+    "dist:win": "electron-builder --win zip"
+  },
+  "devDependencies": {
+    "electron": "45.3.2",
+    "electron-builder": "26.18.1"
+  },
+  "build": {
+    "appId": "gg.kwtekken.tvh.poc",
+    "artifactName": "tvh-shell-poc-${version}-${os}-${arch}.${ext}",
+    "files": ["main.js", "icon.png"],
+    "directories": { "output": "dist" },
+    "linux": { "target": "AppImage", "icon": "icon.png", "category": "AudioVideo" },
+    "win": { "target": "zip", "icon": "icon.png" }
+  }
+}
