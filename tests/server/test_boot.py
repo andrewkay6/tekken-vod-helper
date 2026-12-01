@@ -625,6 +625,14 @@ def test_the_only_routes_are_health_and_the_static_build(data_dir, static_dir):
         "/api/v1/files/grants/{grant_id}",
         "/api/v1/files/roots",
         "/api/v1/health",
+        # Packet 20: the credential status, the start.gg token and the YouTube family.
+        "/api/v1/integrations/credentials",
+        "/api/v1/integrations/startgg/token",
+        "/api/v1/integrations/youtube/authorization",
+        "/api/v1/integrations/youtube/authorize",
+        "/api/v1/integrations/youtube/authorize/complete",
+        "/api/v1/integrations/youtube/callback",
+        "/api/v1/integrations/youtube/client",
         "/api/v1/jobs",
         "/api/v1/jobs/{job_id}",
         "/api/v1/jobs/{job_id}/cancel",
@@ -647,11 +655,11 @@ def test_the_only_routes_are_health_and_the_static_build(data_dir, static_dir):
 def test_no_feature_routes_or_docs_endpoints_are_registered(data_dir, static_dir):
     app = create_app(ServerSettings(data_dir=data_dir, static_dir=static_dir))
     paths = [route.path for route in app.routes]
-    # Packet 09 owns ``/api/v1/capabilities`` and ``/api/v1/project``, and packet 06 owns
-    # ``/api/v1/media/{grant_id}``; the rest of the plan's families stay unregistered.
+    # Packet 09 owns ``/api/v1/capabilities`` and ``/api/v1/project``, packet 06 owns
+    # ``/api/v1/media/{grant_id}`` and packet 20 owns ``/api/v1/integrations``. The rest
+    # of the plan's families stay unregistered.
     for family in (
         "/api/v1/overlay",
-        "/api/v1/integration",
     ):
         assert not any(path.startswith(family) for path in paths), paths
     # Packet 06 owns one media route, addressed by a grant id and by nothing else: no

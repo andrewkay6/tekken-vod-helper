@@ -106,6 +106,22 @@ python -m tekken_vod_helper.server --data-dir DIR --static-dir frontend/dist
 
 The server prints a one-time bootstrap link when it starts; open that link in your browser to sign the session in. `frontend/dist/build.json` carries the build id the server reports at `/api/v1/health`. Use `python frontend/.offline-npm/run.py run test` or `run typecheck` for the frontend checks. See [the full-stack plan](docs/full-stack-plan.md) and [the packet ledger](docs/full-stack-progress.md).
 
+## Credentials and YouTube Sign-In
+
+Tokens and OAuth secrets never live in a project file or in API state. Both the legacy app and the server keep the same four entries in the same place: the Windows Credential Manager on Windows, and on Linux or macOS one JSON file that only its owner can read - `~/.config/tvh/credentials.json`, or wherever `TVH_CREDENTIALS_FILE` points.
+
+That file is written with mode `600` inside a `700` directory, and it is keyed by the same target names the desktop app has always used - the start.gg API token, the YouTube OAuth client id and secret, and the YouTube refresh token. A token saved by one side is read by the other; there is no second copy to keep in sync.
+
+The API can tell you whether something is configured and can never tell you what it is. `GET /api/v1/integrations/credentials` answers three booleans (`startgg_token`, `youtube_client`, `youtube_authorized`) plus the kind of store in use. No API response or error message repeats a stored value or the file's location, and the credential and authorization modules write no log line of their own.
+
+One exception is worth knowing while it stays open: the server's request log is on by default and records request URLs, so a YouTube sign-in callback is written to the console with its `state` and authorization `code` in the address. The state is single-use and the pending record expires in ten minutes, but the `code` is a genuine one-time credential, so this is a real exposure rather than a cosmetic one - see contract gap 3 of the packet 20 entry in [the packet ledger](docs/full-stack-progress.md). Until that is masked, keep the server's console output out of shared channels and pastebins.
+
+On a host with no usable store the kind is `unavailable` and writes are refused rather than silently dropped; an operator may also inject credentials for one process.
+
+To sign in to YouTube, store a **Desktop app** OAuth client first - either the two values or the whole downloaded `client_secret_*.json` pasted as text - then connect YouTube. The consent link is shown by the app, and opening your system browser is a separate explicit request. Google then sends the browser to this server's own callback on the address you are already using, which answers a one-line page when it finishes.
+
+That callback is checked against the local session cookie, and the cookie is `SameSite=Strict`, so a browser that treats the redirect back from Google as cross-site may arrive without it and be answered with an authentication error instead of the page. **Expect to paste:** when that happens, or when the browser cannot reach this server at all, copy the whole `http://127.0.0.1:...` address from its address bar and paste it when asked. Both routes do exactly the same thing and are equally safe - the state in that address is what authorizes the completion - and pasting is the path `scripts/youtube_auth.py` has always used, which still works. Until a consent smoke against a real account confirms that the automatic callback lands signed in, paste is the documented path rather than the fallback. Authorizing YouTube from a remote or hosted address is not implemented: only a loopback redirect is accepted, and anything else is refused.
+
 ## Portraits
 
 By default, portraits load from the repository-level `portraits` folder. You can override the folder in **Settings**. If a saved project points to a portrait folder that no longer exists, the app falls back to the default portraits.

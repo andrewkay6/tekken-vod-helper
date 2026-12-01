@@ -3922,3 +3922,301 @@ Next packet and its exact read/write scope:
   gaps want a real affordance: the incomplete run (a warning with review items and nothing to
   apply), and a proposal whose based_on revision is older than the project the operator is
   now looking at.
+
+## Packet 20 - credentials provider and YouTube authorization (2026-12-01)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. Two of its Security paragraphs now have
+  an implementation. "Windows uses existing credential targets. Headless hosts use an
+  injected operator-configured provider and report unavailable capabilities clearly" is
+  services/credentials.py: one provider interface, the legacy targets behind it, an injected
+  provider for tests and headless runs, and a kind of "unavailable" that refuses writes
+  instead of pretending. "YouTube authorization must open the system browser with validated
+  OAuth state and a bounded callback lifetime. Distinguish local installed-app authorization
+  from remote server authorization; do not assume a loopback callback reaches a remote
+  server" is services/youtube_auth.py plus the seven routes. What this packet does *not*
+  close, and says so in a refusal rather than a silence, is remote (hosted) server
+  authorization: the plan's "Gate remote OAuth behind an independently verified provider
+  configuration" is still unimplemented, and a non-loopback redirect base is answered
+  remote_authorization_unavailable.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux), pytest 8.4.2, fastapi 0.165.0, starlette 1.10.0, pydantic 2.14.4.
+  services/credentials.py imports sys, threading, dataclasses, typing and
+  tekken_vod_helper.windows_credentials; services/youtube_auth.py imports json, secrets,
+  threading, time, urllib.{error,parse,request}, webbrowser, dataclasses, typing,
+  tekken_vod_helper.youtube_client and .credentials - pinned by an AST check on that
+  module's own import statements, which also asserts it never imports windows_credentials
+  directly, because going around the provider is the exact thing this packet exists to stop.
+  server/integration_routes.py imports json, typing, FastAPI/pydantic/Starlette
+  (concurrency.run_in_threadpool, responses), the two services, server.schemas and
+  server.security. No requirements file was touched and nothing new is needed:
+  dependency-report.json is not inside the repository snapshot, but the recorded environment
+  at ../job-logs/dependency-report.json is state ready, Python 3.13, 27 wheels, 76 Debian
+  packages. Internet is disabled and no test wants it: the token endpoint is reached only
+  through a stand-in urlopen, the browser through an injected opener, and every credential
+  read in every test goes through an injected provider or a $TVH_CREDENTIALS_FILE inside
+  tmp_path.
+
+Packet/subpacket:
+  20 (whole packet; no subpackets). Of its three listed dependencies it uses packet 03's
+  checks and the error envelope; it turns out to need neither packet 10's lane (nothing here
+  is a job - the exchange is one bounded POST and it runs in a worker thread) nor packet 19's
+  review service, which is as well, because 19 has no credential reads to offer. Packet 21 is
+  the first consumer.
+
+Test-contract commit and expected red result:
+  tests/services/test_credentials.py (29 checks), tests/services/test_youtube_authorization.py
+  (90), tests/server/test_youtube_auth.py (65) and tests/server/test_credential_routes.py
+  (10) - 194 checks, all running, none skipped. Red before implementation was
+  ModuleNotFoundError: No module named 'tekken_vod_helper.services.credentials'. The store
+  contract and the authorization contract are split by object rather than by layer, and the
+  route contract is split in two because "the provider cannot serve" needs applications built
+  over three different providers while the YouTube flow needs one with a fake exchanger, a
+  fake opener and a fake clock. tests/services/test_credentials.py and
+  tests/server/test_youtube_auth.py are the two the packet names; test_credentials.py's
+  basename is unique across tests/services, tests/runtime and tests/server precisely so that
+  pytest can import both by basename in the single run the owner check makes (the same rule
+  packet 22a recorded for test_detection_service.py).
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - services/credentials.py: the CredentialProvider protocol (read/write/delete plus kind)
+    and its three implementations - LegacyCredentialProvider (kind "windows" on Windows,
+    "file" elsewhere, delegating to windows_credentials.read_credential, write_credential
+    and delete_credential so the targets and the storage are exactly the legacy ones),
+    MemoryCredentialProvider (kind "injected") and UnavailableCredentialProvider (kind
+    "unavailable": reads None, refuses every write); CredentialStore, whose only slots are
+    the start.gg token, the YouTube client (both halves or nothing) and the YouTube refresh
+    token, addressed by no other means - there is deliberately no method that takes a target,
+    and the four names it reaches for are imported from windows_credentials rather than
+    retyped; CredentialStatus, three booleans and the provider kind; CredentialStoreError and
+    its CredentialsUnavailable subclass, with fixed text and the provider's own message
+    suppressed rather than chained, because off Windows that message is a sentence about a
+    file path; an RLock around every operation, since one client is two targets rewritten
+    into one JSON file.
+  - services/youtube_auth.py: YouTubeAuthorizer over a CredentialStore with injectable
+    token_exchanger, browser_opener, clock and pending_seconds (defaults: one bounded POST
+    to youtube_client.TOKEN_URL, webbrowser.open, time.time, 600 seconds); start(), which
+    mints a 256-bit state from secrets, builds the link through
+    youtube_client.authorization_url with MANAGE_SCOPE, keeps at most one pending
+    authorization, and opens the browser only when asked; complete(state, code, error=None),
+    which matches the state with compare_digest and times it out before it reads a client,
+    exchanges anything or writes anything; complete_redirect_url for the pasted address;
+    forget(); parse_redirect_url; AuthorizationError with the five frozen codes
+    (authorization_state_invalid, authorization_expired, authorization_failed,
+    youtube_client_missing, remote_authorization_unavailable), all 409, all fixed text.
+  - server/integration_routes.py: the seven routes, all behind require_session, all reading
+    their bodies by hand after packet 03's four checks, with run_in_threadpool around every
+    call that can block or touch the store.
+  - server/app.py: ServerSettings gains the credential_provider injection point, create_app
+    puts the CredentialStore on app.state.credentials and the authorizer on
+    app.state.youtube_auth, and attaches the family. server/schemas.py: the request and
+    response models, purely additive; a blank credential is refused by a validator whose
+    error names no reason, because _brief_validation_errors answers field location and type
+    only.
+  - The callback page is two fixed strings and nothing else - "YouTube is connected. You can
+    close this tab." at 200, "YouTube sign-in did not complete. You can close this tab." at
+    400, no script, no link, no value, and the same line whatever the reason, because a page
+    a browser can render is not where a state-machine diagnosis belongs.
+
+Route inventories:
+  tests/server/test_boot.py and tests/server/test_access.py were changed only where they
+  enumerate registered routes, which this packet is allowed to do and nothing else is: the
+  sorted list and the exact-route-set gained the seven /api/v1/integrations paths, and the
+  set gained the seven method asserts (GET on the status and the callback, PUT with DELETE on
+  the token, PUT on the client, POST on authorize and on authorize/complete, DELETE on
+  authorization). Both "no feature route yet" loops lost only the "/api/v1/integration"
+  family ban, which this packet now owns; /api/v1/integrations/obs stays in test_boot's
+  unowned-path list and still answers a JSON 404, asserted again in
+  tests/server/test_youtube_auth.py because this packet is the reason it could have started
+  answering something else. Two comment lines were reworded to say which family moved from
+  banned to owned. No security, redaction or error assertion was relaxed, and
+  test_no_feature_route_or_path_addressed_reader_is_registered and
+  test_no_feature_routes_or_docs_endpoints_are_registered pass with only those edits.
+
+Verification:
+  - python3 -m pytest -q -p no:cacheprovider tests/services/test_credentials.py -> 29 passed.
+  - ... tests/services/test_youtube_authorization.py -> 90 passed.
+  - ... tests/server/test_youtube_auth.py -> 65 passed.
+  - ... tests/server/test_credential_routes.py -> 10 passed.
+  - All four in one run -> 194 passed in 2.62s, none skipped.
+  - The two inventories -> 468 passed in 14.83s.
+  - The owner check argv, with the sha256 of _sandbox_checks/fullstack_packet20_check.py
+    verified first: FULLSTACK_PACKET20_CHECK_PASSED (its fixed set: 2132 passed, 8 skipped;
+    its credential-and-authorization run: 94 passed, none skipped). The 8 skips are packet
+    11's Windows job-object tests, pre-existing on Linux.
+  - Shared storage is measured, not argued: tests/services/test_credentials.py writes through
+    the store and reads back with windows_credentials.read_startgg_token and friends, then
+    writes with the legacy module and reads through the store, against the real
+    $TVH_CREDENTIALS_FILE in a tmp_path, asserting mode 600 on the file and 700 on its
+    directory; tests/server/test_credential_routes.py does the same through HTTP.
+  - Redaction is measured with distinctive values in every direction: one sweep drives every
+    route in the family, including every refusal this packet can produce, and asserts that no
+    planted client id, client secret, refresh token, authorization code, state value, target
+    name, bootstrap token or filesystem path appears in any body. The log half of that claim is
+    deliberately narrower than "nothing is ever logged": the sweep asserts that the records
+    attributed to this application's own loggers (tekken_vod_helper and below) are *zero* for
+    the whole flow, which is what this packet writes - it is not a claim about the uvicorn
+    access logger, which this packet does not own and which does record the callback query
+    string by default. Gap 3 states that, and the bullet below measures it.
+  - The access-log exposure in gap 3 is measured rather than asserted. Replaying uvicorn's own
+    call - logging.config.dictConfig(uvicorn.config.LOGGING_CONFIG), then
+    install_access_log_filter(), then uvicorn.access.info('%s - "%s %s HTTP/%s" %d', ...) with
+    the path from uvicorn.protocols.utils.get_path_with_query_string - prints
+    /api/v1/session/bootstrap?token=[redacted] and, beside it,
+    /api/v1/integrations/youtube/callback?state=<the state>&code=<the code> with both values
+    intact, at 200 and again at 401. No socket is opened and no request is served: it is the
+    same formatter, logger, level and filter the launcher installs.
+  - "Nothing on the event loop" is checked by asking the worker whether it has one: the fake
+    exchanger, the fake opener and a recording provider each call asyncio.get_running_loop(),
+    which raises in a thread with no loop. Mutation-tested in both directions - calling
+    authorizer.complete inline in the handler makes the recorded list all-True and the check
+    red.
+  - The state machine is checked at both doors, because they are the same call: a wrong state
+    costs the guesser nothing and costs the operator nothing (the pending authorization is
+    still completable after a refused guess), a matched state is spent before the exchange so
+    a replay cannot reach Google twice, an expired state is refused at both doors and stores
+    nothing, and the deadline the start answered is the deadline that binds.
+
+Baseline exceptions (unchanged/new):
+  - Unchanged: python3 -m pytest -q tests/test_boundary_*.py --continue-on-collection-errors
+    -> 9 failed, 703 passed, 22 skipped, 18 errors in 3.99s at the end of this packet, the
+    same counts packet 22a recorded (frozen corpora this snapshot does not carry, two of them
+    collection errors). Nothing here touched the detector.
+  - Unchanged: the tkinter availability rule for the legacy app tests, and packet 11's
+    Windows-only job-object skips.
+  - New: none. No skip, xfail or changed expectation was introduced anywhere.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. ServerSettings takes credential_provider as an InitVar pseudo-field rather than a sixth
+     dataclass field. Two frozen checks - test_boot.py's
+     test_server_settings_is_a_frozen_dataclass_with_the_frozen_fields and test_access.py's
+     test_server_settings_gains_the_frozen_fields_with_defaults - assert that
+     dataclasses.fields() names exactly data_dir, static_dir, instance_id, allowed_roots and
+     bootstrap_token, and the owner check permits no line in those two files except route
+     inventory entries and comments. An InitVar keeps both halves of the contract: the
+     constructor accepts credential_provider=..., the instance reads it back, None still means
+     the legacy provider, and fields() keeps the five names. What it costs is that an added
+     field is invisible to fields(), repr and __eq__, which is right for wiring and wrong for
+     identity - so if a later packet ever needs two applications distinguished by provider,
+     that is the moment to reopen this with the owner rather than to quietly compare objects.
+  2. The callback needs this browser's session cookie, and a browser may not send it. Every
+     route in the family is behind require_session as the contract states, and packet 03's
+     cookie is HttpOnly SameSite=Strict; a top-level redirect from accounts.google.com back to
+     127.0.0.1 is cross-site, so a browser that honours Strict literally will get a JSON 401 at
+     the callback and have to use the paste route, which exists for exactly that shape of
+     failure and is what scripts/youtube_auth.py always did. This is unverifiable without the
+     owner's real consent smoke, which is why the smoke is listed below as still required
+     rather than as done. Until that smoke says otherwise the paste route is the expected
+     completion path and the README documents it as such; the automatic callback is the path
+     that has to prove itself, not the other way round. Nor is the cure to weaken anything
+     here: making the callback arrive unauthenticated means exempting one route from the
+     cookie check while keeping the loopback Host check, with the single-use state as the CSRF
+     guard, and that is the owner's decision rather than an editing choice in this packet.
+  3. The default launcher logs the callback's state and authorization code. A GET callback
+     carries both in a query string, and that string reaches the operator's console in the
+     default configuration - not because anybody turned logging up. server/__main__.py calls
+     uvicorn.run(app, host=HOST, port=args.port, workers=WORKERS, reload=RELOAD) with no
+     access_log override, uvicorn's own default is access_log=True with uvicorn.access at INFO
+     on a stdout handler, and the access line is built from get_path_with_query_string, which
+     appends the raw query string. Packet 03's BootstrapCredentialFilter rewrites the token on
+     the bootstrap path only, and the frozen test in test_access.py asserts that "another path
+     keeps its query", so this packet did not widen that filter: the 200 and the 401 answer of
+     a callback both log a state and a code, and every rejected guess at the callback is
+     logged too. What the design does have is that the state works once and dies with the
+     pending record in ten minutes, which bounds the window without closing it - the code is
+     Google's one-time credential, and this server has no say in how long that stays
+     redeemable elsewhere. OWNER FOLLOW-UP,
+     packet-21-adjacent: mask state and code on the callback path in BootstrapCredentialFilter
+     (or exempt that one route from access logging) and change that frozen test in the same
+     commit - server/__main__.py and the access-log test are packet 03's and outside this
+     packet's allowlist, which is the only reason this is written down instead of fixed.
+  4. [::1] is accepted by the service's loopback rule and unreachable over HTTP, because
+     packet 03's frozen _ALLOWED_HOSTNAMES names 127.0.0.1 and localhost only. The service
+     accepts all three spellings the contract lists so that widening the host allowlist later
+     does not need a second rule here; a [::1] Host header is refused today with
+     forbidden_host, and no route can produce such a redirect URI.
+  5. Status codes were chosen inside the frozen envelope rather than added to it. 409 carries
+     every authorization refusal including youtube_client_missing (the request was well-formed
+     and the server's own state is what said no); 400 youtube_client_invalid is only for a
+     body that parsed but was not a usable client document, while a wrong-shaped body stays
+     packet 02's 422 invalid_request; 503 credentials_unavailable is built as an ErrorBody by
+     the route rather than raised as an HTTPException, because _ERROR_BY_STATUS[503] belongs to
+     packet 02 and says frontend_not_built.
+  6. A state is spent before the client is read. So a completion whose match succeeded and
+     whose client had vanished in the meantime is youtube_client_missing and is not
+     retryable - the operator starts again, which is one click and cannot be replayed. The
+     opposite order would leave a matched state live across a failure.
+  7. POST /api/v1/integrations/youtube/authorize accepts an absent body. Every field it takes
+     is optional, so "no body" and "{}" mean the same thing; a malformed body is still a 422.
+     The other six routes require a body where they need one.
+  8. Storing a new YouTube client does not revoke a refresh token stored under the old one.
+     It is a separate slot, the legacy app has always treated it that way, and DELETE
+     .../youtube/authorization is the explicit way to drop it. A later packet that shows
+     "this token belongs to a different client" is a UI affordance, not a data change.
+  9. An injected provider is never validated at startup, so a create_app call with a provider
+     that cannot be read answers 503 on the first credentials request rather than refusing to
+     boot. The bootstrap contract in packet 02 refuses unusable *paths* before the socket
+     opens; a provider is not a path, and refusing to start over an object the operator
+     injected in code would move a configuration error into a place nothing can report it.
+  10. Capabilities gained no flag, as instructed: ProjectFeatures still answers exactly
+     project, editing, jobs and file_grants, and GET /api/v1/integrations/credentials is the
+     answer about start.gg and YouTube. A test in tests/server/test_credential_routes.py
+     asserts the four keys so that a later packet adds a flag on purpose and not by accident.
+
+Manual check still required of the owner:
+  A consent smoke against a real YouTube channel with an authorized test account has not been
+  run and cannot be run here - internet is disabled and no real credential or Google account
+  was touched by anything in this packet. What it has to establish, in order: whether the
+  operator's browser reaches the callback with its session cookie at all (gap 2 above, which
+  is why the README tells the operator to expect to paste until this is proved, and why a
+  JSON 401 at the callback is the expected first result rather than a new bug); that Google
+  accepts the loopback callback path as the redirect URI of the installed-app client in use;
+  that the refresh token written by this server is the one the legacy scripts read (and the
+  other way round); and that a denied consent lands on the failure page rather than a JSON body.
+  While the same smoke is running, the operator should also decide on gap 3: the callback's
+  state and code are written to the console by the default launcher's access log, and the one
+  line of that log is enough to see it. That masking belongs in server/__main__.py with its
+  own test change, which is a packet 03 edit and therefore this owner's call, not this
+  packet's.
+  Remote (hosted) authorization remains unavailable, by design and not by omission: the
+  service refuses any redirect base that is not a loopback name with
+  remote_authorization_unavailable, and the plan's gate for remote OAuth - an independently
+  verified provider configuration - is not implemented in this packet.
+
+Decisions or blockers:
+  1. No blocker.
+  2. token_exchanger, browser_opener and clock are public attributes as well as constructor
+     arguments, for packet 22a's reason restated in the module: create_app builds the service
+     with the real defaults, and a test must be able to drive the application it built rather
+     than build a second one.
+  3. The default exchanger is a second copy of the legacy POST rather than a call into it,
+     because youtube_client.exchange_code_for_refresh_token writes the refresh token through
+     windows_credentials itself - around whatever provider this application was started with.
+     A test asserts the module never names that function, so the duplication cannot rot into
+     an accident.
+  4. The write of a client pair is one store operation over both targets, and a provider that
+     fails between them is reported as no client at all. Half a client cannot exchange a code,
+     and a status answer that called it configured would be a lie that costs an operator a
+     debugging session.
+  5. Nothing outside the allowlist moved: no edit to windows_credentials.py, youtube_client.py,
+     scripts/youtube_auth.py or scripts/youtube_api.py; no frontend file; no requirements file;
+     no docs/full-stack-packets.md; nothing deleted; and the only existing tests touched are
+     the two route inventories above, additively.
+
+Next packet and its exact read/write scope:
+  Packet 21 - the Upload screen and explicit submission, which is what these routes were built
+  for. Reads: GET /api/v1/integrations/credentials (the youtube_authorized flag), the
+  CredentialStore's named slots through app.state.credentials, packet 19's review service,
+  packet 10's lane for the submission job, and packet 09's envelope for the revision a payload
+  preview is tied to. Writes: frontend/src/features/uploads/ plus its test, the Uploads
+  placeholder in packet 04's shell, its own capability flag, and the submission routes and job
+  in a new module. It must reach a refresh token through the store or an injected provider and
+  never through windows_credentials or youtube_client.read_stored_credentials directly - the
+  whole point of this packet is that the server has one way in - and it must not reuse
+  exchange_code_for_refresh_token. Submission is a job on the lane, never a request handler
+  that talks to Google, and a cancelled or timed-out submission reconciles per-video rather
+  than replaying.

@@ -481,6 +481,13 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
         "/api/v1/detection/{job_id}/proposal",
         "/api/v1/detection/{job_id}/apply",
         "/api/v1/detection/{job_id}/reject",
+        "/api/v1/integrations/credentials",
+        "/api/v1/integrations/startgg/token",
+        "/api/v1/integrations/youtube/authorization",
+        "/api/v1/integrations/youtube/authorize",
+        "/api/v1/integrations/youtube/authorize/complete",
+        "/api/v1/integrations/youtube/callback",
+        "/api/v1/integrations/youtube/client",
         "/assets",
     }
     assert routes["/api/v1/session"] == ["GET"]
@@ -507,15 +514,24 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
     assert routes["/api/v1/detection/{job_id}/proposal"] == ["GET"]
     assert routes["/api/v1/detection/{job_id}/apply"] == ["POST"]
     assert routes["/api/v1/detection/{job_id}/reject"] == ["POST"]
+    # Packet 20: the credentials status is a read, its writes are PUT/DELETE, and the
+    # YouTube family has two completion doors - the browser callback and the paste.
+    assert routes["/api/v1/integrations/credentials"] == ["GET"]
+    assert routes["/api/v1/integrations/startgg/token"] == ["DELETE", "PUT"]
+    assert routes["/api/v1/integrations/youtube/client"] == ["PUT"]
+    assert routes["/api/v1/integrations/youtube/authorize"] == ["POST"]
+    assert routes["/api/v1/integrations/youtube/authorize/complete"] == ["POST"]
+    assert routes["/api/v1/integrations/youtube/callback"] == ["GET"]
+    assert routes["/api/v1/integrations/youtube/authorization"] == ["DELETE"]
 
 
 def test_no_feature_route_or_path_addressed_reader_is_registered(data_dir, vault):
     paths = [route.path for route in make_app(data_dir, vault).routes]
-    # Packet 09 registered ``/api/v1/project`` and ``/api/v1/capabilities``, and packet 06
-    # registered ``/api/v1/media/{grant_id}``; every other family below stays unregistered.
+    # Packet 09 registered ``/api/v1/project`` and ``/api/v1/capabilities``, packet 06
+    # registered ``/api/v1/media/{grant_id}`` and packet 20 registered
+    # ``/api/v1/integrations``; every other family below stays unregistered.
     for family in (
         "/api/v1/overlay",
-        "/api/v1/integration",
         "/api/v1/files/native",
         "/api/v1/files/content",
         "/api/v1/files/read",

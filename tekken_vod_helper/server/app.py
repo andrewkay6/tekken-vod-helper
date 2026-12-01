@@ -25,7 +25,7 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -40,10 +40,13 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
 
 from ..runtime.jobs import JobService, JobStore
+from ..services.credentials import CredentialProvider, CredentialStore
 from ..services.detection import DetectionService
 from ..services.files import FileGrantError, FileGrants
 from ..services.projects import ProjectRepository
+from ..services.youtube_auth import YouTubeAuthorizer
 from .detection_routes import add_detection_routes
+from .integration_routes import add_integration_routes
 from .job_routes import add_job_routes
 from .media_routes import add_media_routes
 from .project_routes import PROJECT_RECOVERY_FILENAME, ProjectWorkspace, add_project_routes
@@ -108,13 +111,29 @@ class StartupError(Exception):
 
 @dataclass(frozen=True)
 class ServerSettings:
-    """The injected runtime paths and identity of one application instance."""
+    """The injected runtime paths and identity of one application instance.
+
+    ``credential_provider`` is an ``InitVar`` pseudo-field rather than a sixth field: it
+    is accepted by the constructor and readable on the instance like any other setting,
+    but ``dataclasses.fields()`` keeps naming exactly the five fields packets 02 and 03
+    froze, which is what :mod:`tekken_vod_helper.server.integration_routes` and the two
+    route inventories depend on. It is wiring, not identity: two settings that differ
+    only in provider describe the same application, and neither one's value is ever a
+    credential (``None`` means the legacy provider, and a provider object is not
+    serialisable into a response).
+    """
 
     data_dir: Path
     static_dir: Path | None = None
     instance_id: str | None = None
     allowed_roots: tuple[Path, ...] = ()
     bootstrap_token: str | None = None
+    credential_provider: InitVar[CredentialProvider | None] = None
+
+    def __post_init__(self, credential_provider: CredentialProvider | None) -> None:
+        # Frozen, so the assignment has to bypass ``__setattr__``; this is the documented
+        # way an InitVar keeps a value the application reads back off the settings.
+        object.__setattr__(self, "credential_provider", credential_provider)
 
 
 class _CleanupRegistry:
@@ -520,6 +539,16 @@ def create_app(settings: ServerSettings) -> FastAPI:
     detection.register()
     app.state.detection = detection
 
+    # Packet 20: the credentials. One store over the injected provider - ``None`` being
+    # the legacy one, which is the Windows Credential Manager on Windows and the mode-600
+    # JSON file elsewhere, so a token saved by the desktop app is read here and vice
+    # versa - and the local YouTube authorization that writes through it. Both live on
+    # this instance, so an application started with an injected provider in a test never
+    # opens the operator's real credential file.
+    credentials = CredentialStore(settings.credential_provider)
+    app.state.credentials = credentials
+    app.state.youtube_auth = YouTubeAuthorizer(credentials)
+
     @app.get(HEALTH_PATH)
     async def health() -> Health:
         return Health(instance_id=instance_id, build_id=build_id)
@@ -529,6 +558,7 @@ def create_app(settings: ServerSettings) -> FastAPI:
     add_media_routes(app)
     add_project_routes(app)
     add_detection_routes(app)
+    add_integration_routes(app)
 
     app.add_exception_handler(StarletteHTTPException, _http_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)

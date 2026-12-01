@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class Health(BaseModel):
@@ -422,3 +422,96 @@ class DetectionProposal(BaseModel):
     artifacts: ProposalArtifacts
     decision: ProposalDecision | None
     error: JobError | None
+
+
+# ------------------------------------------------------------------ packet 20: integrations
+
+
+#: A generous ceiling on what a credential document can hold, and a ceiling all the
+#: same: these values are pasted by a person, and a caller that sends a megabyte is
+#: asking for a memory problem rather than a credential.
+_SECRET_MAX = 4096
+_DOCUMENT_MAX = 16384
+_URL_MAX = 8192
+
+
+def _secret(value: str) -> str:
+    """A stored value, trimmed, or nothing at all: blank is not a credential."""
+    stripped = value.strip()
+    if not stripped:
+        # No reason text: pydantic puts the exception message in ``ctx``, and the value
+        # that failed validation is never far from it in anyone's log.
+        raise ValueError("blank")
+    return stripped
+
+
+class CredentialStatusView(BaseModel):
+    """What is configured, as three booleans and the kind of provider that answered.
+
+    No value, no length, no prefix, no filename. This is the whole answer a settings
+    screen needs to show a tick, and everything it does not show is deliberate: a body
+    that carried a token would put that token in a browser cache, a proxy log and any
+    screenshot the operator takes.
+    """
+
+    provider_kind: str
+    startgg_token: bool
+    youtube_client: bool
+    youtube_authorized: bool
+
+
+class StartggTokenRequest(BaseModel):
+    """The token, and nothing else. There is no read that would answer with it."""
+
+    token: str = Field(min_length=1, max_length=_SECRET_MAX)
+
+    _trimmed = field_validator("token")(_secret)
+
+
+class YouTubeClientRequest(BaseModel):
+    """One client, in either shape a caller has it in.
+
+    A caller that downloaded ``client_secret_*.json`` pastes the file as text, which is
+    what the legacy setup script takes on the command line; a caller that has the two
+    values types them. Sending both shapes at once is refused rather than guessed, and a
+    document that cannot be read is ``youtube_client_invalid`` - the code the route owns,
+    not a validation report about a secret-bearing body.
+    """
+
+    client_id: str | None = Field(default=None, max_length=_SECRET_MAX)
+    client_secret: str | None = Field(default=None, max_length=_SECRET_MAX)
+    client_json: str | None = Field(default=None, max_length=_DOCUMENT_MAX)
+
+
+class YouTubeAuthorizeRequest(BaseModel):
+    """Whether to also ask the operating system for a browser.
+
+    Default ``False``, because this server may have no desktop to open one on and a UI
+    that renders the link has already done the job. The answer never depends on it: the
+    link comes back either way.
+    """
+
+    open_system_browser: bool = False
+
+
+class YouTubeAuthorization(BaseModel):
+    """The consent link and the moment it stops working.
+
+    ``authorization_url`` is the only place the state value may appear, because it is
+    the only thing that can carry it to Google; ``expires_at`` is a wall-clock second,
+    and after it the link is refused without a request to Google at all.
+    """
+
+    authorization_url: str
+    expires_at: float
+
+
+class YouTubeCompleteRequest(BaseModel):
+    """The whole address the browser landed on, pasted.
+
+    Only its query is read, and only to find ``state`` and ``code``; the host is not
+    trusted for anything, so an operator who pastes the wrong address gets the same
+    answer as anyone who guesses a state wrong.
+    """
+
+    redirect_url: str = Field(min_length=1, max_length=_URL_MAX)
