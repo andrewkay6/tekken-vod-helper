@@ -1,0 +1,4 @@
+# Release build tooling (packet 23a): builds the installable wheel with the built web
+# UI inside it. Not needed to run the app.
+setuptools>=84,<85
+build>=1.6,<2
