@@ -4220,3 +4220,463 @@ Next packet and its exact read/write scope:
   exchange_code_for_refresh_token. Submission is a job on the lane, never a request handler
   that talks to Google, and a cancelled or timed-out submission reconciles per-video rather
   than replaying.
+
+## Packet 13a — editor screen: project, matches, timeline (2026-12-01)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. The editor is the first feature screen the
+  packet 04 shell was built to host, and the first client of the frozen project API (packet 09)
+  over file grants (packet 03) and media byte ranges (packet 06): opening a project, playing a
+  granted recording, marking and editing its matches, saving it, and surviving the two ways that
+  can go wrong — an unsaved copy left by a previous session, and a second window that wrote
+  first. Gate A therefore has its first end-to-end browser path: grant, load, mark, save, re-read
+  the file.
+
+Current runtime/library versions:
+  Node v24.22.1 under the pinned engines field. npm exists on this host (/opt/node/bin/npm), but
+  every frontend command here ran through the vendored offline runner instead —
+  python3 frontend/.offline-npm/run.py ci|run test|run typecheck|run build — because that is the
+  packet's contract and it installs from the offline cache only. Pinned and untouched by this
+  packet: React 19.3.1, Vite 8.3.8, @vitejs/plugin-react 6.3.0, Vitest 4.1.12, jsdom 27.4.0,
+  TypeScript 5.9.3, @testing-library/react 16.3.3, @testing-library/dom 10.4.2,
+  @testing-library/user-event 14.6.10, @types/react and @types/react-dom 19.3.0, @types/node
+  20.19.43. Python side: CPython 3.13.5, pytest 8.4.2, uvicorn 0.54.0. No package was added,
+  removed or upgraded, no requirements file, package.json or lockfile was touched, and no new
+  runtime, service, display or network dependency is needed: the new Python test imports pytest,
+  starlette.testclient and tekken_vod_helper.server.app plus the packet 09 schemas, over json,
+  pathlib and typing. Internet is disabled and nothing wanted it.
+
+Packet/subpacket:
+  13a of the split packet 13. Depends on 03, 04, 06 and 09, and consumes none of packet 12:
+  there is still no playback-preparation HTTP route, so this packet plays a granted file
+  directly and leaves preparation to 13b. Everything 13a does not take is named under "Next
+  packet" below.
+
+Prerequisites and input commits:
+  Packets 00-04, 06-12, 14, 16-17 and 19 at 8545365 ("Imported pinned source baseline"). No
+  commit is made by this task: the owner reviews and applies. frontend/package.json, the
+  lockfile, frontend/.npmrc, frontend/index.html, vite.config.ts, tsconfig*.json,
+  frontend/public/ and frontend/.offline-npm/ were never opened for edit and are byte-identical
+  to the baseline, and no file under tekken_vod_helper/ changed.
+
+Test-contract commit and expected red result:
+  frontend/src/features/editor/Editor.test.tsx (66 checks) and
+  frontend/src/features/editor/api.test.ts (12 checks) are the frontend contract, and
+  tests/server/test_editor_contract.py (3 checks over one fixture) is the Python one. Written
+  before the implementation files were readable, red is a resolution failure rather than an
+  assertion: with features/editor/ absent, vitest exits 1 reporting "Failed to resolve import"
+  for ./Editor and ./api, and the Python file fails on its missing fixture directory instead of
+  skipping — that file has no skip path at all, because a skipped contract reads exactly like a
+  passed one. All existing tests are frozen and untouched: tests/ and the packet 04 pair
+  (frontend/src/App.test.tsx, frontend/src/api/client.test.ts) pass unchanged, 18 + 17 of these
+  checks among them.
+
+Implementation commit:
+  Applied by the owner, not by this task.
+
+What this packet adds:
+  - frontend/src/features/editor/api.ts: EditorApi, the editor's typed surface, and HttpEditorApi
+    over ApiClient.request — project/roots/grant/load/save/recovery/command and mediaUrl, with
+    the frozen types mirrored field for field from server/schemas.py (ProjectEnvelope,
+    ProjectMatch, ProjectStateView, ProjectRecovery, Root, Grant). Optional arguments are dropped
+    rather than sent as undefined, because packet 09 reads which fields a document carried to
+    tell "not offered" from "offered as empty". Errors stay the packet 04 ApiError: the screen
+    needs status 409 and code revision_conflict, the client already carries both, and a second
+    error mapping here would be a second opinion on a frozen contract.
+  - frontend/src/features/editor/video.ts: VideoAdapter — currentTime, duration, paused, seek,
+    togglePlay and one subscription carrying time and metadata events — with ElementVideoAdapter
+    as the only thing that touches an HTMLVideoElement. Timeline commands are written against the
+    interface, which is what makes a mark testable without JSDOM playback.
+  - frontend/src/features/editor/Editor.tsx: the screen. Startup reads project() behind a
+    role="status" line and uses ErrorNotice on failure; the recovery prompt is decided by that
+    first envelope alone (available and not dismissed), offers "Restore it" / "Keep current
+    project" / "Discard it", and asks on screen before the delete. Opening reads roots() and takes
+    a path relative to the chosen root — with no roots it says "No folders are shared with the
+    app. Start the server with --allowed-root DIR." — then grants, then loads or plays; a refused
+    grant, load or save is an ErrorNotice and the open project stays exactly as it was, and
+    missing_media is a plain warning naming fields, never paths. The match list is a captioned
+    table in envelope order over Start, End, Player 1, Player 2, Round, with elapsed media times
+    (M:SS, H:MM:SS past an hour, "Open" for a null end), a start cell whose button seeks and
+    takes its row, rows selectable by click, Enter and Space, and aria-selected on the row the
+    screen is addressing. Every edit
+    goes through one command carrying this screen's revision; the returned envelope becomes the
+    state; a recovery write follows each accepted command and its own failure is a quiet
+    role="status" line, never a modal — unless that write was refused for its revision, which is
+    the conflict screen's business. The details form edits the six fields as a local draft,
+    flushed by Apply and before any selection change, sending only the fields the operator
+    changed against the row as this screen last agreed it, and a
+    refused flush keeps both the selection and what was typed. Save writes to the project's own
+    file, and asks for a root and a relative path when has_source_path is false. A 409
+    revision_conflict from any write opens an alert that offers to re-read — keeping the draft,
+    and offering "Apply my changes again" only once the draft's match id is known to still exist
+    at the new revision. Nothing is ever resent on its own.
+  - frontend/src/features/editor/editor.css: system fonts, the packet 04 tokens, no remote URL,
+    one column down to 360px, with the table the only thing allowed to scroll and inside its own
+    container.
+  - The shell seam: App keeps its props and behaviour and gains an optional editorApi. With one
+    and features.project true, the Editor workspace renders the editor under the existing
+    <h2>Editor</h2>; without one it renders exactly the placeholder packet 04 left, which is what
+    the frozen App.test.tsx still asserts. main.tsx passes the real HttpEditorApi built over the
+    one real ApiClient. The editor adds no main, no h1, no h2 — it starts at h3 — and no eyebrow
+    or subtitle anywhere. Space, the arrows, M, E, Up and Down are the shortcuts and they are
+    listed in a visible "Keyboard shortcuts" disclosure; all of them stand down while a text
+    field, select or contenteditable has the keyboard.
+  - frontend/src/features/editor/__fixtures__/timeline-session.json: 21 ordered requests —
+    method, path and body — for one realistic session: read, open a project from a root and grant,
+    grant the recording, mark at the playhead, set an end, survive a refused stale write, re-read,
+    flush a draft, swap, clear the end, delete a row, save, with the recovery copy written after
+    each accepted command and no write repeated. Grant and match ids appear only as $references to
+    the answer that minted them, the same way the screen substitutes them.
+  - tests/server/test_editor_contract.py replays that file through a real create_app over a
+    temporary data dir and one approved root holding the project and the recording, with the
+    session/CSRF client built the way tests/server/test_project_routes.py builds it. It asserts
+    every answer's status, that every envelope parses as ProjectEnvelope (and roots and grants as
+    Root and Grant), that the stale write answers 409 revision_conflict naming the revision the
+    server is at, that the copy is on disk exactly while an answer says it is and is retired by the
+    save, that the saved bytes carry the mark, the renamed player, the cleared end and the deleted
+    row, and that re-opening the saved file gives those matches back at revision 1 under a new
+    project id and fresh m_000N ids. No answer ever repeats the vault path, the data dir, the OBS
+    password or the session credential, and the same steps answered to a stranger are 401.
+
+Targeted/affected checks and results (all re-measured after the last edit):
+  - python3 frontend/.offline-npm/run.py run test -> 113 passed (4 files: 18 App, 17 client,
+    12 editor api, 66 editor).
+  - python3 frontend/.offline-npm/run.py run typecheck -> clean, exit 0.
+  - python3 frontend/.offline-npm/run.py run build -> exit 0; dist/index.html 0.53 kB,
+    dist/assets/index-DkxyuvN8.css 6.03 kB, dist/assets/index-B58phS4U.js 245.16 kB, and
+    dist/build.json {"build_id":"web-cf24dfa451dd"}.
+  - TVH_FRONTEND_DIST=frontend/dist TVH_REQUIRE_FRONTEND_BUILD=1 python3 -m pytest -q -rs
+    tests/server/test_editor_contract.py -> 3 passed in 0.58s, no skip line.
+  - ... tests/server/test_frontend_build.py -> 7 passed in 0.41s, no skip line.
+  - The owner check's Python set (tests/services, tests/runtime, tests/server,
+    test_project_recovery, test_migration_fixtures, test_headless_imports, test_cut_receipt,
+    test_util, test_app_export_jobs, test_overlay_integration, test_overlay_history,
+    test_thumbnail_dual_character) with the real build exported -> 1814 passed, 1 skipped in
+    67.12s. Packet 04 measured 1811 passed, 1 skipped: the three are this packet's contract file,
+    and the one skip is packet 09's recorded Windows-only job-object skip.
+  - Owner check _sandbox_checks/fullstack_packet13a_check.py (sha256 6d1d3634...7db66 verified
+    first, then exec'd) -> FULLSTACK_PACKET13A_CHECK_PASSED.
+  - Scope, verified and not assumed: git status lists exactly this packet's files — the seven new
+    frontend/src paths, the one new Python test, App.tsx, main.tsx, vitest.setup.ts, README.md,
+    frontend/README.md and this ledger — with nothing deleted and no existing test changed.
+    frontend/dist/, node_modules/ and frontend/.offline-npm/ stay gitignored, so the built bytes
+    are evidence here and an artifact there, never a diff.
+
+Manual platform evidence:
+  None claimed. Every state, request body and refusal is observed twice — once in jsdom against a
+  model of the API, once in Python against the real routes — but three things a headless Linux
+  container cannot check remain for the owner in a real browser: that a granted recording actually
+  seeks and plays audio in the element, that the layout reads well at 360px, and that a screen
+  reader announces the status, alert and table selection in the order written. None of the three
+  changes a byte of the contract the automated checks pin.
+
+Baseline exceptions (unchanged/new):
+  - Unchanged: most other repository tests need ignored build/ data absent from this snapshot; per
+    the packet limits they were left alone, and the owner check does not run them.
+  - Unchanged: the tkinter availability rule for the legacy app tests, and the Windows-only skip
+    in tests/runtime.
+  - New: none. The frontend's own commands need Node and the vendored offline cache, which is why
+    the owner check runs them and a bare pytest does not.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. "asks for confirmation" is an on-screen confirm, not window.confirm. A native dialog cannot
+     be observed or answered in jsdom, so the alternative would trade a tested behaviour for an
+     untestable one; the confirm is inline, keyboard-reachable, and its Cancel sends nothing.
+  2. Rows are focusable <tr> elements carrying aria-selected, because the packet fixed the table's
+     five columns and a sixth for a select button would have changed them. Space and Enter select
+     the focused row when the row itself has the keyboard; the start cell keeps its own button,
+     which seeks and takes the row with it, and the row leaves that button's Enter and Space alone.
+  3. Space and Enter belong to whatever control has focus. The screen's own listener stands down
+     for a focused button, link, summary or row, so one keystroke cannot both play a video and
+     press a button. The rest of the shortcuts work from anywhere that is not a text field, a
+     select or a contenteditable.
+  4. The unsaved baseline is one number per project_id in sessionStorage. A read of a project_id
+     the browser has not seen adopts the revision it was given as clean; a reload of one it has
+     seen compares against the last save. That is the difference between telling an operator
+     "nothing to save" and losing an evening.
+  5. The conflict alert closes after a reload when the draft's match id no longer exists, because
+     its only other button would then be "Reload project" forever and "Apply my changes again"
+     would be a lie. While the id survives, the alert stays open until the draft is applied — that
+     is what the screen is for.
+  6. A stale revision cannot be manufactured by the client alone: it is only stale relative to
+     something else. The fixture therefore carries an "other_window" annotation naming the write
+     that happened first, and both runners perform it — the Python one as a real accepted command,
+     the frontend one inside its model — before sending the step that is refused for it.
+  7. Times on screen floor to whole seconds. A mark is stored to a millisecond because the service
+     rounds it there, and a table of 8:20.375 would read as an instrument, not as a position.
+  8. The save picker grants an existing path, because packet 03 will not grant a path that is not
+     there. "Save where?" therefore targets a file, and allow_replace keeps the schema's default
+     of True — the same reason the desktop app may autosave over its own project.
+  9. The video element is always rendered, with its src absent until a grant arrives, so the
+     adapter exists before there is media and a mark taken without a recording is a mark at 0
+     rather than a crash. A new grant clears the remembered playhead and duration: what the
+     previous file said about itself is not true of this one.
+  10. Capabilities.features.editing is read by the shell and not gated on: packet 09's commands
+     live under features.project, and the frozen contract names project as this screen's flag.
+     Live, Upload and Detection keep saying "Not available in this build yet."
+
+Decisions or blockers:
+  1. No blocker.
+  2. The contract is one file read by two languages rather than two hand-kept copies: the frontend
+     test asserts its model received the fixture's bodies, and the Python test replays the same
+     bytes against the real routes. A fake agreeing with the screen beside it proves consistency;
+     the replay is what proves the contract.
+  3. The editor keeps a ref view of the envelope, the selection and the draft beside the state,
+     because a flush is an awaited write followed by a selection change: reading state captured at
+     render time would flush a draft that had already been replaced.
+  4. One write at a time. A second click or key while a command is in flight is ignored rather
+     than queued, which is what keeps a held M from becoming four marks and a double-clicked Apply
+     from becoming two update_details commands.
+  5. Nothing outside the allowlist moved: no tekken_vod_helper/ file, no schema, no route, no
+     requirements file, no pinned dependency, no file in frontend/public/, no existing test, and
+     nothing deleted.
+
+Next packet and its exact read/write scope:
+  Packet 13b — the rest of packet 13, deliberately left whole. Two things remain and neither was
+  available to 13a: playback preparation with its cancel and retry, which needs the HTTP route
+  packet 12's service still has no route for — when that route lands, the editor's video source
+  becomes whatever preparation produces and the preparation state joins the screen — and the
+  Playwright browser integration that verifies a real audio-capable seek and save against the
+  running backend, which the pinned offline toolchain cannot carry today and which needs the owner
+  to add the dependency before any packet may want it. Reads this entry, Editor.tsx and its
+  EditorApi seam (a preparation call joins the eight methods there, not beside them), video.ts,
+  the fixture format the contract test already replays, and services/playback.py's prepared-source
+  rules through the new route. Write: frontend/src/features/editor/ and its tests, a new fixture
+  beside timeline-session.json, tests/server/test_editor_contract.py only where a route the editor
+  actually consumes is added, and this ledger. It must not touch tekken_vod_helper/ except through
+  the packet that owns a route, any pinned dependency, or the frozen props App takes.
+
+## Packet 13a — review fixes R1–R3 (2026-12-01, round 1)
+
+Reviewed against the packet 13a entry above. Three findings, all in the new screen, all
+reproduced by the reviewer without editing source or tests, and none of them caught by the owner
+check — which says something worth keeping in mind: a passing gate proves the contract the screen
+states, not every interaction the screen has. No frozen file moved: tekken_vod_helper/, every
+requirements file, frontend/package.json, the lockfile, .npmrc, index.html, vite.config.ts,
+tsconfig*.json and frontend/public/ stay byte-identical, and no existing test was edited.
+
+### R1 — a draft could revert a field its operator never touched
+
+Finding (reviewer-reported):
+- A draft snapshotted all six detail fields and the patch was that snapshot compared against the
+  row as it was *now*. Reproduced against the round-1 source: edit Notes only; another window
+  renames Player 1 on that same match; Apply conflicts; Reload project; Apply my changes again.
+  The resent `update_details` carried `player1` back at this screen's stale value alongside the
+  notes — a lost write, and exactly the thing the conflict screen exists to prevent. The same
+  defect was live for a draft that survived one of this screen's own accepted commands (a swap
+  moves the pair under an open draft).
+- Red regression, measured against the round-1 shape and green after the fix:
+  "reapplies only the field the operator touched, not a row that moved elsewhere".
+
+Changes:
+- A `Draft` now carries a `baseline`: the row as this screen last agreed with the server.
+  `changedFields` is `values` against that baseline, so the patch is what the operator typed and
+  nothing else.
+- `commit` rebases a live draft onto each new envelope: a field whose value still equals its
+  baseline follows the row, a field the operator changed does not. The untouched field therefore
+  shows and keeps the remote value, and the resend body cannot contain it.
+- `handleFailure` records the conflict against the draft's row only, never the selection's, so
+  "Apply my changes again" cannot be offered for a row with no draft behind it.
+- Covered again, without a conflict in sight, by "sends only the drafted field after another
+  command moved the same row": swap the drafted row, Apply, and the body is
+  `{expected_revision, command, match_id, character1}` and the swap survives.
+
+### R2 — the row ate its own start button's keyboard
+
+Finding (reviewer-reported):
+- The row's `onKeyDown` handled Enter and Space on every bubbled key event, and called
+  `preventDefault`, which cancels the native activation of the start-time button inside it. A
+  probe focusing the `0:10` button and pressing Enter and Space reached the fake adapter zero
+  times: the row could be selected by keyboard while the button in it could not be pressed.
+- Red regression, measured against the round-1 shape (`expected [] to deeply equal [ 240 ]`) and
+  green after the fix: "operates a start button from the keyboard, which the row must not
+  swallow".
+- This is the defect class the owner check cannot see: every check it runs passed with the button
+  unreachable, because nothing in it drove a keyboard into a nested control.
+
+Changes:
+- The row handles a key only when `event.target === event.currentTarget`, so a control inside the
+  row keeps its own Enter and Space.
+- The start button now seeks *and* selects through the same flush path a row click uses, which is
+  what the packet's two clauses ("Enter/Space on a focusable control in the row" selects, "each
+  row's start time is a button that seeks") ask for together. Its click handler still stops
+  propagation, so one press is one selection and a draft is never flushed twice.
+- The click-path check is renamed and extended to assert both halves:
+  "seeks to a start from the row's own button and takes the row with it".
+
+### R3 — a copy refused for its revision never reached the conflict screen
+
+Finding (reviewer-reported):
+- `copyRecovery` folded every failure into the quiet status line. When another window edits
+  between an accepted command and its `recovery("write", revision)`, the server answers 409
+  `revision_conflict` — correctly, and by design — but the screen showed a footnote while its own
+  view was stale for every write it would next make. No alert, no "Reload project", and no way to
+  see that the project had moved.
+- Red regression, measured against the round-1 shape (`Unable to find role="alert"`) and green
+  after the fix: "treats a copy refused for its revision as the conflict it is".
+
+Changes:
+- That one error kind is routed through the same conflict handling every other write uses; every
+  other copy failure keeps the quiet, non-blocking line, because the edit itself is safe in the
+  project and repeating a whole action to fix a copy would be worse than losing the copy.
+- The check asserts the part that matters most here — nothing is retried on its own: after the
+  refused copy the session shows exactly one command, one copy attempt and one project read, the
+  draft survives the reload, and only the operator's own "Apply my changes again" sends a second
+  command, at the revision the reload returned.
+
+Targeted checks and results (all re-measured after the last edit, against the fixed source):
+  - python3 frontend/.offline-npm/run.py run test -> 117 passed (4 files: 18 App, 17 client,
+    12 editor api, 70 editor). The four added checks are the R1, R2 and R3 regressions above.
+  - python3 frontend/.offline-npm/run.py run typecheck -> clean, exit 0.
+  - Each red measurement above was taken by reverting that fix alone in a scratch copy of
+    Editor.tsx, then restoring the fixed file from a byte copy and re-running the whole suite
+    green; no experiment was left in the tree.
+  - Owner check _sandbox_checks/fullstack_packet13a_check.py (sha256 6d1d3634...7db66 verified
+    first, then exec'd) -> FULLSTACK_PACKET13A_CHECK_PASSED: offline npm ci, 117 frontend tests,
+    typecheck, build and dist shape, the Python fixed set, and both mandatory tests run not
+    skipped.
+
+Contract gaps this round settled:
+  1. The draft's identity is its baseline, not the row. A screen that computes a patch against
+     live server state cannot tell "the operator changed this" from "somebody else changed
+     that", and the difference is only visible when the two disagree.
+  2. A key handler on a container owns a key only when the container itself was the target.
+     Anything else steals the keystroke from a control it merely wraps.
+  3. "Never a modal" for the recovery copy is about not interrupting an ordinary failure. It
+     does not extend to a conflict, which is the one copy failure whose whole point is that the
+     operator has to decide what happens next.
+
+Next packet: unchanged — packet 13b, the playback-preparation UI (with its cancel and retry) once
+the route exists, and the Playwright integration once the pinned toolchain can carry it, with the
+exact read/write scope recorded at the end of the packet 13a entry above. This round adds no route
+and no dependency, and leaves the request fixture byte-identical: all three defects were in how
+the screen behaves between its own requests, not in the requests themselves.
+
+## Packet 13a — review fixes R4–R5 (2026-12-01, round 2)
+
+Reviewed against the packet 13a entry and the R1–R3 fixes above. Two findings, both inside the
+conflict-reapply path that round 1 introduced: the baseline that fixed R1 was written but never
+retired, and the success path of the explicit resend cleared a conflict that had every right to be
+showing. Both were reproduced against the round-1 candidate without editing source or tests, and
+both are invisible to the owner check for the same reason as last round — it counts the requests a
+screen makes, and neither defect changes a request the fixture already lists. No frozen file moved
+and no existing test was edited.
+
+### R4 — a patch stayed pending after the server had accepted it
+
+Finding (reviewer-reported):
+- `applyAfterConflict` cleared the conflict on a successful resend and left the draft standing.
+  Because a draft *is* the difference between its values and its baseline, and round 1's rebase
+  deliberately leaves touched fields alone, the accepted patch kept differing from its baseline
+  forever. Reproduced: edit Notes; another window writes; Apply conflicts; Reload project; Apply my
+  changes again succeeds; select another row — the command log then holds the refused notes write,
+  the accepted resend, and a third `update_details` repeating notes at the new revision. The
+  ordinary Apply button resent it too, and every later edit on that row carried the old field:
+  unnecessary revisions and recovery copies, and a stale answer smuggled into unrelated writes.
+- Red regression, measured against the round-1 shape and green after the fix:
+  "retires the patch a reapply accepted, so nothing is written twice" (`expected [...] to have a
+  length of 2 but got 3`).
+
+Changes:
+- `settleDraft(sent)` advances the baseline for exactly the fields that write carried, and both
+  success paths call it — the ordinary flush and the conflict resend. It replaces `dropDraft()` on
+  success, which held the opposite defect in miniature: a keystroke made while the write was in
+  flight was discarded with the rest of the draft. A settled draft is dropped only when nothing
+  remains changed, and a residual edit survives with a baseline that is still true.
+- The check also asserts the good half of the property: once the resend is retired, the next real
+  edit carries only its own field (`{expected_revision, command, match_id, round_name}`) and the
+  retired notes do not ride along with it.
+
+### R5 — the reapply's own conflict was cleared by the reapply
+
+Finding (reviewer-reported):
+- `runCommand` returns a non-null envelope when the *command* was accepted, and the accepted
+  command's follow-up `recovery("write", revision)` runs inside it. So a copy refused with 409
+  `revision_conflict` — R3's own case, now on the reapply path — raised the conflict and was then
+  overwritten by `applyAfterConflict`'s trailing `setConflict(null)`. The screen was left sitting
+  on a stale revision with neither the required alert nor "Reload project".
+- Red regression, measured against the round-1 shape and green after the fix:
+  "keeps a conflict raised by the reapply's own copy" (`Unable to find role="alert"`).
+
+Changes:
+- The alert belonging to the refused write is closed *before* the operator's explicit resend and is
+  never cleared after it. Whatever conflict the resend raises — its own revision, or the copy that
+  follows it — is a later fact about a different state, and now survives to be shown.
+- Nothing retries itself: the check counts the whole exchange at five requests (read, refused
+  write, reload, accepted resend, refused copy), then reloads out of the new conflict for the sixth.
+
+Targeted checks and results (all re-measured after the last edit, against the fixed source):
+  - python3 frontend/.offline-npm/run.py run test -> 119 passed (4 files: 18 App, 17 client,
+    12 editor api, 72 editor). The two added checks are the R4 and R5 regressions above.
+  - python3 frontend/.offline-npm/run.py run typecheck -> clean, exit 0.
+  - As last round, each red measurement was taken by reverting that fix alone in a scratch copy of
+    Editor.tsx, then restoring the fixed file from a byte copy and re-running the whole suite green;
+    no experiment was left in the tree, and the request fixture is byte-identical.
+  - Owner check _sandbox_checks/fullstack_packet13a_check.py (sha256 6d1d3634...7db66 verified
+    first, then exec'd) -> FULLSTACK_PACKET13A_CHECK_PASSED.
+
+Contract gaps this round settled:
+  1. Accepting a patch has to end it. A baseline that is only ever read and never advanced turns a
+     one-time edit into a permanent pending diff.
+  2. A follow-up write inherits the outcome of the call that triggered it. Any path that clears
+     conflict state must do so before the work whose own failure might set it again.
+
+Next packet: unchanged — packet 13b, the playback-preparation UI (with its cancel and retry) once
+the route exists, and the Playwright integration once the pinned toolchain can carry it, with the
+exact read/write scope recorded at the end of the packet 13a entry above.
+
+## Packet 13a — review fix R6 (2026-12-01, round 3)
+
+Reviewed against the packet 13a entry and the R1–R5 fixes above. One finding, and it is the R4 fix
+in the wrong order: retiring an accepted patch by advancing its baseline is correct, but it ran
+after the accepted envelope was adopted, and adopting is what rebases the draft onto the new row.
+Reproduced against the round-2 candidate without editing source or tests. No frozen file moved and
+no existing test was edited.
+
+### R6 — a keystroke made during a write could be overwritten by that write
+
+Finding (reviewer-reported):
+- Start with empty Notes, type "sent note", press Apply, and clear the field back to empty while
+  the command is still in flight. When the accepted answer arrives, `commit` calls `rebaseDraft`,
+  which treats a field whose value still equals its baseline as untouched — and the cleared
+  field's value (empty) does equal the baseline it was written from (empty). Rebase therefore
+  replaced the operator's newer edit with the accepted "sent note", `settleDraft` then found
+  nothing pending and dropped the draft, and the screen showed text the operator had just deleted.
+  That newer edit was not merely hidden: it was never sent, so the field stayed wrong on the server
+  too. The same ordering sat on the "Apply my changes again" path, which is precisely the round-2
+  instruction to preserve genuinely new pending edits.
+- Red regressions, measured against the round-2 ordering and green after the fix: "keeps an edit
+  made while a write was in flight, even back to the old value" (`expected 'sent note' to be ''`)
+  and "keeps an edit made while the conflict reapply was in flight" (`expected 'tip' to be ''`).
+
+Changes:
+- `runCommand` takes the patch it wrote as a third argument and settles it on the accepted response
+  *before* `commit(next)`; both draft paths — the ordinary flush and the conflict resend — pass it.
+  Settling first leaves the newer keystroke differing from its advanced baseline, which is the one
+  condition `rebaseDraft` already refuses to touch, so no new state was needed: a field the
+  operator moved after the send stays pending, the accepted value becomes its baseline, and the
+  next Apply writes exactly that field once.
+- `TestServer.holdNext(path)` records a request and then parks it until the test releases it, which
+  is what lets a test type inside the in-flight window instead of reasoning about it.
+- Retained unchanged: the R4 no-duplicate-write and R5 recovery-conflict regressions, and nothing
+  is retried automatically — each new check counts the whole exchange (five requests for the
+  ordinary Apply, seven for the reapply) and stops there.
+
+Targeted checks and results (all re-measured after the last edit, against the fixed source):
+  - python3 frontend/.offline-npm/run.py run test -> 121 passed (4 files: 18 App, 17 client,
+    12 editor api, 74 editor). The two added checks are the R6 regressions above.
+  - python3 frontend/.offline-npm/run.py run typecheck -> clean, exit 0.
+  - As in rounds 1 and 2, the red measurement was taken by swapping that single ordering in a
+    scratch copy of Editor.tsx and restoring the fixed file from a byte copy; the suite was then
+    re-run green, and the request fixture is still byte-identical.
+  - Owner check _sandbox_checks/fullstack_packet13a_check.py (sha256 6d1d3634...7db66 verified
+    first, then exec'd) -> FULLSTACK_PACKET13A_CHECK_PASSED.
+
+Contract gap this round settled: a draft's "untouched" is a claim about history, not about the value
+in the box. Value equality with a baseline cannot tell a field nobody edited from a field edited
+back to where it started, so an accepted patch has to be settled at the moment it is accepted —
+before the state it produced is folded back into the draft.
+
+Next packet: unchanged — packet 13b, the playback-preparation UI (with its cancel and retry) once
+the route exists, and the Playwright integration once the pinned toolchain can carry it, with the
+exact read/write scope recorded at the end of the packet 13a entry above.

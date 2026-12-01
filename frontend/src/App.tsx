@@ -1,13 +1,24 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 
 import { ApiError, type Capabilities, type Health, type ProjectFeatures, type Session } from "./api/client";
 import { ErrorNotice } from "./ErrorNotice";
+import { Editor } from "./features/editor/Editor";
+import type { EditorApi } from "./features/editor/api";
 
 /** The part of the client the shell needs to start up. */
 export interface AppApiClient {
   health(): Promise<Health>;
   session(): Promise<Session>;
   capabilities(): Promise<Capabilities>;
+}
+
+export interface AppProps {
+  client: AppApiClient;
+  /**
+   * The editor's own API. Without it the Editor workspace stays the placeholder packet 04
+   * left there, which is what makes a shell test that has no editor say nothing about one.
+   */
+  editorApi?: EditorApi;
 }
 
 interface Workspace {
@@ -135,7 +146,7 @@ function unavailable(error: unknown): Startup {
   return { kind: "error", error: apiError };
 }
 
-export function App({ client }: { client: AppApiClient }) {
+export function App({ client, editorApi }: AppProps) {
   const [startup, setStartup] = useState<Startup>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [path, setPath] = useState<string>(() => normalizePath(window.location.pathname));
@@ -264,6 +275,10 @@ export function App({ client }: { client: AppApiClient }) {
   const workspace = workspaceFor(currentPath) as Workspace;
   const allowed = workspace.feature === null || startup.features[workspace.feature];
   const showPlaceholder = workspace.built && allowed;
+  const editor =
+    workspace.id === "editor" && editorApi !== undefined && startup.features.project
+      ? renderEditor(editorApi)
+      : null;
 
   return (
     <div className="app">
@@ -294,9 +309,16 @@ export function App({ client }: { client: AppApiClient }) {
           <h2 className="workspace__heading" id={`workspace-${workspace.id}`} ref={headingRef} tabIndex={-1}>
             {workspace.label}
           </h2>
-          <p className="workspace__body">{showPlaceholder ? workspace.placeholder : NOT_AVAILABLE}</p>
+          {editor ?? (
+            <p className="workspace__body">{showPlaceholder ? workspace.placeholder : NOT_AVAILABLE}</p>
+          )}
         </section>
       </main>
     </div>
   );
+}
+
+/** The editor keeps the shell's own panel, so it adds no landmark and no second heading. */
+function renderEditor(editorApi: EditorApi): ReactNode {
+  return <Editor api={editorApi} />;
 }

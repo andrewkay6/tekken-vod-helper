@@ -104,7 +104,9 @@ python frontend/.offline-npm/run.py run build
 python -m tekken_vod_helper.server --data-dir DIR --static-dir frontend/dist
 ```
 
-The server prints a one-time bootstrap link when it starts; open that link in your browser to sign the session in. `frontend/dist/build.json` carries the build id the server reports at `/api/v1/health`. Use `python frontend/.offline-npm/run.py run test` or `run typecheck` for the frontend checks. See [the full-stack plan](docs/full-stack-plan.md) and [the packet ledger](docs/full-stack-progress.md).
+The server prints a one-time bootstrap link when it starts; open that link in your browser to sign the session in. `frontend/dist/build.json` carries the build id the server reports at `/api/v1/health`. Use `python frontend/.offline-npm/run.py run test` or `run typecheck` for the frontend checks, and see [frontend/README.md](frontend/README.md) for its layout and rules. See [the full-stack plan](docs/full-stack-plan.md) and [the packet ledger](docs/full-stack-progress.md).
+
+The **Editor** workspace is the first built screen: it opens a `.tvh.json` project and a recording from a folder shared with `--allowed-root`, plays the granted file, and marks, edits, saves and recovers the match list through `/api/v1/project`. Playback *preparation* (remux or proxy, with cancel and retry) has no API route yet, so the editor plays the granted file directly.
 
 ## Credentials and YouTube Sign-In
 

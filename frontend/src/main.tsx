@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 
 import { App } from "./App";
 import { ApiClient } from "./api/client";
+import { HttpEditorApi } from "./features/editor/api";
 import "./styles.css";
 
 const root = document.getElementById("root");
@@ -10,8 +11,12 @@ if (!root) {
   throw new Error("index.html is missing its #root element.");
 }
 
+// One client, so one session and one CSRF token: the editor's writes and the shell's reads
+// are the same conversation with the same process.
+const client = new ApiClient();
+
 createRoot(root).render(
   <StrictMode>
-    <App client={new ApiClient()} />
+    <App client={client} editorApi={new HttpEditorApi(client)} />
   </StrictMode>,
 );

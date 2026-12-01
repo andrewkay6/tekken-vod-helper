@@ -1,0 +1,229 @@
+{
+  "name": "timeline-session",
+  "summary": "One realistic editor session: read the project, open a project file and a video from the shared folder, mark a start at the playhead, close a match, survive a write that arrived too late, reload it, edit the details, swap, clear the end, delete a row, and save. Every step is one request this screen sends, in the order it sends it, with the recovery copy written after each accepted command.",
+  "reference": "A string beginning with $ is resolved from an earlier step's answer: $load.revision is the revision that answer carried, $load.matches.0.match_id the first row it listed. Grant and match ids are never written out here because both are minted by whoever answers.",
+  "project_file": "project.tvh.json",
+  "video_file": "fightnight.mkv",
+  "playhead": { "mark_start": 500, "set_end": 95.5 },
+  "steps": [
+    {
+      "id": "project",
+      "note": "The screen opens by asking what is already loaded.",
+      "method": "GET",
+      "path": "/api/v1/project",
+      "body": null,
+      "answer": "envelope",
+      "status": 200
+    },
+    {
+      "id": "roots",
+      "note": "Opening a project first asks which folders the server may read.",
+      "method": "GET",
+      "path": "/api/v1/files/roots",
+      "body": null,
+      "answer": "roots",
+      "status": 200
+    },
+    {
+      "id": "grant-project",
+      "note": "The picked file is granted by root and relative path; no absolute path is ever sent.",
+      "method": "POST",
+      "path": "/api/v1/files/grants",
+      "body": { "root_id": "$roots.0.root_id", "path": "project.tvh.json" },
+      "answer": "grant",
+      "status": 201
+    },
+    {
+      "id": "load",
+      "note": "The load names only the grant.",
+      "method": "POST",
+      "path": "/api/v1/project/load",
+      "body": { "grant_id": "$grant-project.grant_id" },
+      "answer": "envelope",
+      "status": 200
+    },
+    {
+      "id": "roots-video",
+      "note": "The video picker reads the folders again.",
+      "method": "GET",
+      "path": "/api/v1/files/roots",
+      "body": null,
+      "answer": "roots",
+      "status": 200
+    },
+    {
+      "id": "grant-video",
+      "note": "The granted recording is what the video element is pointed at.",
+      "method": "POST",
+      "path": "/api/v1/files/grants",
+      "body": { "root_id": "$roots-video.0.root_id", "path": "fightnight.mkv" },
+      "answer": "grant",
+      "status": 201
+    },
+    {
+      "id": "mark-start",
+      "note": "Mark start carries the playhead in seconds, not a timestamp string.",
+      "method": "POST",
+      "path": "/api/v1/project/commands",
+      "body": {
+        "expected_revision": "$load.revision",
+        "command": "mark_start",
+        "start": 500
+      },
+      "answer": "envelope",
+      "status": 200
+    },
+    {
+      "id": "recovery-mark-start",
+      "note": "Every accepted command is followed by the unsaved-work copy.",
+      "method": "POST",
+      "path": "/api/v1/project/recovery",
+      "body": { "action": "write", "expected_revision": "$mark-start.revision" },
+      "answer": "envelope",
+      "status": 200
+    },
+    {
+      "id": "set-end",
+      "note": "Set end closes the selected row at the playhead.",
+      "method": "POST",
+      "path": "/api/v1/project/commands",
+      "body": {
+        "expected_revision": "$mark-start.revision",
+        "command": "set_end",
+        "match_id": "$load.matches.0.match_id",
+        "end": 95.5
+      },
+      "answer": "envelope",
+      "status": 200
+    },
+    {
+      "id": "recovery-set-end",
+      "note": "The copy is written again, and a copy is not an edit.",
+      "method": "POST",
+      "path": "/api/v1/project/recovery",
+      "body": { "action": "write", "expected_revision": "$set-end.revision" },
+      "answer": "envelope",
+      "status": 200
+    },
+    {
+      "id": "stale-set-end",
+      "note": "Another window accepted a command first, so this write is refused on its revision before its command is read.",
+      "other_window": { "command": "swap_players", "match_id": "$load.matches.1.match_id" },
+      "method": "POST",
+      "path": "/api/v1/project/commands",
+      "body": {
+        "expected_revision": "$set-end.revision",
+        "command": "set_end",
+        "match_id": "$load.matches.0.match_id",
+        "end": 99
+      },
+      "answer": "error",
+      "code": "revision_conflict",
+      "status": 409
+    },
+    {
+      "id": "reload-project",
+      "note": "The conflict screen re-reads the project and keeps the local draft; nothing is resent on its own.",
+      "method": "GET",
+      "path": "/api/v1/project",
+      "body": null,
+      "answer": "envelope",
+      "status": 200
+    },
+    {
+      "id": "update-details",
+      "note": "The draft flushes as one command carrying only the field that changed; the operator typed an edit onto the name the other window left there.",
+      "method": "POST",
+      "path": "/api/v1/project/commands",
+      "body": {
+        "expected_revision": "$reload-project.revision",
+        "command": "update_details",
+        "match_id": "$load.matches.0.match_id",
+        "player1": "Agpit"
+      },
+      "answer": "envelope",
+      "status": 200
+    },
+    {
+      "id": "recovery-update-details",
+      "method": "POST",
+      "path": "/api/v1/project/recovery",
+      "body": { "action": "write", "expected_revision": "$update-details.revision" },
+      "answer": "envelope",
+      "status": 200
+    },
+    {
+      "id": "swap",
+      "note": "Swap players moves the names and the characters together.",
+      "method": "POST",
+      "path": "/api/v1/project/commands",
+      "body": {
+        "expected_revision": "$update-details.revision",
+        "command": "swap_players",
+        "match_id": "$load.matches.0.match_id"
+      },
+      "answer": "envelope",
+      "status": 200
+    },
+    {
+      "id": "recovery-swap",
+      "method": "POST",
+      "path": "/api/v1/project/recovery",
+      "body": { "action": "write", "expected_revision": "$swap.revision" },
+      "answer": "envelope",
+      "status": 200
+    },
+    {
+      "id": "clear-end",
+      "note": "Clear end is the same command with the end sent as null, which is different from not sending it.",
+      "method": "POST",
+      "path": "/api/v1/project/commands",
+      "body": {
+        "expected_revision": "$swap.revision",
+        "command": "set_end",
+        "match_id": "$load.matches.0.match_id",
+        "end": null
+      },
+      "answer": "envelope",
+      "status": 200
+    },
+    {
+      "id": "recovery-clear-end",
+      "method": "POST",
+      "path": "/api/v1/project/recovery",
+      "body": { "action": "write", "expected_revision": "$clear-end.revision" },
+      "answer": "envelope",
+      "status": 200
+    },
+    {
+      "id": "delete",
+      "note": "Delete is confirmed on screen before it is ever sent.",
+      "method": "POST",
+      "path": "/api/v1/project/commands",
+      "body": {
+        "expected_revision": "$clear-end.revision",
+        "command": "delete_match",
+        "match_id": "$load.matches.1.match_id"
+      },
+      "answer": "envelope",
+      "status": 200
+    },
+    {
+      "id": "recovery-delete",
+      "method": "POST",
+      "path": "/api/v1/project/recovery",
+      "body": { "action": "write", "expected_revision": "$delete.revision" },
+      "answer": "envelope",
+      "status": 200
+    },
+    {
+      "id": "save",
+      "note": "A project that came from a file is saved back to it without being told where.",
+      "method": "POST",
+      "path": "/api/v1/project/save",
+      "body": { "expected_revision": "$delete.revision" },
+      "answer": "envelope",
+      "status": 200
+    }
+  ]
+}

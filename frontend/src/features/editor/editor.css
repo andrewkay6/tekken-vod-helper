@@ -1,0 +1,231 @@
+/* The editor screen: one column on a phone, panels instead of a sidebar.
+
+  Nothing here is wider than a 360px viewport. The table is the one element allowed to
+  scroll, and it does so inside its own container so the page itself never picks up a
+  sideways scrollbar. Colours come from the tokens packet 04 set in styles.css, which is
+  what makes light and dark read the same way without a second copy of either.
+*/
+
+.editor {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.editor__panel {
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  padding: 0.75rem;
+}
+
+.editor__panel--recovery {
+  border-color: var(--app-accent);
+}
+
+.editor__panel--conflict {
+  background: var(--app-danger-bg);
+  border-color: var(--app-danger);
+}
+
+.editor__confirm {
+  border: 1px dashed var(--app-border);
+  border-radius: 8px;
+  padding: 0.75rem;
+}
+
+.editor__heading {
+  font-size: 1rem;
+  font-weight: 600;
+  margin: 0 0 0.5rem;
+}
+
+.editor__heading--minor {
+  color: var(--app-muted);
+  font-size: 0.95rem;
+}
+
+.editor__text,
+.editor__status {
+  margin: 0 0 0.5rem;
+}
+
+.editor__warning {
+  color: var(--app-danger);
+  margin: 0 0 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.editor__dirty {
+  color: var(--app-accent);
+  font-weight: 600;
+  margin: 0 0 0.5rem;
+}
+
+/* A quiet line, announced rather than interrupting: the recovery copy is not an emergency. */
+.editor__notice {
+  border-left: 3px solid var(--app-border);
+  color: var(--app-muted);
+  margin: 0;
+  overflow-wrap: anywhere;
+  padding-left: 0.5rem;
+}
+
+.editor__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0 0 0.5rem;
+}
+
+.editor__buttons:last-child {
+  margin-bottom: 0;
+}
+
+.button--secondary {
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  color: var(--app-text);
+}
+
+.button--danger {
+  background: var(--app-danger);
+  color: var(--app-surface);
+}
+
+.button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.editor__video {
+  background: #000000;
+  border-radius: 8px;
+  display: block;
+  height: auto;
+  margin: 0 0 0.5rem;
+  max-width: 100%;
+  width: 100%;
+}
+
+.editor__playhead {
+  color: var(--app-muted);
+  font-variant-numeric: tabular-nums;
+  margin: 0 0 0.5rem;
+}
+
+.editor__picker {
+  border-top: 1px solid var(--app-border);
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+}
+
+.editor__fields {
+  display: grid;
+  gap: 0.5rem;
+  grid-template-columns: 1fr;
+}
+
+.editor__field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.editor__label {
+  color: var(--app-muted);
+  font-size: 0.9rem;
+}
+
+.editor__input {
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: 6px;
+  color: var(--app-text);
+  font: inherit;
+  padding: 0.35rem 0.5rem;
+  width: 100%;
+}
+
+.editor__details {
+  border-top: 1px solid var(--app-border);
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+}
+
+.editor__shortcuts {
+  border-top: 1px solid var(--app-border);
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+}
+
+.editor__shortcut-list {
+  margin: 0.5rem 0 0;
+  padding-left: 1.1rem;
+}
+
+.editor__shortcut-list kbd {
+  background: var(--app-bg);
+  border: 1px solid var(--app-border);
+  border-radius: 4px;
+  font-family: inherit;
+  padding: 0 0.25rem;
+}
+
+/* The table scrolls; the page never does. */
+.editor__table {
+  overflow-x: auto;
+}
+
+.matches {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.matches__caption {
+  color: var(--app-muted);
+  font-size: 0.9rem;
+  padding-bottom: 0.4rem;
+  text-align: left;
+}
+
+.matches th,
+.matches td {
+  border-bottom: 1px solid var(--app-border);
+  overflow-wrap: anywhere;
+  padding: 0.3rem 0.4rem;
+  text-align: left;
+}
+
+.matches__row {
+  cursor: pointer;
+}
+
+.matches__row--selected {
+  background: var(--app-bg);
+  font-weight: 600;
+}
+
+/* A row that took focus has to show it: the box is on the row, not the cell. */
+.matches__row:focus-visible {
+  outline: 3px solid var(--app-focus);
+  outline-offset: -3px;
+}
+
+.matches__time {
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  color: var(--app-accent);
+  cursor: pointer;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  padding: 0.1rem 0.2rem;
+  text-decoration: underline;
+  text-decoration-color: var(--app-border);
+}
+
+@media (min-width: 40rem) {
+  .editor__fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
