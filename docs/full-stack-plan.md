@@ -34,6 +34,26 @@ Mac/Linux desktop distribution is a later milestone with its own smoke tests.
 > Gates B and C. Credential storage (packet 20) uses a cross-platform provider interface
 > (local store / OS keyring, keeping Windows Credential Manager as one backend).
 
+> **2026-12-01 owner decision — desktop-shaped app in an Electron shell:**
+> After trying the packet 23a build, the owner wants the app to keep HTML/CSS for its UI
+> but match the legacy desktop app's shape and windows. That means one main window with a
+> native menu bar and the Overlay Control, VOD Editor and Upload Manager modes. Its dialogs
+> each open in their own window: the start.gg Bracket Picker, Settings, the character
+> pickers, Recover project, Match JSON and Match YouTube video. Browser use is expected to
+> be rare and stays only as a fallback.
+>
+> The shell is **Electron**, not pywebview. It was chosen for one engine on Windows and
+> Linux, H.264/AAC playback without system codecs, native menus, modal and child windows,
+> and native file dialogs. The shell stays thin: it starts and stops the Python backend and
+> owns windows, menus and file dialogs. Every feature still goes through the HTTP API, so a
+> later move to Tauri would replace only the shell.
+>
+> Distribution becomes an AppImage (Linux) and an installer (Windows) carrying a bundled
+> Python backend; this replaces the planned Windows bundle (23b). The `tvh` wheel
+> (packet 23a) remains for development and headless server use. Packet 05 returns as an
+> Electron proof of concept before screen work resumes, and each screen packet follows
+> the legacy layout in tekken_vod_helper/app.py.
+
 The [packet backlog](full-stack-packets.md) is the implementation order. The
 [Qwen handoff](full-stack-qwen.md) defines how to execute one packet at a time.
 
