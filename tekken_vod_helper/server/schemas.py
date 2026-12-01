@@ -299,3 +299,126 @@ class ProjectCommandRequest(BaseModel):
     text: str | None = None
     event_name: str | None = None
     duration: float | None = None
+
+
+# ------------------------------------------------------------------ packet 22a: detection
+
+
+class DetectionRequest(BaseModel):
+    """One detection: a granted video, and the budget to run it with.
+
+    ``options`` is deliberately untyped here and validated in
+    ``services/detection.py`` instead. ``detect`` owns the ten numbers, and a client that
+    sends a string where a budget belongs should get the same ``{"fields": [...]}`` answer
+    it would get for a budget of the wrong sign, not a second error shape invented by the
+    HTTP layer. A non-object ``options`` is reported as field ``options``.
+    """
+
+    grant_id: str = Field(min_length=1)
+    options: Any | None = None
+
+
+class DetectionApplyRequest(BaseModel):
+    """The revision the proposal was read against, and nothing else.
+
+    There is no ``matches`` field on purpose. What gets applied is what the run proposed;
+    a client that wants different rows edits the project after applying.
+    """
+
+    expected_revision: int
+
+
+class ProposalBasedOn(BaseModel):
+    """Which project, at which revision, this proposal was made against.
+
+    Both halves are needed to refuse an Apply: the revision says somebody edited since the
+    run started, and the project id says the operator opened a different VOD while it ran.
+    """
+
+    project_id: str
+    project_revision: int | None
+
+
+class ProposalMatch(BaseModel):
+    """One proposed row: ``ProjectMatch`` without its session address.
+
+    No ``match_id`` because a proposal has not been applied, and packet 08 mints ids only
+    for rows that are in the session. ``review_flags`` is the run's own reason to look at a
+    row; the current pipeline writes none, so it is empty and stays worth rendering.
+    """
+
+    start: float
+    end: float | None
+    player1: str
+    player2: str
+    character1: str
+    character2: str
+    round_name: str
+    notes: str
+    has_recovery: bool
+    has_review: bool
+    review_flags: list[str]
+
+
+class ProposalProvenance(BaseModel):
+    """How a proposal came to be, in the fields that make it comparable to another run.
+
+    ``source_name`` is the source reduced to a file name, because ``source_id`` in the run
+    record is a filesystem path or a ``yt:`` marker and a response says neither.
+    ``created_at``/``finished_at`` are the job's own clock, not the run's: the run record
+    keeps no timestamps.
+    """
+
+    policy_hash: str | None
+    model: str | None
+    proposal_algorithm: str | None
+    counts: dict[str, Any]
+    model_calls: int | None
+    refinement_status: str | None
+    source_name: str | None
+    created_at: float
+    finished_at: float | None
+
+
+class ProposalArtifacts(BaseModel):
+    """Which run outputs exist. Names, never locations.
+
+    A ``True`` is a promise that the file is in the run directory, which is all a client
+    may know. Nothing here can be fetched: the packet that serves a run artifact owns a
+    path, and this one does not.
+    """
+
+    run: bool
+    review: bool
+    predictions: bool
+    project: bool
+
+
+class ProposalDecision(BaseModel):
+    """What an operator already did with this proposal, if anything."""
+
+    decision: Literal["applied", "rejected"]
+    at: float | None
+
+
+class DetectionProposal(BaseModel):
+    """The whole review document for one detection job.
+
+    One endpoint answers a running job and a finished one, which is what lets 22b poll it
+    without a second route: ``status`` is ``running`` until the job is terminal, and then it
+    is the run's own verdict. ``incomplete`` is a succeeded run that stopped part-way - a
+    warning, with review items and nothing to apply.
+    """
+
+    job_id: str
+    state: Literal[
+        "queued", "running", "succeeded", "failed", "cancelled", "interrupted"
+    ]
+    status: Literal["running", "complete", "incomplete", "failed", "cancelled"]
+    based_on: ProposalBasedOn
+    matches: list[ProposalMatch]
+    review_items: list[dict[str, Any]]
+    provenance: ProposalProvenance
+    artifacts: ProposalArtifacts
+    decision: ProposalDecision | None
+    error: JobError | None

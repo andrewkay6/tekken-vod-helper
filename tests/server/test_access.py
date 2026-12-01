@@ -477,6 +477,10 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
         "/api/v1/project/save",
         "/api/v1/project/recovery",
         "/api/v1/project/commands",
+        "/api/v1/detection",
+        "/api/v1/detection/{job_id}/proposal",
+        "/api/v1/detection/{job_id}/apply",
+        "/api/v1/detection/{job_id}/reject",
         "/assets",
     }
     assert routes["/api/v1/session"] == ["GET"]
@@ -498,6 +502,11 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
     assert routes["/api/v1/project/commands"] == ["POST"]
     # Packet 06: one grant-addressed media route, read by whole body or byte range.
     assert routes["/api/v1/media/{grant_id}"] == ["GET", "HEAD"]
+    # Packet 22a: a detection is submitted, and its proposal is read, applied or rejected.
+    assert routes["/api/v1/detection"] == ["POST"]
+    assert routes["/api/v1/detection/{job_id}/proposal"] == ["GET"]
+    assert routes["/api/v1/detection/{job_id}/apply"] == ["POST"]
+    assert routes["/api/v1/detection/{job_id}/reject"] == ["POST"]
 
 
 def test_no_feature_route_or_path_addressed_reader_is_registered(data_dir, vault):

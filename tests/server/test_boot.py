@@ -617,6 +617,10 @@ def test_the_only_routes_are_health_and_the_static_build(data_dir, static_dir):
     # packet 09 the project and capabilities routes; nothing else may appear.
     assert sorted(route.path for route in app.routes) == [
         "/api/v1/capabilities",
+        "/api/v1/detection",
+        "/api/v1/detection/{job_id}/apply",
+        "/api/v1/detection/{job_id}/proposal",
+        "/api/v1/detection/{job_id}/reject",
         "/api/v1/files/grants",
         "/api/v1/files/grants/{grant_id}",
         "/api/v1/files/roots",

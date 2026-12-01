@@ -62,6 +62,17 @@ _JOB_FINISHED_MESSAGE = "This job already finished."
 _INVALID_WINDOW_MESSAGE = "The log cursor or limit is not valid."
 
 
+def job_view(job: Any) -> JobView:
+    """This module's public name for the record view.
+
+    A feature packet that submits a job answers with the job in exactly the shape
+    ``GET /api/v1/jobs/{job_id}`` uses, and a second copy of the field list is how two
+    views drift. Importing the one view is the additive alternative to widening this
+    packet's routes.
+    """
+    return _view(job)
+
+
 def _answer(model: Any) -> JSONResponse:
     """A validated model, serialized once, with no help from the response machinery."""
     return JSONResponse(content=model.model_dump())
@@ -213,4 +224,5 @@ __all__ = [
     "JOBS_PATH",
     "LIST_LIMIT",
     "add_job_routes",
+    "job_view",
 ]

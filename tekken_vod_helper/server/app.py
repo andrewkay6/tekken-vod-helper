@@ -40,8 +40,10 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
 
 from ..runtime.jobs import JobService, JobStore
+from ..services.detection import DetectionService
 from ..services.files import FileGrantError, FileGrants
 from ..services.projects import ProjectRepository
+from .detection_routes import add_detection_routes
 from .job_routes import add_job_routes
 from .media_routes import add_media_routes
 from .project_routes import PROJECT_RECOVERY_FILENAME, ProjectWorkspace, add_project_routes
@@ -509,6 +511,15 @@ def create_app(settings: ServerSettings) -> FastAPI:
     app.state.add_cleanup(job_store.close)
     app.state.add_cleanup(lambda: jobs.stop_worker(JOB_WORKER_TIMEOUT_SECONDS))
 
+    # Packet 22a: the detection lane. Built over the same data directory, the same grant
+    # policy and the same lane as everything else above, and with the detector this service
+    # runs by default - an owned worker process, so a cancelled detection really stops.
+    # Its executor is registered here rather than inside the route module, because a route
+    # must not be the only way a job can ever run.
+    detection = DetectionService(jobs, app.state.file_grants, data_dir)
+    detection.register()
+    app.state.detection = detection
+
     @app.get(HEALTH_PATH)
     async def health() -> Health:
         return Health(instance_id=instance_id, build_id=build_id)
@@ -517,6 +528,7 @@ def create_app(settings: ServerSettings) -> FastAPI:
     add_job_routes(app)
     add_media_routes(app)
     add_project_routes(app)
+    add_detection_routes(app)
 
     app.add_exception_handler(StarletteHTTPException, _http_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)

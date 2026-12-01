@@ -3694,3 +3694,231 @@ Next packet and its exact read/write scope:
   18, 21 and 22 replace the remaining four placeholders on the same terms. Packet 04 is
   represented by frontend/ as built and by tests/server/test_frontend_build.py, not by this
   ledger.
+
+## Packet 22a - detection job backend and proposal review API (2026-12-01)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. The plan's "Detection -> proposal ->
+  explicit Apply" rule is now a server capability: a boundary run is a job of packet 10's
+  lane, its output is a reviewable proposal document, and the active project does not move
+  until an operator Applies that proposal at the current revision of the current project.
+  What is still not implemented is everything in front of it: no screen reads these four
+  routes yet (that is 22b, after the editor in 13a), and nothing consumes a proposal
+  programmatically.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux), pytest 8.4.2, fastapi 0.165.0, starlette 1.10.0, pydantic 2.14.4.
+  services/detection.py imports stdlib (json, logging, math, os, re, sys, time, uuid,
+  dataclasses, pathlib, typing) plus runtime.jobs, runtime.processes and services.files -
+  pinned by an AST check on the module's own import statements, which also forbids importing
+  the server layer or the boundary package. runtime/detection_worker.py imports stdlib only
+  at module level, so the child keeps the headless import contract. No requirements file was
+  touched and no new dependency, native library or service is needed. dependency-report.json
+  is not inside the repository snapshot (the recorded environment at
+  ../job-logs/dependency-report.json is what packets 09 and 12 cite); this packet asks for no
+  more than packets 10, 11 and 12 needed. Internet is disabled and nothing wants it: no test
+  reaches a model, FFmpeg or a network, and the default detector spawns only Python children.
+
+Packet/subpacket:
+  22a, the backend half of packet 22 as the handoff splits it. 22b (the Detection review
+  screen, frontend/src/features/detection/) is not started and no frontend file was touched.
+  Packet 22's "wrap boundary_workflow.detect through an owned worker process if cooperative
+  cancellation is insufficient" resolved to: it is insufficient - detect spends minutes to
+  hours in a model loop with no cancellation point - so the default detector *is* the owned
+  worker process, and an injected callable is the seam every other check uses.
+
+Prerequisites and input commits:
+  Packets 02, 03, 04, 06, 07, 08, 09, 10, 11, 12, 14, 16, 17 and 19 at ee94b90 ("Imported
+  pinned source baseline"), plus the earlier attempt at this packet carried in
+  _sandbox_prior/22a-round1.patch. No commit is made by this task: the owner reviews and
+  applies.
+
+Test-contract commit and expected red result:
+  tests/server/test_detection.py (48 checks), tests/services/test_detection_service.py
+  (63 checks) and tests/runtime/test_detection_worker.py (18 checks) - 129 checks, all
+  running, none skipped. Red before implementation was
+  ModuleNotFoundError: No module named 'tekken_vod_helper.services.detection'. The service
+  file is named test_detection_service.py rather than test_detection.py on purpose: with no
+  tests/**/__init__.py (the limits forbid adding one) pytest imports test modules by
+  basename, and two files called test_detection.py in different directories fail collection
+  with an "import file mismatch" in the single run the owner check makes.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - services/detection.py: DetectionOptions (the ten budget and cache options detect already
+    takes, defaults equal to detect's own, frozen); parse_options, which applies detect's own
+    rules before a job exists and answers with one entry per offending field;
+    DetectionOptionsError (422 invalid_request with details.fields); DetectionCall, the one
+    object a detector is handed; BoundaryWorker, the default detector; redact_text, _plain
+    and _sanitized_row, which together decide "no response names a host path" at the one
+    choke point a run's text passes through on its way to a body or a project;
+    DetectionService
+    (submit, proposal, apply, reject, status_of); DetectionError (detection_failed /
+    source_unavailable / invalid_options) and ProposalNotReady (proposal_stale /
+    proposal_rejected / proposal_not_ready).
+  - runtime/detection_worker.py: the child run with -m, taking one JSON argument file and
+    writing one JSON result file, reporting TVH1-prefixed JSON events and plain log lines on
+    stderr. detect_target is a field of that argument file and never a request field, so no
+    route can name an import path.
+  - server/detection_routes.py: POST /api/v1/detection (202, the job in packet 10's shape),
+    GET .../proposal, POST .../apply, POST .../reject - all behind require_session, so the
+    three POSTs pay the CSRF header, all reading their bodies by hand after packet 03's four
+    checks.
+  - server/app.py: builds DetectionService over the same data directory, grant policy and
+    lane, registers the detection executor, and attaches the routes. server/schemas.py: the
+    request and response models, purely additive. server/job_routes.py: job_view, a public
+    name for the existing record view, so that a feature packet answers a job in one shape
+    rather than a second copy of the field list.
+  - The proposal answers status (running/complete/incomplete/failed/cancelled), the proposed
+    rows in ProjectMatch's field names minus match_id plus per-row review_flags, the review
+    items as plain data, provenance (policy_hash, model, proposal_algorithm, counts,
+    model_calls, refinement_status, source_name, created/finished), based_on (the project_id
+    and revision at submit), the four run-artifact availability booleans, and the decision.
+  - Apply is the only mutation in the packet: packet 09's revision check, then the project it
+    was made against, then whether it was already turned down, then whether there is anything
+    to apply - in that order, before EditingSession is reached at all.
+
+Route inventories:
+  tests/server/test_boot.py and tests/server/test_access.py were changed only where they
+  enumerate registered routes, which this packet is allowed to do and nothing else is: the
+  sorted list and the exact-route-set gained the four /api/v1/detection paths, and the set
+  gained the four method asserts (POST on the submission and the two writes, GET on the
+  proposal). No line was removed and no security, redaction or error assertion was relaxed;
+  test_no_feature_route_or_path_addressed_reader_is_registered and
+  test_no_feature_routes_or_docs_endpoints_are_registered pass untouched. This is the same
+  inventory-only change packet 09 recorded for /project and /capabilities and packet 06 for
+  /media.
+
+Verification:
+  - python3 -m pytest -q -p no:cacheprovider tests/server/test_detection.py -> 50 passed.
+  - python3 -m pytest -q -p no:cacheprovider tests/services/test_detection_service.py ->
+    66 passed.
+  - python3 -m pytest -q -p no:cacheprovider tests/runtime/test_detection_worker.py ->
+    18 passed.
+  - All three in one run -> 134 passed in 2.71s.
+  - The two inventories -> 468 passed in 14.13s.
+  - The owner check argv, with the sha256 of
+    _sandbox_checks/fullstack_packet22a_check.py verified first: FULLSTACK_PACKET22A_CHECK_PASSED
+    (its fixed set: 1938 passed, 8 skipped; its detection run: 50 passed, none skipped). The
+    8 skips are packet 11's Windows job-object tests, pre-existing on Linux.
+  - The two round-1 redaction defects are measured, not argued. Each was reproduced against
+    a real create_app before it was fixed, and each new check was then mutation-tested: with
+    the sanitisation reverted to its round-1 form, four checks go red
+    (test_no_response_this_packet_makes_names_a_host_path_or_a_secret,
+    test_a_successful_apply_cannot_carry_a_path_or_a_secret_into_the_project,
+    test_provenance_labels_and_nested_keys_are_redacted_in_every_proposal_answer and
+    test_a_provenance_label_that_is_a_local_path_is_still_a_path), so none of them passes
+    vacuously.
+  - The cancellation contract is observed against a real process rather than argued:
+    test_cancelling_stops_a_real_child_process_inside_the_grace_period starts the module
+    through BoundaryWorker with a sleeping stub standing in for detect, reads the child's pid
+    out of its own run directory, cancels over HTTP, then asserts the lane returned, the job
+    is cancelled, and os.kill(pid, 0) raises ProcessLookupError - all well inside the stub's
+    own 600 seconds.
+  - Scope, verified and not assumed: git status lists exactly the files the limits allow plus
+    this ledger; nothing was deleted, and the only existing tests touched are the two route
+    inventories above, additively.
+
+Baseline exceptions (unchanged/new):
+  - Unchanged, and this is the baseline the packet asked to record:
+    python3 -m pytest -q tests/test_boundary_*.py --continue-on-collection-errors ->
+    9 failed, 703 passed, 22 skipped, 18 errors in 4.05s at the start of this packet and
+    9 failed, 703 passed, 22 skipped, 18 errors in 4.05s at the end. Identical counts, so the
+    boundary pipeline is untouched. Two of the eighteen are *collection* errors
+    (tests/test_boundary_header.py, tests/test_boundary_structure.py), which is why a bare run
+    aborts with "Interrupted: 2 errors during collection" before executing anything, and why
+    --continue-on-collection-errors is needed to see the real number at all. The cause is
+    frozen corpora this snapshot does not carry
+    (build/work/bb9/detect-1440p-v1/frames/sample-manifest.json,
+    build/work/bb9/unseen-set-structure-v1/labels-eval-frozen.json and friends), matching the
+    note in packet 04's entry. Per the packet limits, none of it was fixed here.
+  - Unchanged: the tkinter availability rule for the legacy app tests, and packet 11's
+    Windows-only job-object skips.
+  - New: none. No skip, xfail or changed expectation was introduced anywhere.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. Apply checks the revision the client sent and nothing else. An earlier round also
+     compared the workspace against based_on.project_revision, which is not one of the three
+     refusals this packet froze and which made a proposal permanently unappliable: the
+     submit-time revision never catches up with the workspace, so after a single edit during
+     a run the route answered 409 revision_conflict carrying a current_revision equal to the
+     number the caller had just sent - an instruction to retry that cannot be followed. The
+     guard the contract does specify is packet 09's, and it is enough: a caller holding the
+     revision the proposal was made at is refused the moment anything else edits the project,
+     and a caller that re-read and sends the new revision has been told about the edit and is
+     applying in spite of it. based_on stays in the proposal, because 22b is where that
+     warning is worth rendering.
+  2. Re-applying an applied proposal at a fresh revision succeeds. The contract makes only a
+     rejection terminal, and import_matches_json replaces the whole list, so applying the same
+     rows twice changes nothing and refusing the second time would be a rule nobody wrote. The
+     decision record is still written, because a screen has to show what already happened.
+  3. The run-artifact booleans are availability flags, not handles. Nothing in this packet can
+     fetch run.json or a frame: the job record answers artifact *names* ("detection:run.json")
+     and the proposal answers {run, review, predictions, project} as booleans. The packet that
+     serves a run artifact owns a path, and this one deliberately does not.
+  4. A job of another kind, and a malformed id, both answer job_not_found on a detection path.
+     The lane has the job; this resource does not. A fifth code for a shape mismatch would tell
+     a client a fact about the lane it has no use for.
+  5. The default worker reports only preparing and finalizing. detect takes no progress
+     callback and this packet may not change it, so sampling/classifying/refining come from a
+     detector that reports them and are never invented; fraction is None whenever nobody
+     measured it, and an unrecognised phase is logged rather than stored, which keeps the five
+     labels the whole vocabulary a screen must translate.
+  6. The child's stderr is its live channel and its stdout is drained when it exits, because
+     ProcessRunner hands back a line callback for stderr and for nothing else, and
+     processes.py is not this packet's to widen. Both are logged and both are redacted; only
+     one of them is live.
+  7. The option defaults and the reserved adjudication allowance are mirrored constants, not
+     imports - importing the boundary package would drag Pillow and the media stack into a
+     service the API needs at request time. Both drifts are now pinned by reading the real
+     thing in a test: every default against inspect.signature(boundary_workflow.detect) and
+     the allowance against boundary_reasoning.DEFAULT_ADJUDICATION_REQUESTS.
+  8. A proposal's decision record is a file in the job's own directory rather than a column on
+     the job, because the lane's schema is packet 10's and a new column is not additive wiring.
+  9. Capabilities gains no detection flag, as instructed. ProjectFeatures still has exactly
+     four keys and a check asserts exactly that, so 22b arrives at a feature list it can rely
+     on and flips its own flag when it needs one.
+  10. Redaction is applied at the choke point where a run's text becomes this application's
+     text, not at the response boundary. Round 1 redacted the proposal *view* and left the
+     Apply *write* raw, so the operator was shown "frame [path]" and got "frame
+     /private/review/evidence.png token=..." - which then lived in the project and came back
+     from packet 09's envelope and its rosters on every later read, outliving the job that
+     made it. The two are now the same rows: _rows() sanitises, and both the view and the
+     import read it. Two consequences are recorded rather than smoothed over. A row's
+     ``recovery``/``review`` blocks are deliberately *not* redacted, because the envelope
+     answers them as ``has_recovery``/``has_review`` flags and never as text - blanking them
+     would be data loss with no leak to prevent. And a path planted in ``notes`` is now
+     written to the project as "[path]", so Apply stores what was reviewed rather than what
+     the pipeline recorded; the run directory still holds the original. The same rule needed
+     two further holes: a provenance *label* is a string too (a local model identifier is
+     routinely a filesystem path, so policy_hash/model/proposal_algorithm/refinement_status
+     all go through redaction), and a dict *key* is a string too (``finalize_run`` keys its
+     ``paths`` block by location), so _plain redacts keys as well as values - which can
+     collapse two path-shaped keys onto one entry, an acceptable loss against a leak.
+
+Decisions or blockers:
+  1. No blocker.
+  2. The detector is a public attribute on the service rather than a constructor-only
+     argument, because create_app builds the service and a test must not construct a second
+     application to avoid starting a model loop. The executor reads the attribute when a job
+     is claimed, which is what makes swapping it sound.
+  3. Options are validated in the service and not by the body model, so a bad type and a bad
+     sign produce one shape of answer. schemas.DetectionRequest declares options as Any and
+     says why in its docstring.
+  4. Nothing outside the allowlist moved: no boundary_*.py, no local_model.py, no scoring, no
+     prompt, no docs/cutting-policy.md, no requirements file, no frontend file, nothing
+     deleted, and no existing test edited except the two route inventories above.
+
+Next packet and its exact read/write scope:
+  Packet 22b - the Detection review screen, which is why the proposal answers everything a
+  screen needs in one body. Reads this entry, the four routes and their codes,
+  DetectionProposal and its provenance/artifact field names, the job log and progress pages
+  packet 10 already serves, and packet 04's shell and pending-work rules. Writes
+  frontend/src/features/detection/ plus its test, the Detection placeholder in packet 04's
+  shell, and its own capability flag. It must not change services/detection.py's option
+  rules, the Apply refusal order, or the boundary pipeline. 22b is also where two recorded
+  gaps want a real affordance: the incomplete run (a warning with review items and nothing to
+  apply), and a proposal whose based_on revision is older than the project the operator is
+  now looking at.
