@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from ..models import DEFAULT_OVERLAY_ACCENT_COLOR, DEFAULT_OVERLAY_OPACITY
+
 
 class Health(BaseModel):
     """Readiness answer, including the two IDs the launcher waits for."""
@@ -515,3 +517,441 @@ class YouTubeCompleteRequest(BaseModel):
     """
 
     redirect_url: str = Field(min_length=1, max_length=_URL_MAX)
+
+
+# ------------------------------------------------- packet 18a: overlay, OBS and start.gg
+
+
+class OverlayStatusView(BaseModel):
+    """What the overlay listener says about itself, and the only shape that answers.
+
+    ``error`` is one of the service's two machine codes (``overlay_port_conflict``,
+    ``overlay_start_failed``) or ``None``. The OS bind text names the address it could
+    not take and a start failure can name a filesystem path, so the code is all of it
+    that comes out. A conflict is a *status* rather than a failed request: the plan's
+    rule is that a busy 1337 stays visible and retryable without stopping VOD editing,
+    which is why ``start`` answers 200 with ``running: false``.
+    """
+
+    running: bool
+    url: str | None
+    port: int
+    error: str | None
+
+
+class OverlayStateView(BaseModel):
+    """The published scoreboard, field for field as ``OverlayState.to_dict`` writes it.
+
+    Typed rather than a bare dict so a client can rely on all thirteen being present:
+    the project envelope answers the same object as a redacted dict, and this is the
+    route the Overlay Control mode writes through, so it needs the field names, not a
+    bag. Nothing here is a path or a credential -- the scoreboard is text a viewer sees.
+    """
+
+    description: str
+    subtitle: str
+    p1name: str
+    p1country: str
+    p1score: int
+    p1team: str
+    p2name: str
+    p2country: str
+    p2score: int
+    p2team: str
+    font: str
+    accent_color: str
+    opacity: float
+
+
+class OverlayView(BaseModel):
+    """The whole Live screen's overlay half: the listener, the snapshot, the characters.
+
+    ``character1``/``character2`` are what the project remembers for the two names
+    currently on the scoreboard, because the overlay model carries no character fields
+    and the desktop panel kept them in its own widgets. They are read, never written
+    here: a character becomes known by being sent with a write.
+    """
+
+    status: OverlayStatusView
+    overlay: OverlayStateView
+    character1: str
+    character2: str
+    revision: int
+
+
+class OverlayAppliedView(BaseModel):
+    """A scoreboard change, answered as the normalized state the service published.
+
+    The client sent what it meant; this is what the overlay will show, with the legacy
+    normalization already applied (accent, opacity, trimmed text, defaulted font), so a
+    form never has to re-implement a rule it just handed over.
+    """
+
+    overlay: OverlayStateView
+    character1: str
+    character2: str
+    revision: int
+
+
+class OverlayLifecycleRequest(BaseModel):
+    """Start or stop the listener, at the revision the caller was looking at.
+
+    The revision is honoured rather than needed -- starting a listener edits no project
+    -- but every write in this family is answered the same way, so a client never has to
+    know which POSTs are the exception.
+    """
+
+    expected_revision: int
+
+
+class OverlayLifecycleView(BaseModel):
+    """What the listener is doing now, after the start or stop that asked.
+
+    A refused start is still a 200: the plan's rule is that a port another process holds
+    stays visible and retryable instead of becoming a failed request, and the only way the
+    Live screen can show "free 1337 and try again" is if this answer carries the code.
+    """
+
+    status: OverlayStatusView
+    revision: int
+
+
+class OverlayApplyRequest(BaseModel):
+    """One full scoreboard snapshot, plus the two characters beside it.
+
+    Every field defaults to what an empty ``OverlayState`` holds, because this is a PUT
+    of the whole scoreboard and an omitted field is the caller agreeing to the default.
+    The types are deliberately wider than the model's own: a score accepts the text a
+    form holds and ``opacity`` accepts a string, because which values are *usable* is
+    packet 16's rule, and a snapshot the service cannot read is
+    ``invalid_overlay_state`` rather than a second, divergent validation report.
+
+    ``opacity`` is the fraction the overlay stores (0 to 1), the same number a read
+    answered with, not the percent a settings widget displays.
+    """
+
+    expected_revision: int
+    description: str | None = ""
+    subtitle: str | None = ""
+    p1name: str | None = ""
+    p1country: str | None = ""
+    p1score: int | str | None = 0
+    p1team: str | None = ""
+    p2name: str | None = ""
+    p2country: str | None = ""
+    p2score: int | str | None = 0
+    p2team: str | None = ""
+    font: str | None = "Bahnschrift"
+    accent_color: str | None = DEFAULT_OVERLAY_ACCENT_COLOR
+    opacity: float | str | None = DEFAULT_OVERLAY_OPACITY
+    character1: str | None = ""
+    character2: str | None = ""
+
+
+class OverlaySwapRequest(BaseModel):
+    """Swap the two sides, carrying the characters that have to cross with them.
+
+    The overlay model has no character fields, so the pair the caller is looking at is
+    what gets swapped and returned; an absent one swaps as the empty side it is.
+    """
+
+    expected_revision: int
+    character1: str | None = ""
+    character2: str | None = ""
+
+
+class OverlayResetRequest(BaseModel):
+    """Zero both scores. No other field is offered, because none else moves."""
+
+    expected_revision: int
+
+
+class OverlayCaptureRequest(BaseModel):
+    """Capture one match at the best clock the service can find.
+
+    ``current_vod_time`` is the playhead in seconds, offered only when a VOD is loaded;
+    with it absent the service applies its own priority (an active OBS recording, then
+    this playhead, then a 0:00 draft) and the answer says which one it used. A value
+    that is not a number is the same as not offering one, exactly as the service treats
+    it, because a stalled player reporting nothing is a draft and not a bad request.
+    """
+
+    expected_revision: int
+    current_vod_time: float | str | None = None
+    character1: str | None = ""
+    character2: str | None = ""
+
+
+class CapturedMatchView(BaseModel):
+    """One match row as this family answers it: the legacy fields and the session's id.
+
+    ``match_id`` is the runtime id packet 08 mints, which is what lets the editor select
+    the row a capture just created. The row's ``recovery`` and ``review`` blocks are
+    absent as they are in the project envelope: they are machine evidence about the
+    recording, and the packet that reads them owns answering it.
+    """
+
+    match_id: str
+    start: float
+    end: float | None
+    player1: str
+    player2: str
+    character1: str
+    character2: str
+    round_name: str
+    notes: str
+
+
+class OverlayCapturedView(BaseModel):
+    """The capture, how it was timed, and what OBS said.
+
+    ``source`` is the service's own word (``"OBS"``, ``"loaded VOD"`` or ``"draft"``) and
+    ``obs_message`` is the redacted status line: an OBS failure degrades the timing and
+    still captures, so the operator reads why the start is not what they expected.
+    """
+
+    match: CapturedMatchView
+    source: str
+    obs_message: str
+    revision: int
+
+
+class ObsSettingsView(BaseModel):
+    """The OBS endpoint, exactly as ``redacted_obs_settings`` describes it.
+
+    ``has_password`` is the whole secret story: the password is what authenticates to the
+    recording machine, and a response is something a page, a cache and a screenshot can
+    all keep.
+    """
+
+    host: str
+    port: int
+    has_password: bool
+
+
+class ObsView(BaseModel):
+    """The project's OBS endpoint and the revision it was read at."""
+
+    obs: ObsSettingsView
+    revision: int
+
+
+class ObsUpdateRequest(BaseModel):
+    """The endpoint, field by field.
+
+    A field that is absent keeps what the project holds; that is what makes a password
+    rotatable without a form that has to re-type it, and it is why the answer can never
+    echo one. ``password`` is the exception to "absent means default": offered as ``""``
+    it clears the credential, offered as nothing it stays, which are the only two things
+    a settings screen can honestly mean.
+    """
+
+    expected_revision: int
+    host: str | None = None
+    port: int | None = Field(default=None, ge=1, le=65535)
+    password: str | None = None
+
+
+class ObsCheckRequest(BaseModel):
+    """Ask OBS how it is doing, with the endpoint the project already holds.
+
+    Nothing else is offered: the settings under test are the project's, which is what
+    makes the check answer the same question the next capture will ask. The revision is
+    here because the check reads those settings out of the project.
+    """
+
+    expected_revision: int
+
+
+class ObsCheckView(BaseModel):
+    """What OBS said, after every string in it passed the service's redaction gate.
+
+    ``connected: false`` is an answer and not a failure: the Live screen shows the status
+    and the operator retries from there, so a machine with OBS closed gets this at 200
+    rather than a 503 that would read as a broken server.
+    """
+
+    connected: bool
+    recording: bool
+    paused: bool
+    duration_seconds: float
+    timecode: str
+    message: str
+    revision: int
+
+
+class StartggTournamentView(BaseModel):
+    """One tournament the token administers, including the label it was picked by.
+
+    ``label`` is ``"Name (slug)"``, the text the pick list shows and the text
+    ``POST .../select`` accepts back, so a client never has to rebuild it.
+    """
+
+    name: str
+    slug: str
+    start_at: int
+    label: str
+
+
+class StartggTournamentsView(BaseModel):
+    """The tournament list, as the provider just answered it.
+
+    No revision: this reads the provider and nothing about the project.
+    """
+
+    tournaments: list[StartggTournamentView]
+
+
+class StartggSetView(BaseModel):
+    """One bracket set as the picker draws its card.
+
+    ``label`` is the disambiguated pick text the two apply routes take back, and
+    ``state_label`` is the provider's numeric state as the legacy word. The characters
+    are what the project remembers for those two names -- "if known" means a remembered
+    default, because a bracket listing says who is playing and nothing about which side
+    played which character.
+    """
+
+    label: str
+    id: str
+    event_name: str
+    round_name: str
+    round: int
+    identifier: str
+    player1: str
+    player2: str
+    character1: str
+    character2: str
+    state: int
+    state_label: str
+
+
+class StartggRoundView(BaseModel):
+    """One column of the bracket board."""
+
+    round_name: str
+    sets: list[StartggSetView]
+
+
+class StartggSectionView(BaseModel):
+    """Winners, Losers, Finals or Other, with its rounds in bracket order."""
+
+    section_name: str
+    rounds: list[StartggRoundView]
+
+
+class StartggEventView(BaseModel):
+    """One event's whole bracket, grouped the way the legacy picker renders it."""
+
+    event_name: str
+    sections: list[StartggSectionView]
+
+
+class StartggSetsView(BaseModel):
+    """The flat pick list and the board, from one call.
+
+    Both because the window shows both: the combo box needs the flat labeled list in the
+    service's order and the canvas needs the event/section/round grouping, and deriving
+    the second from the first in TypeScript would be a second copy of packet 17's layout
+    rules.
+    """
+
+    slug: str
+    sets: list[StartggSetView]
+    grouped: list[StartggEventView]
+    revision: int
+
+
+class StartggSelectRequest(BaseModel):
+    """The tournament to point at, by label or by slug.
+
+    Either spelling, because that is what ``select_tournament`` takes: the label the pick
+    list showed, the bare slug, or a pasted start.gg URL.
+    """
+
+    expected_revision: int
+    slug_or_label: str = Field(min_length=1)
+
+
+class StartggSelectionView(BaseModel):
+    """What is selected now, and what that loaded.
+
+    ``tournament`` is ``None`` for a bare slug no fetched tournament matched, which is a
+    success and not a failure -- the slug is recorded and the sets come from a cache or a
+    later fetch. ``slug`` is what the project now holds, which is the only answer that
+    says which tournament the next ``/sets`` would read.
+    """
+
+    tournament: StartggTournamentView | None
+    slug: str
+    sets: list[StartggSetView]
+    grouped: list[StartggEventView]
+    revision: int
+
+
+class StartggApplyOverlayRequest(BaseModel):
+    """Load a labeled set into the scoreboard.
+
+    ``current_character1``/``current_character2`` are the characters beside the two names
+    *already* on the overlay. They are offered because they count as observations: a
+    character somebody put on this scoreboard deliberately is not replaced by a
+    remembered default, which is packet 17's rule and this is the route that has to
+    carry it.
+    """
+
+    expected_revision: int
+    label: str = Field(min_length=1)
+    current_character1: str | None = ""
+    current_character2: str | None = ""
+
+
+class StartggAppliedOverlayView(BaseModel):
+    """The scoreboard as the set filled it, and the characters to show beside it.
+
+    This is the *form* the Overlay Control mode shows, not yet the published snapshot:
+    loading a bracket set moves the operator's scoreboard, and Apply publishes it. That
+    is the legacy order, and a route that published on the operator's behalf would put a
+    bracket listing on stream without the click that means it.
+    """
+
+    label: str
+    overlay: OverlayStateView
+    character1: str
+    character2: str
+    revision: int
+
+
+class StartggSlotView(BaseModel):
+    """One (player, character) pair offered as evidence about this recording."""
+
+    player: str | None = ""
+    character: str | None = ""
+
+
+class StartggApplyMatchRequest(BaseModel):
+    """Load a labeled set into one match row, addressed by its runtime id.
+
+    ``current_slots`` are the pairs currently on screen; with the characters already on
+    the row they are what an observed placement is measured against, so a remembered
+    default cannot quietly overwrite either.
+    """
+
+    expected_revision: int
+    label: str = Field(min_length=1)
+    match_id: str = Field(min_length=1)
+    current_slots: list[StartggSlotView] = Field(default_factory=list)
+
+
+class StartggAppliedMatchView(BaseModel):
+    """The row as the set filled it, and which keeps were made.
+
+    ``kept_observed_players`` names the players whose observed character beat a different
+    remembered default, because a familiar name paired with an unfamiliar character has
+    to read as evidence from the tape rather than as a stale default nobody checked.
+    """
+
+    label: str
+    event_name: str
+    kept_observed_players: list[str]
+    match: CapturedMatchView
+    revision: int

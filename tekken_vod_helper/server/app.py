@@ -39,15 +39,22 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
 
+from ..models import ObsSettings
+from ..obs_client import ObsClient
+from ..overlay_server import OverlayServer
 from ..runtime.jobs import JobService, JobStore
+from ..services.brackets import BracketService
 from ..services.credentials import CredentialProvider, CredentialStore
 from ..services.detection import DetectionService
 from ..services.files import FileGrantError, FileGrants
+from ..services.live import LiveService
 from ..services.projects import ProjectRepository
 from ..services.youtube_auth import YouTubeAuthorizer
+from ..startgg_client import fetch_bracket_sets, fetch_owned_tournaments
 from .detection_routes import add_detection_routes
 from .integration_routes import add_integration_routes
 from .job_routes import add_job_routes
+from .live_routes import add_live_routes
 from .media_routes import add_media_routes
 from .project_routes import PROJECT_RECOVERY_FILENAME, ProjectWorkspace, add_project_routes
 from .schemas import ErrorBody, Grant, GrantRequest, Health, Root, Session
@@ -89,6 +96,19 @@ ASSETS_URL_PATH = "/assets"
 #: Shutdown hook signature, as exposed through ``app.state.add_cleanup``.
 CleanupCallback = Callable[[], Any]
 
+#: The port the overlay listener has always answered on, and the URL every existing OBS
+#: browser source was pointed at. Kept as a named constant rather than trusting
+#: ``LiveService``'s own default, because "the same port the desktop app used" is a
+#: promise to the operator's saved scene and this is the line that makes it.
+OVERLAY_PORT = 1337
+
+#: The package directory the overlay's own read-only listener serves: the scoreboard's
+#: HTML, CSS and JS, plus the published ``state.json``. Resolved from this file's own
+#: location, the same rule :mod:`tekken_vod_helper.resources` applies to every packaged
+#: directory, so an installed wheel and a checkout agree.
+OVERLAY_STATIC_DIRECTORY = "overlay_static"
+OVERLAY_STATIC_DIR = Path(__file__).resolve().parent.parent / OVERLAY_STATIC_DIRECTORY
+
 #: A frontend build id is the short identifier the bundler writes for itself.
 _BUILD_ID_PATTERN = re.compile(r"\A[A-Za-z0-9._-]{1,64}\Z")
 
@@ -113,14 +133,20 @@ class StartupError(Exception):
 class ServerSettings:
     """The injected runtime paths and identity of one application instance.
 
-    ``credential_provider`` is an ``InitVar`` pseudo-field rather than a sixth field: it
-    is accepted by the constructor and readable on the instance like any other setting,
-    but ``dataclasses.fields()`` keeps naming exactly the five fields packets 02 and 03
-    froze, which is what :mod:`tekken_vod_helper.server.integration_routes` and the two
-    route inventories depend on. It is wiring, not identity: two settings that differ
-    only in provider describe the same application, and neither one's value is ever a
-    credential (``None`` means the legacy provider, and a provider object is not
-    serialisable into a response).
+    ``credential_provider`` is an ``InitVar`` pseudo-field rather than a sixth field, and
+    so are the four live-integration factories below: each is accepted by the constructor
+    and readable on the instance like any other setting, but ``dataclasses.fields()``
+    keeps naming exactly the five fields packets 02 and 03 froze, which is what
+    :mod:`tekken_vod_helper.server.integration_routes` and the two route inventories depend
+    on. They are wiring, not identity: two settings that differ only in a factory describe
+    the same application, and none of their values is a credential (``None`` means the real
+    one, and a factory object is not serialisable into a response).
+
+    The four exist for one reason: the overlay listener binds a real socket on a real port
+    and start.gg is a real network call, and a test suite that drives those routes must not
+    bind the port every OBS scene on the machine is pointed at or reach the provider. Each
+    seam defaults to the production class or function, so an application built with no
+    injection behaves exactly as the desktop app always did.
     """
 
     data_dir: Path
@@ -129,11 +155,28 @@ class ServerSettings:
     allowed_roots: tuple[Path, ...] = ()
     bootstrap_token: str | None = None
     credential_provider: InitVar[CredentialProvider | None] = None
+    overlay_server_factory: InitVar[Callable[..., OverlayServer] | None] = None
+    obs_client_factory: InitVar[Callable[[ObsSettings], ObsClient] | None] = None
+    startgg_tournaments_fetcher: InitVar[Callable[[str], list[Any]] | None] = None
+    startgg_sets_fetcher: InitVar[Callable[[str, str], list[Any]] | None] = None
 
-    def __post_init__(self, credential_provider: CredentialProvider | None) -> None:
+    def __post_init__(
+        self,
+        credential_provider: CredentialProvider | None,
+        overlay_server_factory: Callable[..., OverlayServer] | None,
+        obs_client_factory: Callable[[ObsSettings], ObsClient] | None,
+        startgg_tournaments_fetcher: Callable[[str], list[Any]] | None,
+        startgg_sets_fetcher: Callable[[str, str], list[Any]] | None,
+    ) -> None:
         # Frozen, so the assignment has to bypass ``__setattr__``; this is the documented
         # way an InitVar keeps a value the application reads back off the settings.
         object.__setattr__(self, "credential_provider", credential_provider)
+        object.__setattr__(self, "overlay_server_factory", overlay_server_factory)
+        object.__setattr__(self, "obs_client_factory", obs_client_factory)
+        object.__setattr__(
+            self, "startgg_tournaments_fetcher", startgg_tournaments_fetcher
+        )
+        object.__setattr__(self, "startgg_sets_fetcher", startgg_sets_fetcher)
 
 
 class _CleanupRegistry:
@@ -549,6 +592,38 @@ def create_app(settings: ServerSettings) -> FastAPI:
     app.state.credentials = credentials
     app.state.youtube_auth = YouTubeAuthorizer(credentials)
 
+    # Packet 18a: the live half. One overlay listener and one bracket view per application,
+    # both built over the injected seams so a test of those routes binds no socket on 1337
+    # and reaches no provider. Constructing the service binds nothing -- the listener starts
+    # only when the Overlay Control mode asks for it, because a server that never went on air
+    # has no business holding the port every OBS browser source on the machine names. It is
+    # released by shutdown whether or not it was ever taken, which is what stops a crashed
+    # run from freezing the next one out of its own overlay.
+    live = LiveService(
+        OVERLAY_STATIC_DIR,
+        port=OVERLAY_PORT,
+        overlay_server_factory=settings.overlay_server_factory or OverlayServer,
+        obs_client_factory=settings.obs_client_factory or ObsClient,
+    )
+    app.state.live = live
+    app.state.add_cleanup(live.stop_overlay)
+
+    # The token is read through the store at the moment a provider call needs it: that is
+    # what lets a token the desktop app saved be seen by this process without a restart, and
+    # it is why no token ever lives on the service, a response or a log line. A store that
+    # cannot answer is not a blank token either -- the store's own error is what the route
+    # answers, and pretending otherwise would say "enter a token" about a working one.
+    def startgg_token() -> str:
+        return credentials.read_startgg_token() or ""
+
+    app.state.brackets = BracketService(
+        startgg_token,
+        tournaments_fetcher=(
+            settings.startgg_tournaments_fetcher or fetch_owned_tournaments
+        ),
+        sets_fetcher=settings.startgg_sets_fetcher or fetch_bracket_sets,
+    )
+
     @app.get(HEALTH_PATH)
     async def health() -> Health:
         return Health(instance_id=instance_id, build_id=build_id)
@@ -559,6 +634,7 @@ def create_app(settings: ServerSettings) -> FastAPI:
     add_project_routes(app)
     add_detection_routes(app)
     add_integration_routes(app)
+    add_live_routes(app)
 
     app.add_exception_handler(StarletteHTTPException, _http_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)

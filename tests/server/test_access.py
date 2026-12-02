@@ -472,6 +472,13 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
         "/api/v1/jobs/{job_id}/cancel",
         "/api/v1/capabilities",
         "/api/v1/media/{grant_id}",
+        # Packet 18a: the overlay family the Live screen owns.
+        "/api/v1/overlay",
+        "/api/v1/overlay/capture",
+        "/api/v1/overlay/reset-scores",
+        "/api/v1/overlay/start",
+        "/api/v1/overlay/stop",
+        "/api/v1/overlay/swap",
         "/api/v1/project",
         "/api/v1/project/load",
         "/api/v1/project/save",
@@ -482,7 +489,15 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
         "/api/v1/detection/{job_id}/apply",
         "/api/v1/detection/{job_id}/reject",
         "/api/v1/integrations/credentials",
+        # Packet 18a: the OBS settings, their check, and the start.gg bracket picker.
+        "/api/v1/integrations/obs/check",
+        "/api/v1/integrations/obs/settings",
+        "/api/v1/integrations/startgg/apply-match",
+        "/api/v1/integrations/startgg/apply-overlay",
+        "/api/v1/integrations/startgg/select",
+        "/api/v1/integrations/startgg/sets",
         "/api/v1/integrations/startgg/token",
+        "/api/v1/integrations/startgg/tournaments",
         "/api/v1/integrations/youtube/authorization",
         "/api/v1/integrations/youtube/authorize",
         "/api/v1/integrations/youtube/authorize/complete",
@@ -523,6 +538,22 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
     assert routes["/api/v1/integrations/youtube/authorize/complete"] == ["POST"]
     assert routes["/api/v1/integrations/youtube/callback"] == ["GET"]
     assert routes["/api/v1/integrations/youtube/authorization"] == ["DELETE"]
+    # Packet 18a: the overlay is read and published on one path, its five actions are
+    # their own POSTs, the OBS endpoint is read and written on one path, and the bracket
+    # picker reads two things and writes three.
+    assert routes["/api/v1/overlay"] == ["GET", "PUT"]
+    assert routes["/api/v1/overlay/start"] == ["POST"]
+    assert routes["/api/v1/overlay/stop"] == ["POST"]
+    assert routes["/api/v1/overlay/swap"] == ["POST"]
+    assert routes["/api/v1/overlay/reset-scores"] == ["POST"]
+    assert routes["/api/v1/overlay/capture"] == ["POST"]
+    assert routes["/api/v1/integrations/obs/settings"] == ["GET", "PUT"]
+    assert routes["/api/v1/integrations/obs/check"] == ["POST"]
+    assert routes["/api/v1/integrations/startgg/tournaments"] == ["GET"]
+    assert routes["/api/v1/integrations/startgg/sets"] == ["GET"]
+    assert routes["/api/v1/integrations/startgg/select"] == ["POST"]
+    assert routes["/api/v1/integrations/startgg/apply-overlay"] == ["POST"]
+    assert routes["/api/v1/integrations/startgg/apply-match"] == ["POST"]
 
 
 def test_no_feature_route_or_path_addressed_reader_is_registered(data_dir, vault):
@@ -530,8 +561,8 @@ def test_no_feature_route_or_path_addressed_reader_is_registered(data_dir, vault
     # Packet 09 registered ``/api/v1/project`` and ``/api/v1/capabilities``, packet 06
     # registered ``/api/v1/media/{grant_id}`` and packet 20 registered
     # ``/api/v1/integrations``; every other family below stays unregistered.
+    # Packet 18a owns the ``/api/v1/overlay`` family now, so it is no longer banned.
     for family in (
-        "/api/v1/overlay",
         "/api/v1/files/native",
         "/api/v1/files/content",
         "/api/v1/files/read",

@@ -5150,3 +5150,362 @@ Next packet and its exact read/write scope:
   should not change the tokens, the window table, the routing rules or the editor. The preload
   bridge and the shell's window creation are a separate, smaller packet of their own: they belong
   to prototypes/electron-poc's successor, and no frontend file can complete them.
+
+## Packet 18a - overlay, OBS and start.gg routes (2026-12-01)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. Its API families line now has an
+  implementation for the two halves of the live family that were missing: the `/overlay`
+  family and `/integrations/{obs,startgg}`. The `/integrations/youtube` half and the
+  credentials half were packet 20's. What this packet does not close is the frontend: the
+  Overlay Control mode and the Bracket Picker window are still the mockups in
+  prototypes/desktop-mockups/mockups.html; this packet is the HTTP surface they will drive.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux), pytest 8.4.2, fastapi 0.165.0, starlette 1.10.0, pydantic 2.14.4,
+  httpx2 2.17.0 (the TestClient transport this environment provides in place of httpx).
+  server/live_routes.py imports functools, json, logging, typing, models, services.brackets,
+  services.credentials, services.live, server.project_routes, server.schemas and
+  server.security - no `urllib`, no `socket`, no `overlay_server`, no `obs_client` and no
+  `tekken_vod_helper.app`, pinned by an AST check in tests/server/test_overlay_routes.py so
+  the module cannot grow a network or GUI dependency later.
+  dependency-report.json is not inside the repository snapshot; the recorded environment at
+  ../job-logs/dependency-report.json is state ready, Python 3.13, 30 wheels, 76 Debian
+  packages, and it needs nothing new: no requirements file was touched. Internet is disabled
+  and no test wants it - the overlay listener and the OBS client are replaced at their
+  factories and start.gg at its two fetchers.
+
+Packet/subpacket:
+  18a (the routes, schemas and wiring half of packet 18). It consumes packet 16's
+  LiveService and packet 17's BracketService exactly as they were left, and packet 20's
+  credential store for the token; it needs packet 10's lane for nothing, because none of
+  these calls is a job - an overlay publish, an OBS status query and a bracket fetch are all
+  short enough to answer in-request, and only the ones that cross a socket leave the loop.
+
+Test-contract commit and expected red result:
+  tests/server/test_overlay_routes.py (109 checks) and tests/server/test_startgg_routes.py
+  (66 checks) - 175 checks, all running, none skipped. Red before implementation was
+  ModuleNotFoundError: No module named 'tekken_vod_helper.server.live_routes'. The split is
+  by service rather than by route: the overlay file owns the listener, the scoreboard and
+  OBS, the start.gg file owns the provider, the cache and the bracket board, and the two
+  share nothing but their harness shape (packet 09's Access/assert_json_error idiom).
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - server/live_routes.py: thirteen paths, all behind require_session, all bodies read by
+    hand after packet 03's four checks. `GET`/`PUT` share `/api/v1/overlay` and
+    `/api/v1/integrations/obs/settings` as one route object each (two methods, dispatched on
+    ``request.method``) because both route inventories list one entry per registered route.
+    The OBS pair sits at `/obs/settings` and not at the bare `/api/v1/integrations/obs` the
+    packet text names; see gap 1 for why the bare path could not be taken.
+    `POST /overlay/start` and `/stop` take the revision and do not need a project: going on
+    air edits no project. `POST /overlay/capture` answers the captured row *with its runtime
+    ``match_id``*, which the session mints for it on the spot, so the editor can select the
+    capture without re-reading the envelope.
+  - Where a service call runs is a contract, not a performance detail, and the two halves
+    are deliberate. A call that touches only this process - the publish behind
+    ``PUT /overlay``, ``/swap``, ``/reset-scores``, ``.../startgg/select`` and the two
+    applies - is made **on** the event loop by ``_local``, which leaves no await between
+    ``workspace.check`` and ``workspace.accept_command`` and makes check -> mutate -> accept
+    one turn of the loop: the same ordering ``project_routes._run_command`` has. A call that
+    crosses a socket - the listener's bind, OBS, start.gg - is made **off** the loop by
+    ``_call``, because a request must not hold the loop every other request is answered on.
+  - **Every** route of this family that moves the project holds the application's one
+    ``asyncio.Lock`` (``app.state.live_write_lock``, created with the routes) across check ->
+    call -> accept: the six local writes, the OBS settings write, the capture and the sets
+    load. The lock is not redundant for the local ones. Loop atomicity makes a local write
+    atomic against other work *on the loop*, but the capture and the sets load spend their
+    critical section in a worker thread, and a swap that arrives there passes its check
+    against a revision the in-flight capture has not yet moved, edits the same
+    ``ProjectState`` from the loop, and accepts as well - two 200s and a revision that moved
+    twice, which is what round 2 of this packet shipped and the owner sent back. The two
+    socket calls are the ones that need the lock most (``capture_match`` asks OBS and then
+    appends a row; ``fetch_sets`` fetches and then grows the roster), because the
+    read-then-write is inside one service call and this layer may not change the services.
+    The listener's start and stop take the lock too: each tests and then assigns one
+    ``httpd`` reference, so two lifecycle calls were a second race the lock happens to close.
+    What it does **not** cover is named in the follow-ups, and no test here claims otherwise.
+    The race checks measure this rather than describe it:
+    ``test_a_capture_and_another_write_at_one_revision_admit_exactly_one`` pairs a slow
+    capture with a swap, a publish and an OBS settings write;
+    ``test_a_bracket_write_arriving_mid_sets_load_is_refused`` pairs a slow sets load with a
+    bracket apply and additionally spans every service call so an intersecting pair is
+    visible; the same-revision pairs cover publish, capture, apply and set load. Each takes
+    the loser's code to be ``revision_conflict`` specifically, and asserts the loser wrote
+    nothing. All of them were confirmed red against the code they replace - and the first
+    draft of the two new ones was confirmed red-then-green only after they stopped releasing
+    both requests at once, because a simultaneous release lets the fast request finish
+    before the slow one is dispatched and a queue then looks exactly like serialization.
+  - An exception the service did not name is answered with packet 02's one sentence with
+    its ``__cause__`` dropped, because a traceback is a log line and an upstream failure can
+    quote the request that carried a credential. ``LiveError`` and ``BracketError`` are
+    answered by handlers that pass their own status, code and message through untouched; the
+    revision conflict and the no-project answer are packet 09's own exception and handler,
+    imported rather than re-implemented, so this application holds one implementation of each.
+  - The frozen request/response models, all in server/schemas.py and purely additive:
+    ``OverlayStatusView{running,url,port,error}``,
+    ``OverlayStateView`` (the thirteen ``OverlayState`` fields),
+    ``OverlayView{status,overlay,character1,character2,revision}``,
+    ``OverlayAppliedView{overlay,character1,character2,revision}``,
+    ``OverlayLifecycleView{status,revision}``,
+    ``CapturedMatchView{match_id,start,end,player1,player2,character1,character2,round_name,notes}``,
+    ``OverlayCapturedView{match,source,obs_message,revision}``,
+    ``ObsSettingsView{host,port,has_password}``, ``ObsView{obs,revision}``,
+    ``ObsCheckView{connected,recording,paused,duration_seconds,timecode,message,revision}``,
+    ``StartggTournamentView{name,slug,start_at,label}``,
+    ``StartggSetView{label,id,event_name,round_name,round,identifier,player1,player2,character1,character2,state,state_label}``,
+    the board as ``StartggEventView{event_name,sections}`` /
+    ``StartggSectionView{section_name,rounds}`` / ``StartggRoundView{round_name,sets}``,
+    ``StartggSetsView{slug,sets,grouped,revision}``,
+    ``StartggSelectionView{tournament,slug,sets,grouped,revision}``,
+    ``StartggAppliedOverlayView{label,overlay,character1,character2,revision}`` and
+    ``StartggAppliedMatchView{label,event_name,kept_observed_players,match,revision}``.
+    The one exception to "every route that reads or changes ProjectState takes and checks
+    the revision", stated here because it is visible in these field sets:
+    ``GET .../startgg/sets`` answers a ``revision`` and can move it, but takes no
+    ``expected_revision``, because the contract freezes its query string to
+    ``?slug=...&refresh=bool`` and a URL a browser can bookmark cannot claim to be a view of
+    a revision. What it guarantees instead is that the number it answers with is the one to
+    write against next, and that a concurrent load of the same tournament moves it once -
+    the route runs under the write lock, which
+    ``test_two_concurrent_set_loads_fetch_once_and_move_the_revision_once`` measures.
+    Requests: ``OverlayApplyRequest`` (the whole snapshot plus the two characters),
+    ``OverlaySwapRequest``, ``OverlayResetRequest``, ``OverlayLifecycleRequest``,
+    ``OverlayCaptureRequest``, ``ObsUpdateRequest``, ``ObsCheckRequest``,
+    ``StartggSelectRequest``, ``StartggApplyOverlayRequest``, ``StartggApplyMatchRequest``
+    (with ``StartggSlotView{player,character}`` for the offered on-screen pairs).
+  - Conventions, and the four places this packet had to choose:
+    1. Every write carries ``expected_revision``, it is checked before anything is looked up
+       or run, and the check is *part of* the write rather than a gate in front of it: the
+       mutation happens in the same turn of the event loop as the check that admitted it, and
+       every one of them holds the write lock across the whole of check -> mutate -> accept so
+       that a request arriving while a socket call is in flight cannot edit underneath it.
+       Two requests at one revision therefore cannot both be admitted; see the call-placement
+       and lock bullets above. The
+       revision is raised only by a write that lets a service edit the project; starting,
+       stopping and asking OBS how it is doing check it and leave it.
+       ``GET .../sets`` is the one read that can move it, because loading a tournament adds
+       its entrants to the player roster - it raises the revision exactly when that roster
+       grew, which is once per tournament and not once per cache hit.
+    2. A route that reads or changes ``ProjectState`` needs an active project. There is no
+       new error for "no project": packet 09 already answers that condition, and this family
+       answers the identical ``422 save_path_required`` with the identical sentence, asserted
+       against packet 09's own behaviour rather than against a retyped string. The
+       consequence the owner should know about is in the follow-ups: a workspace that has
+       never saved a file cannot drive the overlay at all, which the legacy Tk panel could.
+    3. A port conflict is a status, not a failure: ``POST /overlay/start`` answers 200 with
+       ``running: false`` and ``error: "overlay_port_conflict"``, because the plan's rule is
+       that a busy 1337 stays visible and retryable without stopping VOD editing.
+    4. ``POST .../startgg/apply-overlay`` fills the scoreboard and publishes nothing. That is
+       the legacy two steps - the picker fills the fields, Apply publishes them - and a route
+       that wrote ``state.json`` here would put a bracket listing on stream without the click
+       that means the operator meant it.
+  - server/app.py: one LiveService and one BracketService per application, built in
+    ``create_app`` from the package's ``overlay_static`` directory and the legacy port 1337,
+    stored on ``app.state.live`` and ``app.state.brackets``. The listener is not started at
+    app start; ``app.state.add_cleanup(live.stop_overlay)`` releases it at shutdown, and
+    stopping twice is safe because the service's own stop is. The bracket service is given a
+    token provider that reads packet 20's store *at call time*, so a token the desktop app
+    saved is used by the next request without a restart and the token itself lives nowhere in
+    this process.
+  - Injection: ``ServerSettings`` gains four ``InitVar`` pseudo-fields -
+    ``overlay_server_factory``, ``obs_client_factory``, ``startgg_tournaments_fetcher``,
+    ``startgg_sets_fetcher`` - on packet 20's precedent, because ``dataclasses.fields()`` is
+    frozen at five names by both inventories. Defaults are the production classes, so an
+    un-injected application behaves exactly as the desktop app always did.
+
+Route inventories:
+  tests/server/test_boot.py and tests/server/test_access.py were changed only where they
+  enumerate registered routes, which is all this packet is allowed to do there: both lists
+  gained the thirteen new paths in sorted order, the exact-route-set gained the thirteen
+  method asserts, and both "no feature route yet" loops lost the ``/api/v1/overlay`` family
+  ban, which this packet now owns. Every added line is a route path, a method assert or a
+  comment, which is the whole allowance; nothing else in either file moved, and no security,
+  redaction or error assertion was relaxed. The bare ``/api/v1/integrations/obs`` stays in
+  test_boot's unowned-path list exactly as packet 20 left it - this packet registers
+  ``/obs/settings`` and ``/obs/check`` beneath it instead (gap 1), and
+  tests/server/test_overlay_routes.py re-asserts the bare path's ``404 not_found`` so the
+  two files cannot drift apart again.
+
+Verification:
+  - python3 -m pytest -q -p no:cacheprovider tests/server/test_overlay_routes.py
+    -> 109 passed.
+  - ... tests/server/test_startgg_routes.py -> 66 passed.
+  - Both in one run with -rs -> 175 passed, none skipped.
+  - The Python fixed set: 2310 passed, 8 skipped. The 8 skips are packet 11's Windows
+    job-object tests, pre-existing on Linux. No existing test was changed to get there: the
+    three assertions that pin ``/api/v1/integrations/obs`` as unowned (gap 1) pass as
+    written, and the nine failures an earlier revision of this packet produced by
+    registering that path are gone because the settings pair moved a segment deeper.
+  - The ten race and loop checks added after the first and second reviews were each
+    confirmed to be red against the code they replace, not merely green against the fix:
+    putting the publish and the bracket apply back on a worker thread answers ``[200, 200]``
+    where they now answer ``[200, 409]``, replacing the write lock with a no-op context
+    manager makes the two set loads fetch twice and move the revision twice, and taking the
+    lock off the swap and the bracket apply alone - leaving it on capture and the sets load,
+    which is exactly what round 2 shipped - turns the two new mid-flight tests red while the
+    three rival cases whose writes kept their lock stay green. Restorations were verified by
+    hash rather than by eye.
+  - The owner check as shipped: `python3 _sandbox_checks/fullstack_packet18a_check.py`
+    -> `FULLSTACK_PACKET18A_CHECK_PASSED` (scope and deletion asserts, the inventory-line
+    regex audit, the frozen services/legacy files, the fixed set, then the 175 new route
+    tests run rather than skipped).
+  - No socket and no network, checked rather than asserted. Every test drives the real
+    ``LiveService`` over a fake overlay server and a fake OBS client, and the real
+    ``BracketService`` over two fake fetchers: the suite proves it never bound 1337 by
+    sweeping every route and showing the port is still bindable and no listener thread
+    appeared, and one check records whether a loop was running where each service call
+    happened - no call runs on the event loop.
+  - Secrets are measured in both directions. One sweep drives every route of both families
+    successfully, and separately writes and re-reads the OBS password, and asserts that
+    neither the password nor the token nor a provider's own text appears in any body or any
+    captured log record (including tracebacks). The password is additionally planted in an
+    OBS ``timecode`` and in an unexpected exception's message to show the two seals hold: the
+    service re-derives the one and the route drops the chain of the other.
+  - Refusal is measured as "nothing happened", not as "no response". Each stale-revision and
+    each CSRF refusal compares the whole in-process ``ProjectState``, the revision, the
+    published snapshots, the listener's start/stop counters and the provider's call list.
+  - The token's call-time read is measured through HTTP: an application built with no token
+    answers 503, a ``PUT /api/v1/integrations/startgg/token`` on that same application makes
+    the next ``GET .../tournaments`` succeed, and ``DELETE`` makes it answer 503 again.
+
+Baseline exceptions (unchanged/new):
+  - Unchanged: python3 -m pytest -q tests/test_boundary_*.py --continue-on-collection-errors
+    -> 9 failed, 703 passed, 22 skipped, 18 errors, the same counts packets 22a and 23a
+    recorded. Nothing here touched the detector.
+  - Unchanged: the tkinter availability rule for the legacy app tests, and packet 11's
+    Windows-only job-object skips.
+  - New: none. The Python fixed set is green with this packet applied; gap 1 is settled by
+    putting the OBS settings one segment deeper rather than by touching a frozen test.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. The bare ``/api/v1/integrations/obs`` is frozen as an unowned path by three assertions
+     written before this packet, so the OBS settings answer to ``/obs/settings`` instead.
+     Packet 18a's contract names ``GET``/``PUT /api/v1/integrations/obs`` and
+     ``POST .../obs/check``. But tests/server/test_boot.py's ``UNOWNED_API_PATHS`` entry
+     (line 60, driving eight parametrized checks over every method) and
+     tests/server/test_youtube_auth.py's
+     ``test_siblings_of_the_registered_paths_are_still_json_404`` (line 877) both require that
+     exact path to answer ``404 not_found``, and neither is within this packet's reach: the
+     packet lets the two inventory files lose the ``/api/v1/overlay`` family ban and nothing
+     else, the owner check's ``removed_ok`` accepts only a comment or exactly
+     ``"/api/v1/overlay",``, and ``test_youtube_auth.py`` is outside the allowed file set
+     entirely. Registering the bare path therefore fails the packet's own fixed set (an
+     earlier revision of this entry did exactly that and reported nine red tests as a
+     blocker); the contract's route list and the contract's "no other existing test may
+     change, and the Python fixed set must pass" cannot both hold.
+     Resolution taken: the family shape survives one segment deeper -
+     ``GET``/``PUT /api/v1/integrations/obs/settings`` and
+     ``POST /api/v1/integrations/obs/check``, which is the layout the plan's
+     ``/integrations/{obs,...}`` line describes and the layout ``.../obs/check`` already
+     needs. Nothing about the behaviour changed, every route the packet names exists, and the
+     bare path keeps answering the JSON 404 the frozen tests demand, now re-asserted in
+     tests/server/test_overlay_routes.py so a later packet cannot silently claim it either.
+     Owner decision if the literal path is required after all: widen ``removed_ok`` to accept
+     ``"/api/v1/integrations/obs",``, delete that ``UNOWNED_API_PATHS`` line and
+     ``test_youtube_auth.py``'s obs entry, and re-run packet 20's suite - none of which this
+     packet's limits allow.
+  2. Capabilities gained no flag, against the packet's letter, because it cannot.
+     ``ProjectFeatures`` *is* the ``features`` body of ``/api/v1/capabilities``, and packet
+     09's ``test_capabilities_names_the_server_mode_and_every_frozen_feature`` asserts that
+     dict with ``==`` against exactly ``project``, ``editing``, ``jobs``, ``file_grants``; the
+     route that builds it is in ``project_routes.py``, outside this packet's write scope.
+     Verified: adding the two fields makes the dump six keys and that frozen test red. Packet
+     20 set the precedent by adding none. Both new files therefore pin the four features as
+     unchanged and assert instead the promise a flag carries - that the two families answer
+     rather than 404 - and name the one-line change the owner must accept to add them.
+  3. The overlay listener keeps packet 16's default runtime and history directories - the
+     shared ``$TMPDIR/tekken_vod_helper_overlay`` and ``~/Videos/tvh-overlay-history`` - so an
+     OBS browser source pointed at the legacy URL and the existing history files keep working
+     unchanged. The consequences packet 16 recorded (two applications sharing the published
+     snapshot; the data directory not owning it) are therefore also this packet's, and
+     ``GET /api/v1/overlay`` is the route that makes a second server's snapshot visible.
+  4. An offered OBS password is written verbatim, with no trim. The legacy panel stripped the
+     host and the port and never the password, and trimming a credential that may legitimately
+     end in a space would silently disconnect the operator from their own recorder. An offered
+     ``""`` clears it; an absent field keeps it - the only two things a settings screen can
+     honestly mean, and the reason a read can never echo one.
+  5. ``POST /integrations/obs/check`` answers 200 with ``connected: false`` rather than packet
+     16's ``obs_unavailable`` 503. The service turns every transport failure into a status on
+     purpose; promoting that status to a 503 would make a laptop with OBS closed look like a
+     broken server, and the Live screen is the thing that shows it and retries.
+     ``obs_unavailable`` therefore remains a code this layer maps but cannot itself reach -
+     tested by raising it, which is also how the mapping is pinned for the other four.
+  6. ``GET .../startgg/sets`` takes no revision, because a URL a browser can bookmark cannot
+     claim to be a view of a revision, and the frozen route list names it a GET. It can still
+     move the revision (gap: the roster), and it always answers with the revision to write
+     against next, so a client is never left guessing.
+
+Manual check still required of the owner:
+  1. Start the real overlay listener against a browser source and confirm the published
+     scoreboard still renders - the routes only ever call the service that already did it in
+     the desktop app, and no test here binds a port.
+  2. Point ``POST /integrations/obs/check`` and a capture at a real OBS with the WebSocket
+     server on, and confirm the password survives the round trip that no fake can grade.
+  3. On Windows, save a start.gg token with the desktop app and read
+     ``GET /integrations/startgg/tournaments`` over HTTP to confirm the shared store and the
+     call-time read; off Windows this was verified through the injected provider only.
+
+Decisions or blockers:
+  1. No blocker. Gap 1 is a contract contradiction this packet resolved inside its own
+     limits: the route set is complete, the two frozen tests that pin
+     ``/api/v1/integrations/obs`` as unowned still pass, and the settings pair answers one
+     segment deeper. The owner still has to accept that one path difference against the
+     packet text (or take the three-deletion route gap 1 names).
+  2. No other blocker. Services, legacy app, overlay server, OBS client, start.gg client,
+     models and every other existing test are untouched, and nothing outside the allowlist
+     changed.
+  3. The four seams were made ``InitVar`` pseudo-fields for packet 20's reason and inherit
+     its cost: they are invisible to ``fields()``, ``repr`` and ``__eq__``.
+
+Follow-ups:
+  1. The Overlay Control mode in the frontend (the mockup's window ``#overlay``): the
+     listener card with its start/stop/conflict-retry, the scoreboard form writing
+     ``PUT /api/v1/overlay``, swap, reset and capture with the playhead as
+     ``current_vod_time``, and the OBS settings group with its three-state password field.
+  2. The Bracket Picker window (mockup ``#bracket``): ``GET .../tournaments``,
+     ``POST .../select``, ``GET .../sets`` drawing the canvas from ``grouped``, and the two
+     apply buttons - the one that fills the Live form and the one that fills the selected
+     match row, addressed by ``match_id``.
+  3. Packet 18b: the overlay ``state.json`` change event over ``/api/ws``, and the operator
+     setting for the overlay port that packet 16 recorded as the way out of the shared
+     runtime directory.
+  4. The Electron shell's window bridge (packet 05's proof of concept) now that both windows
+     have an API to drive.
+  5. The owner decision on gap 2 (capabilities), and on gap 1 only if the literal
+     ``/api/v1/integrations/obs`` is wanted - both are one-line changes to frozen assertions
+     this packet may not make.
+  6. For the owner to weigh, not a defect: every route here that reads or changes
+     ``ProjectState`` answers ``422 save_path_required`` when the workspace holds no saved
+     file, because that is packet 09's existing answer for "no project" and this packet adds
+     no rival for it. The legacy Tk panel kept its scoreboard in the running window and
+     published it with no project file ever opened, so an operator driving the Overlay
+     Control mode before a VOD is loaded - the way a broadcast desk actually warms up - gets
+     a refusal where the old app gave a scoreboard. Either the Overlay Control mode is
+     presented only once a project is loaded, or packet 09's no-project rule needs an
+     owner-changed meaning for this family; both are decisions above this packet, and the
+     frontend packet should not discover them by accident.
+  7. Remaining race this packet does not close, stated because the lock otherwise reads as
+     total: ``app.state.live_write_lock`` is this module's own, and packet 09's project
+     routes do not take it - ``project_routes.py`` is outside this packet's write scope, and
+     the round-2 review says so explicitly. So while a capture or a sets load is off the
+     loop, a ``POST /api/v1/project/commands`` edit, a save, or an accepted recovery on the
+     same workspace still mutates the ``ProjectState`` that the worker thread is reading and
+     appending to. The window is narrower than the one this packet fixed (both sides of it
+     are now inside one family for every route the Overlay Control mode and the Bracket
+     Picker call, and the two windows are separate in practice), but it is real and the
+     tests here do not pretend to close it. Two ways out for the owner, in order of how much
+     they cost: lift the lock onto the workspace - one ``ProjectWorkspace.write_lock`` taken
+     by packet 09's writes and this family's - which is the honest fix and touches a frozen
+     file; or split the services so the OBS query and the provider fetch happen before an
+     on-loop mutation, which needs no new lock at all and changes packets 16 and 17.
+     Packet 18b should not layer on top of this without picking one.
+
+Next packet and its exact read/write scope:
+  Packet 18b, the overlay ``/api/ws`` change event: it reads services/live.py's publication
+  point, overlay_server.py's ``state.json`` write and server/live_routes.py's status answer,
+  and writes the WebSocket route plus its tests. The frontend Overlay Control mode and
+  Bracket Picker window can start now against the routes as frozen here; they change no
+  Python file.
