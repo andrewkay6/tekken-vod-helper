@@ -1,0 +1,404 @@
+/* The desktop design system, ported from prototypes/desktop-mockups/mockups.html.
+
+  The tokens and the component classes below are the approved mockups' own, with the same
+  names and the same values, so a screen packet can build a window out of class names the
+  owner has already seen. Dark only: the desktop app has no light theme, and a second
+  palette would be a second design to approve.
+
+  Two deliberate differences from the mockup stylesheet. The mockup is a static sheet, so its
+  components are drawn with `<b>` and `<div>`; here the same rules also cover the real controls
+  that have to stand in for them — the mode switch is links so a modified click reaches the
+  browser, and the tabs are buttons — which is why each rule lists its element variants. The
+  other is fonts: the mockup's `<link>` to Inter and JetBrains Mono is not carried over, since
+  nothing in the built page may reach a network. Both stacks are named and then fall back to
+  what the machine already has.
+
+  `::-webkit-scrollbar` is hidden as it is in the mockup, and the app never scrolls the page:
+  every window scrolls inside the panel that owns the overflow.
+*/
+
+:root {
+  color-scheme: dark;
+  --bg: #0e1014;
+  --panel: #161920;
+  --panel2: #1c2029;
+  --raise: #232836;
+  --line: #2a303c;
+  --line2: #353c4a;
+  --text: #e8eaef;
+  --muted: #959cab;
+  --dim: #6b7280;
+  --accent: #e8175d;
+  --accent-soft: rgba(232, 23, 93, 0.14);
+  --accent-line: rgba(232, 23, 93, 0.55);
+  --danger: #e5484d;
+  --ok: #3fb27f;
+  --warn: #e2a336;
+  --blue: #4c8dff;
+  --r: 8px;
+  --r-sm: 6px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+::-webkit-scrollbar {
+  display: none;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: Inter, system-ui, sans-serif;
+  /* The mockups are 13px/1.4; a desktop window is read at arm's length, not scrolled. */
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+/* ---- window chrome ------------------------------------------------------- */
+
+.menubar {
+  align-items: center;
+  background: #12151b;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex: none;
+  gap: 2px;
+  height: 30px;
+  padding: 0 8px;
+}
+
+.menubar__spacer {
+  flex: 1;
+}
+
+.mode {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+}
+
+.mode b,
+.mode a {
+  border-radius: 5px;
+  color: var(--muted);
+  font-weight: 500;
+  padding: 3px 10px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.mode b.on,
+.mode a[aria-current="page"] {
+  background: var(--raise);
+  color: var(--text);
+}
+
+/* ---- surfaces ------------------------------------------------------------ */
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 12px;
+}
+
+/* ---- layout helpers ------------------------------------------------------ */
+
+.row {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+}
+
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---- controls ------------------------------------------------------------ */
+
+.btn {
+  align-items: center;
+  background: var(--raise);
+  border: 1px solid var(--line2);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  cursor: pointer;
+  display: inline-flex;
+  flex: none;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  gap: 6px;
+  height: 32px;
+  justify-content: center;
+  padding: 0 14px;
+  white-space: nowrap;
+}
+
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.btn.ghost {
+  background: transparent;
+}
+
+.btn.danger {
+  background: transparent;
+  border-color: rgba(229, 72, 77, 0.6);
+  color: #ff8a8d;
+}
+
+.btn.icon {
+  padding: 0;
+  width: 32px;
+}
+
+.btn:disabled {
+  color: var(--dim);
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.btn.primary:disabled {
+  background: var(--raise);
+  border-color: var(--line2);
+}
+
+.input {
+  align-items: center;
+  background: #0b0d11;
+  border: 1px solid var(--line2);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  display: flex;
+  font-family: inherit;
+  font-size: 13px;
+  gap: 8px;
+  height: 32px;
+  min-width: 0;
+  padding: 0 10px;
+}
+
+textarea.input {
+  align-items: flex-start;
+  height: auto;
+  line-height: 1.45;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+}
+
+input.input:focus-visible,
+textarea.input:focus-visible,
+select.input:focus-visible {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: none;
+}
+
+.l {
+  color: var(--muted);
+  flex: none;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.kbd {
+  border: 1px solid var(--line2);
+  border-radius: 4px;
+  color: var(--dim);
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  margin-left: 4px;
+  padding: 2px 4px;
+}
+
+.mono {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+/* ---- tabs ---------------------------------------------------------------- */
+
+.tabs {
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex: none;
+  gap: 4px;
+  padding: 0 2px;
+}
+
+.tabs b,
+.tabs button {
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--muted);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  margin-bottom: -1px;
+  padding: 8px 12px;
+}
+
+.tabs b.on,
+.tabs button[aria-selected="true"] {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.tabs button:disabled {
+  color: var(--dim);
+  cursor: not-allowed;
+}
+
+/* ---- table --------------------------------------------------------------- */
+
+.tablewrap {
+  background: #0f1116;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  min-height: 0;
+  overflow: auto;
+}
+
+.tablewrap table {
+  border-collapse: collapse;
+  font-size: 12.5px;
+  width: 100%;
+}
+
+.tablewrap th {
+  background: var(--panel2);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 7px 10px;
+  position: sticky;
+  text-align: left;
+  top: 0;
+}
+
+.tablewrap td {
+  border-bottom: 1px solid #1f2430;
+  overflow: hidden;
+  padding: 7px 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tablewrap tr.sel td {
+  background: var(--accent-soft);
+}
+
+.tablewrap tr.sel td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* ---- indicators ---------------------------------------------------------- */
+
+.pill {
+  align-items: center;
+  background: var(--raise);
+  border-radius: 10px;
+  color: #c9ccd4;
+  display: inline-flex;
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+}
+
+.pill.ok {
+  background: rgba(63, 178, 127, 0.14);
+  color: #7fd8ad;
+}
+
+.pill.warn {
+  background: rgba(226, 163, 54, 0.14);
+  color: #f0c46e;
+}
+
+.pill.acc {
+  background: var(--accent-soft);
+  color: #ff7aa6;
+}
+
+.status {
+  align-items: center;
+  color: var(--muted);
+  display: flex;
+  font-size: 12px;
+  gap: 8px;
+}
+
+.dot {
+  background: var(--ok);
+  border-radius: 50%;
+  flex: none;
+  height: 7px;
+  width: 7px;
+}
+
+.dot.warn {
+  background: var(--warn);
+}
+
+.dot.off {
+  background: var(--dim);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.dim {
+  color: var(--dim);
+}
+
+/* Text an operator never reads but a screen reader and the focus rules both need. */
+.sr-only {
+  border: 0;
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+a,
+button {
+  /* A desktop window shows where the keyboard is; the accent ring is the mockup's own focus
+     colour, raised so it survives both the dark panels and the accent-filled buttons. */
+  outline-offset: 2px;
+}
+
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent-line);
+}

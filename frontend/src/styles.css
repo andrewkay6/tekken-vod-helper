@@ -1,239 +1,238 @@
-/* One plain stylesheet, no framework and no remote font or image.
+/* The frame: one window's worth of chrome around whatever screen is showing.
 
-  The measurements are for a 360px-wide phone: nothing here is wider than the viewport,
-  the nav wraps instead of scrolling sideways, and text keeps a readable measure on a
-  desktop. Light and dark are the operating system's choice through `prefers-color-scheme`
-  plus the `light dark` color scheme, so form controls and scrollbars match.
+  The tokens and the component classes live in theme.css, which is the mockups' design system
+  ported over; this file is only the parts of a window that a component class cannot express —
+  the height chain that keeps the page itself from ever scrolling, the mode switch's place in
+  the top bar, and the startup and secondary-window screens.
+
+  The app fills the window at the mockups' sizes (1280x820 for the VOD Editor): the body is
+  `overflow: hidden` and every list scrolls inside the panel that owns it. Below the desktop
+  widths the columns stack and the page is allowed to scroll, because a browser is still a
+  supported fallback and a clipped editor is worse than a long one.
 */
 
-:root {
-  color-scheme: light dark;
-  --app-bg: #f6f6f8;
-  --app-surface: #ffffff;
-  --app-text: #16161d;
-  --app-muted: #5b5b66;
-  --app-border: #d0d0d8;
-  --app-accent: #6b21a8;
-  --app-accent-text: #ffffff;
-  --app-danger: #a01b2e;
-  --app-danger-bg: #fceced;
-  --app-focus: #1c62d9;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --app-bg: #121217;
-    --app-surface: #1c1c23;
-    --app-text: #ececf1;
-    --app-muted: #a8a8b4;
-    --app-border: #35353f;
-    --app-accent: #c084fc;
-    --app-accent-text: #16161d;
-    --app-danger: #ff9aa5;
-    --app-danger-bg: #3a161b;
-    --app-focus: #8ab4f8;
-  }
-}
-
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
-
 html,
+body,
+#root {
+  height: 100%;
+}
+
 body {
   margin: 0;
-  padding: 0;
-}
-
-body {
-  background: var(--app-bg);
-  color: var(--app-text);
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Cantarell, "Noto Sans",
-    "Helvetica Neue", Arial, sans-serif;
-  font-size: 1rem;
-  line-height: 1.5;
-  /* A phone must never scroll sideways to read the app. */
-  overflow-x: hidden;
+  overflow: hidden;
 }
 
 #root {
-  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
 }
 
 .app {
   display: flex;
+  flex: 1;
   flex-direction: column;
-  min-height: 100vh;
+  min-height: 0;
 }
 
-.app__header {
-  background: var(--app-surface);
-  border-bottom: 1px solid var(--app-border);
-  padding: 0.75rem 1rem;
-}
-
-.app__name {
-  font-size: 1.2rem;
-  margin: 0 0 0.5rem;
-}
-
-.nav__list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.nav__link {
-  border-radius: 6px;
-  color: var(--app-text);
-  display: inline-block;
-  padding: 0.4rem 0.65rem;
+/* The mode switch sits at the right of the top bar; File/Mode/Tools/Help are the shell's
+   native menus, so nothing here draws them. */
+.mode__item {
+  border-radius: 5px;
+  color: var(--muted);
+  font-weight: 500;
+  padding: 3px 10px;
   text-decoration: none;
 }
 
-.nav__link:hover {
-  background: var(--app-bg);
-  text-decoration: underline;
+.mode__item:hover {
+  color: var(--text);
 }
 
-.nav__link[aria-current="page"] {
-  background: var(--app-accent);
-  color: var(--app-accent-text);
-  font-weight: 600;
+.mode__item--current,
+.mode__item--current:hover {
+  background: var(--raise);
+  color: var(--text);
 }
 
 .workspace {
+  display: flex;
   flex: 1;
-  padding: 1rem;
+  min-height: 0;
+  padding: 14px;
 }
 
-.workspace__panel {
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  max-width: 70ch;
-  padding: 1rem;
-}
-
-.workspace__heading {
-  font-size: 1.1rem;
-  margin: 0 0 0.5rem;
-}
-
-/* Focus lands here after navigation; a subtle underline marks it without a box. */
-.workspace__heading:focus {
+.workspace:focus {
   outline: none;
 }
 
-.workspace__heading:focus-visible {
-  text-decoration: underline;
-  text-decoration-color: var(--app-focus);
-  text-decoration-thickness: 3px;
-  text-underline-offset: 0.3em;
+/* A screen that is only a message still reads as one of the window's cards. */
+.workspace__panel {
+  align-content: start;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  display: grid;
+  gap: 8px;
+  padding: 12px;
 }
 
-.workspace__body {
+/* The editor brings its own cards and has to reach all four edges of the window. */
+.workspace__panel--editor {
+  background: none;
+  border: 0;
+  display: flex;
+  flex: 1;
+  gap: 10px;
+  min-height: 0;
+  padding: 0;
+}
+
+.workspace__heading {
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 600;
   margin: 0;
 }
 
+/* The VOD Editor is the window, so the mockup gives it no title to draw. The heading stays
+   for the outline and for the focus that follows a navigation. */
+.workspace__heading--hidden {
+  border: 0;
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+.workspace__heading:focus,
+.window__heading:focus,
+.window:focus {
+  outline: none;
+}
+
+.workspace__body {
+  color: var(--muted);
+  margin: 0;
+}
+
+/* ---- a secondary window --------------------------------------------------- */
+
+.window {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+}
+
+.window__heading {
+  font-size: 17px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.window__body {
+  color: var(--muted);
+  margin: 0;
+}
+
+/* ---- the startup states --------------------------------------------------- */
+
+/* A startup screen is not inside `.app`, so it centres itself in #root's column. */
 .screen {
-  margin: 0 auto;
-  padding: 1.5rem 1rem;
-  width: 100%;
+  align-content: start;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  margin: auto;
+  max-width: 60ch;
+  padding: 16px;
 }
 
 .screen__heading {
-  font-size: 1.2rem;
-  margin: 0 0 0.5rem;
+  font-size: 17px;
+  font-weight: 600;
+  margin: 0;
 }
 
 .screen__body {
-  margin: 0 0 1rem;
+  color: var(--muted);
+  margin: 0;
 }
 
 /* The whole startup message is a live region, so it is announced when it appears. */
 .screen[role="status"] {
-  color: var(--app-muted);
+  color: var(--muted);
 }
 
+/* ---- errors --------------------------------------------------------------- */
+
 .error-notice {
-  background: var(--app-danger-bg);
-  border: 1px solid var(--app-danger);
-  border-radius: 8px;
-  color: var(--app-text);
-  padding: 1rem;
+  background: rgba(229, 72, 77, 0.1);
+  border: 1px solid rgba(229, 72, 77, 0.6);
+  border-radius: var(--r);
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding: 12px;
 }
 
 .error-notice__heading {
-  color: var(--app-danger);
-  font-size: 1.2rem;
-  margin: 0 0 0.5rem;
+  color: #ff8a8d;
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0;
 }
 
 .error-notice__message {
-  margin: 0 0 0.5rem;
+  margin: 0;
 }
 
 /* The code is a smaller detail line under the message the user actually reads. */
 .error-notice__code {
-  color: var(--app-muted);
-  font-size: 0.8em;
-  margin: 0 0 0.75rem;
+  color: var(--muted);
+  font-size: 11.5px;
+  margin: 0;
   overflow-wrap: anywhere;
 }
 
-.button {
-  background: var(--app-accent);
-  border: 0;
-  border-radius: 6px;
-  color: var(--app-accent-text);
-  cursor: pointer;
-  font: inherit;
-  padding: 0.5rem 0.9rem;
-}
-
-.button:hover {
-  filter: brightness(1.08);
-}
+/* ---- the skip link -------------------------------------------------------- */
 
 /* Off-screen until it takes focus, so keyboard users get it and mouse users do not. */
 .skip-link {
-  background: var(--app-accent);
-  color: var(--app-accent-text);
-  left: 0;
-  padding: 0.5rem 0.9rem;
+  background: var(--raise);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  left: 8px;
+  padding: 4px 10px;
   position: absolute;
   top: -3rem;
+  text-decoration: none;
   z-index: 1;
 }
 
 .skip-link:focus {
-  top: 0;
+  top: 4px;
 }
 
-:where(a, button, [tabindex]):focus-visible {
-  outline: 3px solid var(--app-focus);
-  outline-offset: 2px;
-}
-
-@media (min-width: 40rem) {
-  .app__header {
-    align-items: center;
-    display: flex;
-    justify-content: space-between;
-    padding: 1rem 1.5rem;
+@media (max-width: 980px) {
+  body {
+    overflow: auto;
   }
 
-  .app__name {
-    margin: 0;
+  .app {
+    min-height: 100vh;
   }
 
   .workspace {
-    padding: 1.5rem;
+    padding: 10px;
   }
 }

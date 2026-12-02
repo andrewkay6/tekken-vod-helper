@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { ApiClient } from "./api/client";
 import { HttpEditorApi } from "./features/editor/api";
+import "./theme.css";
 import "./styles.css";
 
 const root = document.getElementById("root");

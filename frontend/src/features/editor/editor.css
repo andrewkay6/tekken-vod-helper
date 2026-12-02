@@ -1,231 +1,291 @@
-/* The editor screen: one column on a phone, panels instead of a sidebar.
+/* The VOD Editor window: the mockup's two columns, built from theme.css.
 
-  Nothing here is wider than a 360px viewport. The table is the one element allowed to
-  scroll, and it does so inside its own container so the page itself never picks up a
-  sideways scrollbar. Colours come from the tokens packet 04 set in styles.css, which is
-  what makes light and dark read the same way without a second copy of either.
+  The shape is `#vod` in prototypes/desktop-mockups/mockups.html — a 720px column of video,
+  transport and marking down the left, and the Matches tab, the table and the Selected Match
+  card down the right. Every colour, radius and control size comes from the tokens, so nothing
+  here restates the design system.
+
+  The window never scrolls: the two columns take the height the frame gives them, and the one
+  element that can outgrow its share is the match table, which scrolls inside its own
+  `.tablewrap`. Below the desktop width the columns stack and the page is allowed to grow, which
+  is the browser fallback rather than the shipped shape.
 */
 
 .editor {
   display: flex;
+  flex: 1;
   flex-direction: column;
-  gap: 1rem;
+  gap: 10px;
+  min-height: 0;
 }
 
-.editor__panel {
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  padding: 0.75rem;
+.editor__alerts {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.editor__panel--recovery {
-  border-color: var(--app-accent);
+.editor__alerts .card {
+  gap: 8px;
 }
 
-.editor__panel--conflict {
-  background: var(--app-danger-bg);
-  border-color: var(--app-danger);
+/* A recovery copy is a fact about the project, not an emergency; the border says so. */
+.editor__recovery {
+  border-color: var(--accent-line);
+}
+
+.editor__conflict {
+  background: rgba(229, 72, 77, 0.1);
+  border-color: rgba(229, 72, 77, 0.6);
 }
 
 .editor__confirm {
-  border: 1px dashed var(--app-border);
-  border-radius: 8px;
-  padding: 0.75rem;
+  border-style: dashed;
 }
 
-.editor__heading {
-  font-size: 1rem;
+.editor__columns {
+  display: flex;
+  flex: 1;
+  gap: 12px;
+  min-height: 0;
+}
+
+.editor__left {
+  display: flex;
+  flex: 0 1 720px;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  overflow: auto;
+}
+
+.editor__right {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.editor .card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.card__heading {
+  color: #cfd3dc;
+  font-size: 12px;
   font-weight: 600;
-  margin: 0 0 0.5rem;
+  letter-spacing: 0.01em;
+  margin: 0 0 2px;
 }
 
-.editor__heading--minor {
-  color: var(--app-muted);
-  font-size: 0.95rem;
+/* ---- the video and the transport ----------------------------------------- */
+
+.editor__video {
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  display: block;
+  flex: none;
+  object-fit: contain;
+  width: 100%;
 }
 
-.editor__text,
-.editor__status {
-  margin: 0 0 0.5rem;
+.timeline {
+  display: flex;
+  flex: none;
+  flex-direction: column;
 }
 
-.editor__warning {
-  color: var(--app-danger);
-  margin: 0 0 0.5rem;
-  overflow-wrap: anywhere;
+.timeline__bar {
+  display: block;
+  height: 34px;
+  position: relative;
+}
+
+.timeline__track {
+  background: var(--line);
+  border-radius: 3px;
+  height: 6px;
+  left: 0;
+  position: absolute;
+  right: 0;
+  top: 14px;
+}
+
+.timeline__progress {
+  background: #5b6476;
+  border-radius: 3px;
+  height: 6px;
+  left: 0;
+  position: absolute;
+  top: 14px;
+}
+
+.timeline__segment {
+  background: #3c4a63;
+  border-radius: 2px;
+  height: 8px;
+  position: absolute;
+  top: 2px;
+}
+
+.timeline__segment--selected {
+  background: var(--accent);
+}
+
+.timeline__playhead {
+  background: #fff;
+  border-radius: 1px;
+  height: 20px;
+  position: absolute;
+  top: 8px;
+  width: 2px;
+}
+
+.timeline__labels {
+  color: var(--dim);
+  display: flex;
+  font-size: 10px;
+  justify-content: space-between;
+  height: 12px;
+}
+
+.editor__play {
+  width: 84px;
+}
+
+.editor__time {
+  font-size: 14px;
+  margin-left: 10px;
+}
+
+/* ---- the marking card ---------------------------------------------------- */
+
+.editor__stamp {
+  width: 140px;
+}
+
+/* ---- the project card ---------------------------------------------------- */
+
+.editor__picker {
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
 }
 
 .editor__dirty {
-  color: var(--app-accent);
+  color: var(--accent);
   font-weight: 600;
-  margin: 0 0 0.5rem;
 }
 
-/* A quiet line, announced rather than interrupting: the recovery copy is not an emergency. */
-.editor__notice {
-  border-left: 3px solid var(--app-border);
-  color: var(--app-muted);
+.editor__warning {
+  color: #ff8a8d;
   margin: 0;
   overflow-wrap: anywhere;
-  padding-left: 0.5rem;
-}
-
-.editor__buttons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  margin: 0 0 0.5rem;
-}
-
-.editor__buttons:last-child {
-  margin-bottom: 0;
-}
-
-.button--secondary {
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
-  color: var(--app-text);
-}
-
-.button--danger {
-  background: var(--app-danger);
-  color: var(--app-surface);
-}
-
-.button:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-
-.editor__video {
-  background: #000000;
-  border-radius: 8px;
-  display: block;
-  height: auto;
-  margin: 0 0 0.5rem;
-  max-width: 100%;
-  width: 100%;
-}
-
-.editor__playhead {
-  color: var(--app-muted);
-  font-variant-numeric: tabular-nums;
-  margin: 0 0 0.5rem;
-}
-
-.editor__picker {
-  border-top: 1px solid var(--app-border);
-  margin-top: 0.75rem;
-  padding-top: 0.75rem;
-}
-
-.editor__fields {
-  display: grid;
-  gap: 0.5rem;
-  grid-template-columns: 1fr;
-}
-
-.editor__field {
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-}
-
-.editor__label {
-  color: var(--app-muted);
-  font-size: 0.9rem;
-}
-
-.editor__input {
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
-  border-radius: 6px;
-  color: var(--app-text);
-  font: inherit;
-  padding: 0.35rem 0.5rem;
-  width: 100%;
-}
-
-.editor__details {
-  border-top: 1px solid var(--app-border);
-  margin-top: 0.75rem;
-  padding-top: 0.75rem;
 }
 
 .editor__shortcuts {
-  border-top: 1px solid var(--app-border);
-  margin-top: 0.75rem;
-  padding-top: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  color: var(--muted);
+  flex: none;
+  padding: 8px 12px;
 }
 
-.editor__shortcut-list {
-  margin: 0.5rem 0 0;
+.editor__shortcuts summary {
+  color: #cfd3dc;
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.editor__shortcuts ul {
+  margin: 6px 0 0;
   padding-left: 1.1rem;
 }
 
-.editor__shortcut-list kbd {
-  background: var(--app-bg);
-  border: 1px solid var(--app-border);
+.editor__shortcuts kbd {
+  border: 1px solid var(--line2);
   border-radius: 4px;
-  font-family: inherit;
-  padding: 0 0.25rem;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 10px;
+  padding: 1px 4px;
 }
 
-/* The table scrolls; the page never does. */
+/* ---- the right column ---------------------------------------------------- */
+
+.editor__matches {
+  gap: 10px;
+  min-height: 0;
+}
+
+.editor__side {
+  width: 46px;
+}
+
+.editor__char {
+  width: 170px;
+}
+
+/* The table takes whatever height the window leaves and scrolls inside itself. */
 .editor__table {
-  overflow-x: auto;
-}
-
-.matches {
-  border-collapse: collapse;
-  width: 100%;
-}
-
-.matches__caption {
-  color: var(--app-muted);
-  font-size: 0.9rem;
-  padding-bottom: 0.4rem;
-  text-align: left;
-}
-
-.matches th,
-.matches td {
-  border-bottom: 1px solid var(--app-border);
-  overflow-wrap: anywhere;
-  padding: 0.3rem 0.4rem;
-  text-align: left;
+  flex: 1 1 auto;
+  min-height: 140px;
 }
 
 .matches__row {
   cursor: pointer;
 }
 
-.matches__row--selected {
-  background: var(--app-bg);
-  font-weight: 600;
-}
-
-/* A row that took focus has to show it: the box is on the row, not the cell. */
 .matches__row:focus-visible {
-  outline: 3px solid var(--app-focus);
-  outline-offset: -3px;
+  outline: 2px solid var(--accent-line);
+  outline-offset: -2px;
 }
 
+/* The mockup draws a start as plain text; the button affordance shows on hover. */
 .matches__time {
   background: none;
   border: 0;
   border-radius: 4px;
-  color: var(--app-accent);
+  color: inherit;
   cursor: pointer;
-  font: inherit;
-  font-variant-numeric: tabular-nums;
-  padding: 0.1rem 0.2rem;
-  text-decoration: underline;
-  text-decoration-color: var(--app-border);
+  font-family: inherit;
+  font-size: inherit;
+  padding: 0;
 }
 
-@media (min-width: 40rem) {
-  .editor__fields {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+.matches__time:hover {
+  text-decoration: underline;
+}
+
+.editor__details,
+.editor__export {
+  flex: none;
+}
+
+.editor__export .btn {
+  font-size: 14px;
+  height: 38px;
+}
+
+@media (max-width: 980px) {
+  .editor__columns {
+    flex-direction: column;
+  }
+
+  .editor__left {
+    flex: none;
+    overflow: visible;
+  }
+
+  .editor__table {
+    max-height: 320px;
   }
 }

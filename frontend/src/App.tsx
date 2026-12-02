@@ -4,6 +4,12 @@ import { ApiError, type Capabilities, type Health, type ProjectFeatures, type Se
 import { ErrorNotice } from "./ErrorNotice";
 import { Editor } from "./features/editor/Editor";
 import type { EditorApi } from "./features/editor/api";
+import { type DesktopWindow, windowForPath } from "./windows";
+
+/** Every screen the main window can be, including its startup states. */
+const MAIN_WINDOW_TITLE = "KWTekken VOD Helper";
+
+const NOT_AVAILABLE = "Not available in this build yet.";
 
 /** The part of the client the shell needs to start up. */
 export interface AppApiClient {
@@ -15,67 +21,90 @@ export interface AppApiClient {
 export interface AppProps {
   client: AppApiClient;
   /**
-   * The editor's own API. Without it the Editor workspace stays the placeholder packet 04
+   * The editor's own API. Without it the Editor workspace stays the placeholder packet 13a
    * left there, which is what makes a shell test that has no editor say nothing about one.
    */
   editorApi?: EditorApi;
 }
 
+/** One screen of the main window. */
 interface Workspace {
   id: string;
-  label: string;
   path: string;
+  /** The heading the screen owns, which is also where focus lands after a navigation. */
+  heading: string;
+  /** The mode switch's label for this screen, or null when the desktop app reaches it elsewhere. */
+  mode: string | null;
   /** The capability flag this screen needs, or null when it has none in this build. */
   feature: keyof ProjectFeatures | null;
   /** Whether this packet has anything to show here. */
   built: boolean;
   placeholder: string;
+  /** The VOD Editor is the window, so the mockup gives it no title of its own to draw. */
+  headingHidden: boolean;
 }
 
+/**
+ * The routable screens, in the order the mode switch shows the three it draws.
+ *
+ * `/export` and `/detection` keep their routes because a desktop operator may still be
+ * looking at an address the earlier packets used; the app just does not offer them as modes,
+ * because export and boundary review live inside the VOD Editor window.
+ */
 const WORKSPACES: readonly Workspace[] = [
   {
+    id: "live",
+    path: "/live",
+    heading: "Overlay Control",
+    mode: "Overlay",
+    feature: null,
+    built: false,
+    placeholder: "",
+    headingHidden: false,
+  },
+  {
     id: "editor",
-    label: "Editor",
     path: "/editor",
+    heading: "VOD Editor",
+    mode: "VOD Editor",
     feature: "project",
     built: true,
     placeholder: "The match editor will appear here.",
-  },
-  {
-    id: "export",
-    label: "Export",
-    path: "/export",
-    feature: "project",
-    built: true,
-    placeholder: "Export planning and job control will appear here.",
-  },
-  {
-    id: "live",
-    label: "Live",
-    path: "/live",
-    feature: null,
-    built: false,
-    placeholder: "",
+    headingHidden: true,
   },
   {
     id: "upload",
-    label: "Upload",
     path: "/upload",
+    heading: "Upload Manager",
+    mode: "Upload",
     feature: null,
     built: false,
     placeholder: "",
+    headingHidden: false,
+  },
+  {
+    id: "export",
+    path: "/export",
+    heading: "Export",
+    mode: null,
+    feature: "project",
+    built: true,
+    placeholder: "Export planning and job control will appear here.",
+    headingHidden: false,
   },
   {
     id: "detection",
-    label: "Detection",
     path: "/detection",
+    heading: "Boundary review",
+    mode: null,
     feature: null,
     built: false,
     placeholder: "",
+    headingHidden: false,
   },
 ];
 
-const NOT_AVAILABLE = "Not available in this build yet.";
+const MODES = WORKSPACES.filter((workspace) => workspace.mode !== null);
 
 /** `/` and anything unknown land on the editor, which is the app's front door. */
 const DEFAULT_PATH = "/editor";
@@ -87,12 +116,16 @@ type Startup =
   | { kind: "error"; error: ApiError }
   | { kind: "ready"; features: ProjectFeatures };
 
-function workspaceFor(path: string): Workspace | undefined {
-  return WORKSPACES.find((workspace) => workspace.path === path);
+function workspaceFor(path: string): Workspace {
+  return WORKSPACES.find((workspace) => workspace.path === path) as Workspace;
 }
 
 function normalizePath(path: string): string {
-  return workspaceFor(path) === undefined ? DEFAULT_PATH : path;
+  const desktop = windowForPath(path);
+  if (desktop !== undefined) {
+    return path;
+  }
+  return WORKSPACES.some((workspace) => workspace.path === path) ? path : DEFAULT_PATH;
 }
 
 function isUnauthenticated(error: unknown): boolean {
@@ -177,6 +210,12 @@ export function App({ client, editorApi }: AppProps) {
     }
   }, [path]);
 
+  // The title is the window's, not the page's: the shell shows it in the title bar and a
+  // browser shows it in the tab, and both have to say which of the app's windows this is.
+  useEffect(() => {
+    document.title = windowForPath(path)?.title ?? MAIN_WINDOW_TITLE;
+  }, [path]);
+
   useEffect(() => {
     const onPopState = () => {
       focusPending.current = true;
@@ -221,6 +260,11 @@ export function App({ client, editorApi }: AppProps) {
     [path],
   );
 
+  const desktop = windowForPath(path);
+  if (desktop !== undefined) {
+    return <DesktopWindowPage entry={desktop} />;
+  }
+
   if (startup.kind === "loading") {
     return (
       <main className="screen" role="status">
@@ -251,7 +295,7 @@ export function App({ client, editorApi }: AppProps) {
           The server prints a one-time link when it starts; open that link in this browser to
           connect.
         </p>
-        <button type="button" className="button" onClick={retry}>
+        <button type="button" className="btn" onClick={retry}>
           Retry
         </button>
       </main>
@@ -272,7 +316,7 @@ export function App({ client, editorApi }: AppProps) {
   }
 
   const currentPath = normalizePath(path);
-  const workspace = workspaceFor(currentPath) as Workspace;
+  const workspace = workspaceFor(currentPath);
   const allowed = workspace.feature === null || startup.features[workspace.feature];
   const showPlaceholder = workspace.built && allowed;
   const editor =
@@ -285,29 +329,38 @@ export function App({ client, editorApi }: AppProps) {
       <a className="skip-link" href="#tvh-main">
         Skip to content
       </a>
-      <header className="app__header">
-        <h1 className="app__name">Tekken VOD Helper</h1>
-        <nav className="nav" aria-label="Workspaces">
-          <ul className="nav__list">
-            {WORKSPACES.map((entry) => (
-              <li className="nav__item" key={entry.id}>
-                <a
-                  className={entry.path === currentPath ? "nav__link nav__link--current" : "nav__link"}
-                  href={entry.path}
-                  onClick={navigate(entry.path)}
-                  aria-current={entry.path === currentPath ? "page" : undefined}
-                >
-                  {entry.label}
-                </a>
-              </li>
-            ))}
-          </ul>
+      <header className="menubar">
+        <div className="menubar__spacer" />
+        <nav className="mode" aria-label="Modes">
+          {MODES.map((entry) => (
+            <a
+              key={entry.id}
+              className={entry.path === currentPath ? "mode__item mode__item--current" : "mode__item"}
+              href={entry.path}
+              onClick={navigate(entry.path)}
+              aria-current={entry.path === currentPath ? "page" : undefined}
+            >
+              {entry.mode}
+            </a>
+          ))}
         </nav>
       </header>
       <main className="workspace" id="tvh-main" tabIndex={-1}>
-        <section className="workspace__panel" aria-labelledby={`workspace-${workspace.id}`}>
-          <h2 className="workspace__heading" id={`workspace-${workspace.id}`} ref={headingRef} tabIndex={-1}>
-            {workspace.label}
+        <section
+          className={editor === null ? "workspace__panel" : "workspace__panel workspace__panel--editor"}
+          aria-labelledby={`workspace-${workspace.id}`}
+        >
+          <h2
+            className={
+              workspace.headingHidden
+                ? "workspace__heading workspace__heading--hidden"
+                : "workspace__heading"
+            }
+            id={`workspace-${workspace.id}`}
+            ref={headingRef}
+            tabIndex={-1}
+          >
+            {workspace.heading}
           </h2>
           {editor ?? (
             <p className="workspace__body">{showPlaceholder ? workspace.placeholder : NOT_AVAILABLE}</p>
@@ -315,6 +368,24 @@ export function App({ client, editorApi }: AppProps) {
         </section>
       </main>
     </div>
+  );
+}
+
+/**
+ * A secondary window: the app's dialog, in its own native window or its own browser one.
+ *
+ * It leaves out the mode switch because the window *is* the mode the shell opened it from,
+ * and it owns its heading so the same focus rule that serves the main window lands somewhere
+ * sensible when a traversal brings one up.
+ */
+function DesktopWindowPage({ entry }: { entry: DesktopWindow }) {
+  return (
+    <main className="window" id="tvh-main" tabIndex={-1}>
+      <h1 className="window__heading" tabIndex={-1}>
+        {entry.heading}
+      </h1>
+      <p className="window__body">{NOT_AVAILABLE}</p>
+    </main>
   );
 }
 

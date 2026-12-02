@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App, type AppApiClient } from "../../App";
 import { ApiError, API_PREFIX, type Capabilities, type Health, type Session } from "../../api/client";
@@ -33,7 +33,13 @@ import {
   type RecoveryAction,
   type Root,
 } from "./api";
-import { DETAIL_FIELDS, Editor, formatElapsed, type DetailField } from "./Editor";
+import {
+  DETAIL_FIELDS,
+  Editor,
+  formatElapsed,
+  formatPrecise,
+  type DetailField,
+} from "./Editor";
 import type { VideoAdapter, VideoEvent, VideoListener, VideoAdapterFactory } from "./video";
 
 // ------------------------------------------------------------------ the fixture
@@ -181,6 +187,31 @@ function fixtureRows(): ProjectMatch[] {
 
 function fail(status: number, code: string, message: string): ApiError {
   return new ApiError({ status, code, message, retryable: false });
+}
+
+/** What a typed timestamp means, the way `services/editing.py` reads one.
+
+  The marking card sends the operator's text and lets the service parse it, so the model has to
+  agree about seconds, `MM:SS` and `HH:MM:SS` or a test would pass against a fiction.
+*/
+function stamp(value: unknown): number {
+  if (typeof value !== "string") {
+    return Number(value);
+  }
+  const text = value.trim();
+  if (text === "") {
+    return 0;
+  }
+  if (/^\d+(\.\d+)?$/.test(text)) {
+    return Number(text);
+  }
+  const parts = text.split(":");
+  if (parts.length < 2 || parts.length > 3) {
+    throw fail(422, "invalid_timestamp", "Use seconds, MM:SS, or HH:MM:SS.");
+  }
+  const head = parts.length === 2 ? ["0", ...parts] : parts;
+  const [hours, minutes, seconds] = head.map(Number);
+  return hours * 3600 + minutes * 60 + seconds;
 }
 
 interface SentRequest {
@@ -442,10 +473,14 @@ class TestServer {
       return found;
     };
     if (command === "mark_start") {
-      this.markStart(Number(fields.start));
+      this.markStart(stamp(fields.start));
+    } else if (command === "set_start") {
+      const target = row(fields.match_id);
+      target.start = stamp(fields.start);
+      this.rows = [...this.rows].sort((left, right) => left.start - right.start);
     } else if (command === "set_end") {
       const target = row(fields.match_id);
-      target.end = fields.end === null || fields.end === undefined ? null : Number(fields.end);
+      target.end = fields.end === null || fields.end === undefined ? null : stamp(fields.end);
     } else if (command === "update_details") {
       const target = row(fields.match_id);
       for (const field of DETAIL_FIELDS) {
@@ -570,6 +605,12 @@ function tableRows(): HTMLElement[] {
   return body === null ? [] : within(body as HTMLElement).getAllByRole("row");
 }
 
+/** The transport card's mono readout, exactly as the operator reads it. */
+function readout(): string {
+  const node = document.querySelector(".editor__time");
+  return (node?.textContent ?? "").trim();
+}
+
 function cells(index: number): string[] {
   return within(tableRows()[index]).getAllByRole("cell").map((cell) => cell.textContent ?? "");
 }
@@ -656,8 +697,8 @@ describe("startup", () => {
     await ready(server);
 
     expect(sent(server, "/project")).toHaveLength(1);
-    expect(cells(0)).toEqual(["0:10", "2:00", "Ag", "CrispyBacon", "Winners R1"]);
-    expect(cells(2)).toEqual(["4:00", "Open", "Ag", "SPL", "Grand Final"]);
+    expect(cells(0)).toEqual(["1", "0:10", "2:00", "Ag vs CrispyBacon", "Claudio / Alisa"]);
+    expect(cells(2)).toEqual(["3", "4:00", "Open", "Ag vs SPL", " / "]);
   });
 });
 
@@ -669,13 +710,13 @@ describe("the match table", () => {
     await ready(server);
 
     const table = screen.getByRole("table");
-    expect(within(table).getByText("Matches in this project")).toBeTruthy();
+    expect(table.getAttribute("aria-label")).toBe("Matches in this project");
     expect(within(table).getAllByRole("columnheader").map((head) => head.textContent)).toEqual([
+      "#",
       "Start",
       "End",
-      "Player 1",
-      "Player 2",
-      "Round",
+      "Players",
+      "Characters",
     ]);
   });
 
@@ -683,7 +724,7 @@ describe("the match table", () => {
     const server = new TestServer({ rows: [match({ match_id: "m_0001", start: 3735.1, end: 7325 })] });
     await ready(server);
 
-    expect(cells(0)).toEqual(["1:02:15", "2:02:05", "", "", ""]);
+    expect(cells(0)).toEqual(["1", "1:02:15", "2:02:05", " vs ", " / "]);
   });
 
   it("selects a row on click and moves that selection to another", async () => {
@@ -757,7 +798,7 @@ describe("the match table", () => {
     const server = new TestServer({ missingMedia: ["video_path", "portrait_dir"] });
     await ready(server);
 
-    expect(screen.getByText("Event: Basement Brawl #9")).toBeTruthy();
+    expect(screen.getByText("Basement Brawl #9")).toBeTruthy();
     const warning = screen.getByText(/Missing media/);
     expect(warning.textContent).toContain("video_path");
     expect(warning.textContent).toContain("portrait_dir");
@@ -811,8 +852,8 @@ describe("the recovery prompt", () => {
       ]),
     );
     expect(screen.queryByRole("heading", { name: "Unsaved work was found" })).toBeNull();
-    expect(cells(0)[0]).toBe("6:40");
-    expect(cells(0)[2]).toBe("DeJov3");
+    expect(cells(0)[1]).toBe("6:40");
+    expect(cells(0)[3]).toBe("DeJov3 vs ");
     expect(screen.getByText(/Nothing was written to your project file yet/)).toBeTruthy();
   });
 
@@ -869,7 +910,7 @@ describe("the recovery prompt", () => {
     const { video } = await ready(server);
 
     video.time = 45;
-    await user.click(screen.getByRole("button", { name: "Mark start" }));
+    await user.click(screen.getByRole("button", { name: "Insert New Match" }));
     await waitFor(() => expect(sent(server, "/project/recovery")).toHaveLength(1));
     expect(server.recoveryState.available).toBe(true);
     expect(screen.queryByRole("heading", { name: "Unsaved work was found" })).toBeNull();
@@ -916,7 +957,7 @@ describe("opening files", () => {
     ]);
     expect(server.requests[2].body).toEqual({ root_id: "root-vault", path: "project.tvh.json" });
     expect(Object.keys(server.requests[3].body as Record<string, unknown>)).toEqual(["grant_id"]);
-    expect(cells(0)).toEqual(["0:10", "2:00", "Ag", "CrispyBacon", "Winners R1"]);
+    expect(cells(0)).toEqual(["1", "0:10", "2:00", "Ag vs CrispyBacon", "Claudio / Alisa"]);
     await waitFor(() => expect(screen.queryByLabelText("Path to the project file")).toBeNull());
   });
 
@@ -952,10 +993,10 @@ describe("opening files", () => {
     expect(element).toBeTruthy();
     await waitFor(() => expect(element.getAttribute("src")).toBe(`${API_PREFIX}/media/g-1`));
     // The fresh file has to describe itself before the screen claims to know its length.
-    expect(screen.getByText("0:00")).toBeTruthy();
+    expect(readout()).toBe("0:00:00.000");
     video.publish({ kind: "metadata", duration: 1000 });
-    expect(screen.getByText("0:00 of 16:40")).toBeTruthy();
-    expect(screen.getByText("Loaded: fightnight.mkv")).toBeTruthy();
+    expect(readout()).toBe("0:00:00.000 / 0:16:40.000");
+    expect(screen.getByText("fightnight.mkv · 16:40 · 3 matches")).toBeTruthy();
   });
 
   it("shows a refused grant and leaves the project exactly as it was", async () => {
@@ -971,7 +1012,7 @@ describe("opening files", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("There is no readable file at this path.");
     expect(sent(server, "/project/load")).toHaveLength(0);
-    expect(cells(0)).toEqual(["0:10", "2:00", "Ag", "CrispyBacon", "Winners R1"]);
+    expect(cells(0)).toEqual(["1", "0:10", "2:00", "Ag vs CrispyBacon", "Claudio / Alisa"]);
   });
 
   it("shows a refused load and keeps the project that was already open", async () => {
@@ -986,7 +1027,7 @@ describe("opening files", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("not a readable project");
-    expect(screen.getByText("Event: Basement Brawl #9")).toBeTruthy();
+    expect(screen.getByText("Basement Brawl #9")).toBeTruthy();
     expect(tableRows()).toHaveLength(3);
   });
 
@@ -1020,7 +1061,7 @@ describe("timeline commands", () => {
     const { video } = await ready(server);
     video.time = 500;
 
-    await user.click(screen.getByRole("button", { name: "Mark start" }));
+    await user.click(screen.getByRole("button", { name: "Insert New Match" }));
 
     await waitFor(() => expect(tableRows()).toHaveLength(4));
     expect(sent(server, "/project/commands")[0].body).toEqual({
@@ -1028,7 +1069,7 @@ describe("timeline commands", () => {
       command: "mark_start",
       start: 500,
     });
-    expect(cells(3)[0]).toBe("8:20");
+    expect(cells(3)[1]).toBe("8:20");
     expect(server.revision).toBe(2);
   });
 
@@ -1038,7 +1079,7 @@ describe("timeline commands", () => {
     const { video } = await ready(server);
 
     video.tick(302.5);
-    await user.click(screen.getByRole("button", { name: "Mark start" }));
+    await user.click(screen.getByRole("button", { name: "Insert New Match" }));
 
     await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(1));
     expect(sent(server, "/project/commands")[0].body).toMatchObject({ start: 302.5 });
@@ -1051,7 +1092,7 @@ describe("timeline commands", () => {
 
     await user.click(tableRows()[2]);
     video.time = 512.25;
-    await user.click(screen.getByRole("button", { name: "Set end" }));
+    await user.click(screen.getByRole("button", { name: "End Now" }));
     await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(1));
     expect(sent(server, "/project/commands")[0].body).toEqual({
       expected_revision: 1,
@@ -1059,9 +1100,10 @@ describe("timeline commands", () => {
       match_id: "m_0003",
       end: 512.25,
     });
-    await waitFor(() => expect(cells(2)[1]).toBe("8:32"));
+    await waitFor(() => expect(cells(2)[2]).toBe("8:32"));
 
-    await user.click(screen.getByRole("button", { name: "Clear end" }));
+    await user.clear(screen.getByRole("textbox", { name: "End" }));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(2));
     expect(sent(server, "/project/commands")[1].body).toEqual({
       expected_revision: 2,
@@ -1069,7 +1111,7 @@ describe("timeline commands", () => {
       match_id: "m_0003",
       end: null,
     });
-    await waitFor(() => expect(cells(2)[1]).toBe("Open"));
+    await waitFor(() => expect(cells(2)[2]).toBe("Open"));
   });
 
   it("swaps the players of the selected match", async () => {
@@ -1078,9 +1120,9 @@ describe("timeline commands", () => {
     await ready(server);
 
     await user.click(tableRows()[0]);
-    await user.click(screen.getByRole("button", { name: "Swap players" }));
+    await user.click(screen.getByRole("button", { name: "Swap" }));
 
-    await waitFor(() => expect(cells(0)).toEqual(["0:10", "2:00", "CrispyBacon", "Ag", "Winners R1"]));
+    await waitFor(() => expect(cells(0)).toEqual(["1", "0:10", "2:00", "CrispyBacon vs Ag", "Alisa / Claudio"]));
     expect(sent(server, "/project/commands")[0].body).toEqual({
       expected_revision: 1,
       command: "swap_players",
@@ -1116,7 +1158,7 @@ describe("timeline commands", () => {
     const { video } = await ready(server);
     video.time = 45;
 
-    await user.click(screen.getByRole("button", { name: "Mark start" }));
+    await user.click(screen.getByRole("button", { name: "Insert New Match" }));
 
     await expectRequests(server, 3);
     expect(requestPaths(server)).toEqual([
@@ -1134,7 +1176,7 @@ describe("timeline commands", () => {
     video.time = 45;
     server.reject("/project/recovery", fail(500, "project_write_failed", "The project file could not be written."));
 
-    await user.click(screen.getByRole("button", { name: "Mark start" }));
+    await user.click(screen.getByRole("button", { name: "Insert New Match" }));
 
     await waitFor(() => expect(tableRows()).toHaveLength(4));
     expect(
@@ -1151,7 +1193,7 @@ describe("timeline commands", () => {
     video.time = 10;
     server.reject("/project/commands", fail(409, "match_duplicate_start", "A match start is already close to this time."));
 
-    await user.click(screen.getByRole("button", { name: "Mark start" }));
+    await user.click(screen.getByRole("button", { name: "Insert New Match" }));
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("A match start is already close to this time.");
@@ -1168,12 +1210,12 @@ describe("timeline commands", () => {
     void video;
 
     await user.click(tableRows()[0]);
-    await user.type(screen.getByRole("textbox", { name: "Player 1" }), "x");
+    await user.type(screen.getByRole("textbox", { name: "P1" }), "x");
     expect(tableRows()[0].getAttribute("aria-selected")).toBe("true");
 
-    await user.click(screen.getByRole("button", { name: "Swap players" }));
+    await user.click(screen.getByRole("button", { name: "Swap" }));
 
-    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Player 1" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "P1" })).toBeNull());
     expect(tableRows().every((row) => row.getAttribute("aria-selected") === "false")).toBe(true);
   });
 });
@@ -1187,7 +1229,7 @@ describe("the match form", () => {
     await ready(server);
 
     await user.click(tableRows()[0]);
-    const player1 = screen.getByRole("textbox", { name: "Player 1" }) as HTMLInputElement;
+    const player1 = screen.getByRole("textbox", { name: "P1" }) as HTMLInputElement;
     expect(player1.value).toBe("Ag");
     expect(server.requests).toHaveLength(1);
 
@@ -1195,7 +1237,7 @@ describe("the match form", () => {
     await user.type(screen.getByRole("textbox", { name: "Notes" }), "bone spur");
     expect(sent(server, "/project/commands")).toHaveLength(0);
 
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
 
     await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(1));
     expect(sent(server, "/project/commands")[0].body).toEqual({
@@ -1205,7 +1247,7 @@ describe("the match form", () => {
       player1: "AgeJab",
       notes: "bone spur",
     });
-    await waitFor(() => expect(cells(0)[2]).toBe("AgeJab"));
+    await waitFor(() => expect(cells(0)[3]).toBe("AgeJab vs CrispyBacon"));
     expect((screen.getByRole("textbox", { name: "Notes" }) as HTMLTextAreaElement).value).toBe("bone spur");
   });
 
@@ -1215,7 +1257,7 @@ describe("the match form", () => {
     await ready(server);
 
     await user.click(tableRows()[0]);
-    await user.type(screen.getByRole("textbox", { name: "Round name" }), " GF");
+    await user.type(screen.getByRole("textbox", { name: "Round" }), " GF");
     await user.click(tableRows()[1]);
 
     await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(1));
@@ -1226,7 +1268,7 @@ describe("the match form", () => {
       round_name: "Winners R1 GF",
     });
     await waitFor(() => expect(tableRows()[1].getAttribute("aria-selected")).toBe("true"));
-    expect((screen.getByRole("textbox", { name: "Round name" }) as HTMLInputElement).value).toBe("Winners F");
+    expect((screen.getByRole("textbox", { name: "Round" }) as HTMLInputElement).value).toBe("Winners F");
   });
 
   it("sends nothing when the draft says what the row already said", async () => {
@@ -1235,7 +1277,7 @@ describe("the match form", () => {
     await ready(server);
 
     await user.click(tableRows()[0]);
-    const player1 = screen.getByRole("textbox", { name: "Player 1" });
+    const player1 = screen.getByRole("textbox", { name: "P1" });
     await user.clear(player1);
     await user.type(player1, "Ag");
     await user.click(tableRows()[1]);
@@ -1251,14 +1293,14 @@ describe("the match form", () => {
     server.reject("/project/commands", fail(404, "match_not_found", "No match in this session has that id."));
 
     await user.click(tableRows()[0]);
-    await user.type(screen.getByRole("textbox", { name: "Player 2" }), "?");
+    await user.type(screen.getByRole("textbox", { name: "P2" }), "?");
     await user.click(tableRows()[2]);
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("No match in this session has that id.");
     expect(tableRows()[0].getAttribute("aria-selected")).toBe("true");
     expect(tableRows()[2].getAttribute("aria-selected")).toBe("false");
-    expect((screen.getByRole("textbox", { name: "Player 2" }) as HTMLInputElement).value).toBe("CrispyBacon?");
+    expect((screen.getByRole("textbox", { name: "P2" }) as HTMLInputElement).value).toBe("CrispyBacon?");
   });
 
   it("reapplies only the field the operator touched, not a row that moved elsewhere", async () => {
@@ -1272,14 +1314,14 @@ describe("the match form", () => {
 
     // Another window renames the player on the same match, which this screen has never edited.
     server.externalWrite("update_details", { match_id: "m_0001", player1: "Carol" });
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("This project changed in another window.");
 
     await user.click(screen.getByRole("button", { name: "Reload project" }));
     await waitFor(() => expect(sent(server, "/project")).toHaveLength(2));
-    expect((screen.getByRole("textbox", { name: "Player 1" }) as HTMLInputElement).value).toBe("Carol");
+    expect((screen.getByRole("textbox", { name: "P1" }) as HTMLInputElement).value).toBe("Carol");
     expect((screen.getByRole("textbox", { name: "Notes" }) as HTMLTextAreaElement).value).toBe(
       "bone spur",
     );
@@ -1294,7 +1336,7 @@ describe("the match form", () => {
       match_id: "m_0001",
       notes: "bone spur",
     });
-    await waitFor(() => expect(cells(0)[2]).toBe("Carol"));
+    await waitFor(() => expect(cells(0)[3]).toBe("Carol vs CrispyBacon"));
   });
 
   it("sends only the drafted field after another command moved the same row", async () => {
@@ -1305,14 +1347,14 @@ describe("the match form", () => {
     await user.click(tableRows()[0]);
     await user.type(screen.getByRole("textbox", { name: "Character 1" }), "!?");
     // Swap is accepted against the same row the draft is open on, and moves the pair under it.
-    await user.click(screen.getByRole("button", { name: "Swap players" }));
+    await user.click(screen.getByRole("button", { name: "Swap" }));
     await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(1));
-    expect(cells(0)).toEqual(["0:10", "2:00", "CrispyBacon", "Ag", "Winners R1"]);
+    expect(cells(0)).toEqual(["1", "0:10", "2:00", "CrispyBacon vs Ag", "Alisa / Claudio"]);
     expect((screen.getByRole("textbox", { name: "Character 1" }) as HTMLInputElement).value).toBe(
       "Claudio!?",
     );
 
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
 
     await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(2));
     const body = sent(server, "/project/commands")[1].body as Record<string, unknown>;
@@ -1324,7 +1366,7 @@ describe("the match form", () => {
       character1: "Claudio!?",
     });
     // The swap this screen itself accepted survives its own draft flush.
-    await waitFor(() => expect(cells(0)[2]).toBe("CrispyBacon"));
+    await waitFor(() => expect(cells(0)[3]).toBe("CrispyBacon vs Ag"));
   });
 
   it("applies a changed field once, and no field a second time", async () => {
@@ -1334,13 +1376,13 @@ describe("the match form", () => {
 
     await user.click(tableRows()[0]);
     await user.type(screen.getByRole("textbox", { name: "Character 1" }), "o");
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
 
     await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(1));
     expect(sent(server, "/project/commands")[0].body).toMatchObject({ character1: "Claudioo" });
     expect(sent(server, "/project/recovery")).toHaveLength(1);
 
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
     await expectRequests(server, 3);
     expect(sent(server, "/project/commands")).toHaveLength(1);
   });
@@ -1355,7 +1397,7 @@ describe("the match form", () => {
     await user.type(notes, "sent note");
 
     const release = server.holdNext("/project/commands");
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
     await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(1));
     expect(sent(server, "/project/commands")[0].body).toMatchObject({
       command: "update_details",
@@ -1370,7 +1412,7 @@ describe("the match form", () => {
     await waitFor(() => expect(sent(server, "/project/recovery")).toHaveLength(1));
     expect(notes.value).toBe("");
 
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
     await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(2));
     expect(sent(server, "/project/commands")[1].body).toEqual({
       expected_revision: 2,
@@ -1414,7 +1456,7 @@ describe("keyboard control", () => {
     await user.keyboard("{Shift>}{ArrowRight}{/Shift}");
 
     expect(video.seeks).toEqual([105, 100, 95, 96]);
-    expect(screen.getByText("1:36 of 16:40")).toBeTruthy();
+    expect(readout()).toBe("0:01:36.000 / 0:16:40.000");
   });
 
   it("marks a start with M and sets an end with E", async () => {
@@ -1446,7 +1488,7 @@ describe("keyboard control", () => {
     await user.keyboard("{ArrowDown}");
     await waitFor(() => expect(tableRows()[0].getAttribute("aria-selected")).toBe("true"));
 
-    const player1 = screen.getByRole("textbox", { name: "Player 1" });
+    const player1 = screen.getByRole("textbox", { name: "P1" });
     await user.type(player1, "x");
     // The shortcut is off while a field has the keyboard, so the row is where it resumes.
     act(() => {
@@ -1546,7 +1588,7 @@ describe("saving and dirty state", () => {
 
     expect(screen.queryByText("Unsaved changes")).toBeNull();
     video.time = 45;
-    await user.click(screen.getByRole("button", { name: "Mark start" }));
+    await user.click(screen.getByRole("button", { name: "Insert New Match" }));
     await waitFor(() => expect(screen.getByText("Unsaved changes")).toBeTruthy());
     expect(window.sessionStorage.getItem(`tvh:editor:saved:${server.projectId}`)).toBe("1");
 
@@ -1562,7 +1604,7 @@ describe("saving and dirty state", () => {
     const server = new TestServer();
     const first = await ready(server);
     first.video.time = 45;
-    await user.click(screen.getByRole("button", { name: "Mark start" }));
+    await user.click(screen.getByRole("button", { name: "Insert New Match" }));
     await waitFor(() => expect(screen.getByText("Unsaved changes")).toBeTruthy());
 
     first.unmount();
@@ -1576,7 +1618,7 @@ describe("saving and dirty state", () => {
     const server = new TestServer();
     const first = await ready(server);
     first.video.time = 45;
-    await user.click(screen.getByRole("button", { name: "Mark start" }));
+    await user.click(screen.getByRole("button", { name: "Insert New Match" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(screen.queryByText("Unsaved changes")).toBeNull());
 
@@ -1592,7 +1634,7 @@ describe("saving and dirty state", () => {
     const { video } = await ready(server);
 
     video.time = 45;
-    await user.click(screen.getByRole("button", { name: "Mark start" }));
+    await user.click(screen.getByRole("button", { name: "Insert New Match" }));
     await waitFor(() => expect(screen.getByText("Unsaved changes")).toBeTruthy());
 
     const leaving = new Event("beforeunload", { cancelable: true });
@@ -1635,7 +1677,7 @@ describe("saving and dirty state", () => {
     const server = new TestServer();
     const { video } = await ready(server);
     video.time = 45;
-    await user.click(screen.getByRole("button", { name: "Mark start" }));
+    await user.click(screen.getByRole("button", { name: "Insert New Match" }));
     await waitFor(() => expect(tableRows()).toHaveLength(4));
     server.reject("/project/save", fail(409, "project_exists", "A project file already exists there."));
 
@@ -1654,7 +1696,7 @@ describe("saving and dirty state", () => {
     expect(status.textContent).toContain("Opening your project");
 
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
-    expect(screen.queryByText("Timeline")).toBeNull();
+    expect(screen.queryByText("Selected Match")).toBeNull();
   });
 });
 
@@ -1668,7 +1710,7 @@ describe("a project that changed elsewhere", () => {
     video.time = 45;
     server.externalWrite("swap_players", { match_id: "m_0002" });
 
-    await user.click(screen.getByRole("button", { name: "Mark start" }));
+    await user.click(screen.getByRole("button", { name: "Insert New Match" }));
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("This project changed in another window.");
@@ -1683,16 +1725,16 @@ describe("a project that changed elsewhere", () => {
     await ready(server);
 
     await user.click(tableRows()[0]);
-    await user.type(screen.getByRole("textbox", { name: "Player 1" }), "x");
+    await user.type(screen.getByRole("textbox", { name: "P1" }), "x");
     server.externalWrite("swap_players", { match_id: "m_0002" });
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
 
     await screen.findByRole("alert");
     await user.click(screen.getByRole("button", { name: "Reload project" }));
 
     await waitFor(() => expect(sent(server, "/project")).toHaveLength(2));
     expect(await screen.findByRole("button", { name: "Apply my changes again" })).toBeTruthy();
-    expect((screen.getByRole("textbox", { name: "Player 1" }) as HTMLInputElement).value).toBe("Agx");
+    expect((screen.getByRole("textbox", { name: "P1" }) as HTMLInputElement).value).toBe("Agx");
     expect(sent(server, "/project/commands")).toHaveLength(1);
   });
 
@@ -1704,7 +1746,7 @@ describe("a project that changed elsewhere", () => {
     await user.click(tableRows()[0]);
     await user.type(screen.getByRole("textbox", { name: "Character 2" }), "!");
     server.externalWrite("swap_players", { match_id: "m_0002" });
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
     await screen.findByRole("alert");
     await user.click(screen.getByRole("button", { name: "Reload project" }));
 
@@ -1733,9 +1775,9 @@ describe("a project that changed elsewhere", () => {
     await ready(server);
 
     await user.click(tableRows()[1]);
-    await user.type(screen.getByRole("textbox", { name: "Player 1" }), "z");
+    await user.type(screen.getByRole("textbox", { name: "P1" }), "z");
     server.externalWrite("delete_match", { match_id: "m_0002" });
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
     await screen.findByRole("alert");
 
     await user.click(screen.getByRole("button", { name: "Reload project" }));
@@ -1743,7 +1785,7 @@ describe("a project that changed elsewhere", () => {
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(screen.queryByRole("button", { name: "Apply my changes again" })).toBeNull();
     expect(tableRows()).toHaveLength(2);
-    expect(screen.queryByRole("textbox", { name: "Player 1" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "P1" })).toBeNull();
   });
 
   it("keeps the other window's mark once the project is re-read", async () => {
@@ -1753,12 +1795,12 @@ describe("a project that changed elsewhere", () => {
     video.time = 45;
     server.externalWrite("mark_start", { start: 550 });
 
-    await user.click(screen.getByRole("button", { name: "Mark start" }));
+    await user.click(screen.getByRole("button", { name: "Insert New Match" }));
     await screen.findByRole("alert");
     await user.click(screen.getByRole("button", { name: "Reload project" }));
 
     await waitFor(() => expect(tableRows()).toHaveLength(4));
-    expect(cells(3)[0]).toBe("9:10");
+    expect(cells(3)[1]).toBe("9:10");
     expect(sent(server, "/project/commands")).toHaveLength(1);
   });
 
@@ -1772,7 +1814,7 @@ describe("a project that changed elsewhere", () => {
     video.time = 45;
     server.conflictNextRecovery = true;
 
-    await user.click(screen.getByRole("button", { name: "Mark start" }));
+    await user.click(screen.getByRole("button", { name: "Insert New Match" }));
 
     // The mark was accepted, so its envelope is the state; the copy that followed is the conflict.
     const alert = await screen.findByRole("alert");
@@ -1811,7 +1853,7 @@ describe("a project that changed elsewhere", () => {
     await user.click(tableRows()[0]);
     await user.type(screen.getByRole("textbox", { name: "Notes" }), "bone spur");
     server.externalWrite("swap_players", { match_id: "m_0002" });
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
     await screen.findByRole("alert");
     await user.click(screen.getByRole("button", { name: "Reload project" }));
     await user.click(await screen.findByRole("button", { name: "Apply my changes again" }));
@@ -1820,7 +1862,7 @@ describe("a project that changed elsewhere", () => {
 
     // The accepted notes are now the row, not a pending edit: neither Apply nor selecting another
     // row has anything left to send, and no revision or recovery copy is bought by nothing.
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
     await user.click(tableRows()[1]);
     await waitFor(() => expect(tableRows()[1].getAttribute("aria-selected")).toBe("true"));
     expect(sent(server, "/project/commands")).toHaveLength(2);
@@ -1829,8 +1871,8 @@ describe("a project that changed elsewhere", () => {
     expect((screen.getByRole("textbox", { name: "Notes" }) as HTMLTextAreaElement).value).toBe("");
 
     // What the operator types next is its own patch, and the retired notes do not ride along.
-    await user.type(screen.getByRole("textbox", { name: "Round name" }), " GF");
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.type(screen.getByRole("textbox", { name: "Round" }), " GF");
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
     await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(3));
     expect(sent(server, "/project/commands")[2].body).toEqual({
       expected_revision: 3,
@@ -1849,7 +1891,7 @@ describe("a project that changed elsewhere", () => {
     await user.click(tableRows()[0]);
     await user.type(screen.getByRole("textbox", { name: "Notes" }), "tip");
     server.externalWrite("swap_players", { match_id: "m_0002" });
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
     await screen.findByRole("alert");
     await user.click(screen.getByRole("button", { name: "Reload project" }));
 
@@ -1882,7 +1924,7 @@ describe("a project that changed elsewhere", () => {
     const notes = screen.getByRole("textbox", { name: "Notes" }) as HTMLTextAreaElement;
     await user.type(notes, "tip");
     server.externalWrite("swap_players", { match_id: "m_0002" });
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
     await screen.findByRole("alert");
     await user.click(screen.getByRole("button", { name: "Reload project" }));
 
@@ -1901,7 +1943,7 @@ describe("a project that changed elsewhere", () => {
     await waitFor(() => expect(sent(server, "/project/recovery")).toHaveLength(1));
     expect(notes.value).toBe("");
 
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
     await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(3));
     expect(sent(server, "/project/commands")[2].body).toEqual({
       expected_revision: 3,
@@ -1946,10 +1988,10 @@ describe("the request contract", () => {
     // A mark at the playhead, then an end, each followed by the copy.
     await user.click(tableRows()[0]);
     video.time = FIXTURE.playhead.mark_start;
-    await user.click(screen.getByRole("button", { name: "Mark start" }));
+    await user.click(screen.getByRole("button", { name: "Insert New Match" }));
     await expectRequests(server, 8);
     video.time = FIXTURE.playhead.set_end;
-    await user.click(screen.getByRole("button", { name: "Set end" }));
+    await user.click(screen.getByRole("button", { name: "End Now" }));
     await expectRequests(server, 10);
 
     // Another window writes, so the next end is refused before its command is read.
@@ -1959,21 +2001,22 @@ describe("the request contract", () => {
       expand(stale.other_window, answersFor(FIXTURE, server)) as CommandFields,
     );
     video.time = 99;
-    await user.click(screen.getByRole("button", { name: "Set end" }));
+    await user.click(screen.getByRole("button", { name: "End Now" }));
     await expectRequests(server, 11);
     expect((await screen.findByRole("alert")).textContent).toContain("changed in another window");
 
     // The reload the conflict screen offers, then the draft it kept.
     await user.click(screen.getByRole("button", { name: "Reload project" }));
     await expectRequests(server, 12);
-    await user.type(screen.getByRole("textbox", { name: "Player 1" }), "pit");
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.type(screen.getByRole("textbox", { name: "P1" }), "pit");
+    await user.click(screen.getByRole("button", { name: "Apply Details" }));
     await expectRequests(server, 14);
 
     // Swap, clear the end, delete the second row, and save where it came from.
-    await user.click(screen.getByRole("button", { name: "Swap players" }));
+    await user.click(screen.getByRole("button", { name: "Swap" }));
     await expectRequests(server, 16);
-    await user.click(screen.getByRole("button", { name: "Clear end" }));
+    await user.clear(screen.getByRole("textbox", { name: "End" }));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
     await expectRequests(server, 18);
     await user.click(tableRows()[1]);
     await user.click(screen.getByRole("button", { name: "Delete match" }));
@@ -2020,18 +2063,19 @@ describe("the editor inside the shell", () => {
     const server = new TestServer();
     render(<App client={shellClient(true)} editorApi={server.api} />);
 
-    const heading = await screen.findByRole("heading", { name: "Editor", level: 2 });
+    const heading = await screen.findByRole("heading", { name: "VOD Editor", level: 2 });
     const table = await screen.findByRole("table");
     expect(heading.parentElement?.contains(table)).toBe(true);
     expect(screen.queryByText("The match editor will appear here.")).toBeNull();
     expect(screen.getByRole("heading", { name: "Project", level: 3 })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Timeline", level: 3 })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Playback" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Marking" })).toBeTruthy();
   });
 
   it("keeps the placeholder it was built with when no editor is handed to it", async () => {
     render(<App client={shellClient(true)} />);
 
-    await screen.findByRole("heading", { name: "Editor", level: 2 });
+    await screen.findByRole("heading", { name: "VOD Editor", level: 2 });
     expect(screen.getByText("The match editor will appear here.")).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
   });
@@ -2042,10 +2086,12 @@ describe("the editor inside the shell", () => {
     await screen.findByRole("table");
 
     expect(screen.getAllByRole("main")).toHaveLength(1);
-    expect(screen.getAllByRole("heading", { level: 1 }).map((node) => node.textContent)).toEqual([
-      "Tekken VOD Helper",
+    // The desktop frame draws no page banner: a window is named by its title bar, not by an
+    // heading the mockup does not have.
+    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+    expect(screen.getAllByRole("heading", { level: 2 }).map((node) => node.textContent)).toEqual([
+      "VOD Editor",
     ]);
-    expect(screen.getAllByRole("heading", { level: 2 }).map((node) => node.textContent)).toEqual(["Editor"]);
     for (const heading of screen.getAllByRole("heading")) {
       const level = Number(heading.getAttribute("aria-level") ?? heading.tagName.slice(1));
       expect(level).toBeGreaterThanOrEqual(1);
@@ -2056,7 +2102,7 @@ describe("the editor inside the shell", () => {
   it("stays out of the way when the project feature is off", async () => {
     render(<App client={shellClient(false)} editorApi={new TestServer().api} />);
 
-    await screen.findByRole("heading", { name: "Editor", level: 2 });
+    await screen.findByRole("heading", { name: "VOD Editor", level: 2 });
     expect(screen.getByText("Not available in this build yet.")).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
   });
@@ -2079,5 +2125,191 @@ describe("the editor inside the shell", () => {
     expect(html).not.toContain("SECRET");
     expect(document.body.textContent).toContain("fightnight.mkv");
     expect(sent(server, "/files/grants")[0].body).not.toHaveProperty("path_absolute");
+  });
+});
+
+// ------------------------------------------------- the desktop window's controls
+
+/** One percentage of the timeline bar, read back out of the style the screen wrote. */
+function percent(node: Element | null | undefined, property: "left" | "width"): number {
+  return Number.parseFloat((node as HTMLElement).style.getPropertyValue(property));
+}
+
+describe("the desktop window", () => {
+  const realOpen = window.open;
+
+  afterEach(() => {
+    window.open = realOpen;
+    delete window.tvhDesktop;
+  });
+
+  it("reads a stamp to the millisecond, as the marking card shows it", () => {
+    expect(formatPrecise(0)).toBe("0:00:00.000");
+    expect(formatPrecise(3292.24)).toBe("0:54:52.240");
+    expect(formatPrecise(8047)).toBe("2:14:07.000");
+    // A value that rounds up to the next second carries, rather than reading 12.1000.
+    expect(formatPrecise(9.9996)).toBe("0:00:10.000");
+    expect(formatPrecise(Number.NaN)).toBe("0:00:00.000");
+  });
+
+  it("shows on each marking button the key that actually does it", async () => {
+    const user = userEvent.setup();
+    const server = new TestServer();
+    const { video } = await ready(server);
+
+    const startNow = screen.getByRole("button", { name: "Start Now" });
+    const endNow = screen.getByRole("button", { name: "End Now" });
+    const insert = screen.getByRole("button", { name: "Insert New Match" });
+    const goStart = screen.getByRole("button", { name: "Go To Start" });
+    expect(within(startNow).getByText("S")).toBeTruthy();
+    expect(within(endNow).getByText("E")).toBeTruthy();
+    expect(within(insert).getByText("N")).toBeTruthy();
+    // A button the mockup gives no chip keeps it that way, rather than inventing a binding.
+    expect(goStart.querySelector(".kbd")).toBeNull();
+
+    // And the three chips are keys: each one does what the button it sits on does.
+    video.time = 300;
+    await user.keyboard("n");
+    await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(1));
+    expect(sent(server, "/project/commands")[0].body).toMatchObject({ command: "mark_start", start: 300 });
+
+    await user.click(tableRows()[0]);
+    video.time = 305;
+    await user.keyboard("s");
+    await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(2));
+    expect(sent(server, "/project/commands")[1].body).toMatchObject({
+      command: "set_start",
+      match_id: "m_0001",
+      start: 305,
+    });
+
+    await user.keyboard("e");
+    await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(3));
+    expect(sent(server, "/project/commands")[2].body).toMatchObject({
+      command: "set_end",
+      match_id: "m_0001",
+      end: 305,
+    });
+  });
+
+  it("marks a start from the playhead and from a typed stamp", async () => {
+    const user = userEvent.setup();
+    const server = new TestServer();
+    const { video } = await ready(server);
+
+    await user.click(tableRows()[0]);
+    video.time = 42;
+    await user.click(screen.getByRole("button", { name: "Start Now" }));
+    await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(1));
+    expect(sent(server, "/project/commands")[0].body).toEqual({
+      expected_revision: 1,
+      command: "set_start",
+      match_id: "m_0001",
+      start: 42,
+    });
+
+    // The field is the row, to the millisecond; the write is whatever the operator types over it.
+    const start = screen.getByRole("textbox", { name: "Start" }) as HTMLInputElement;
+    expect(start.value).toBe("0:00:42.000");
+    await user.clear(start);
+    await user.type(start, "12:30");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+
+    await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(2));
+    expect(sent(server, "/project/commands")[1].body).toEqual({
+      expected_revision: 2,
+      command: "set_start",
+      match_id: "m_0001",
+      start: "12:30",
+    });
+    // The service owns the parsing, and the row moved to the back of the timeline it sorts by.
+    await waitFor(() => expect(cells(2)[1]).toBe("12:30"));
+
+    // With nothing typed there is nothing to send: Apply buys no revision and no copy.
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await expectRequests(server, 5);
+    expect(sent(server, "/project/commands")).toHaveLength(2);
+  });
+
+  it("draws one timeline segment per match and marks the selected one", async () => {
+    const user = userEvent.setup();
+    const server = new TestServer();
+    const { video } = await ready(server);
+
+    const segments = Array.from(document.querySelectorAll(".timeline__segment"));
+    expect(segments).toHaveLength(3);
+    // The fake recording is 1000s, so a start at 10 sits at 1% and runs to 120.5 at 11.05%.
+    expect(percent(segments[0], "left")).toBeCloseTo(1, 6);
+    expect(percent(segments[0], "width")).toBeCloseTo(11.05, 4);
+    expect(percent(segments[2], "left")).toBeCloseTo(24, 6);
+    // A row whose end is still open runs to the end of what this screen knows.
+    expect(percent(segments[2], "width")).toBeCloseTo(76, 6);
+    expect(document.querySelectorAll(".timeline__segment--selected")).toHaveLength(0);
+
+    await user.click(tableRows()[2]);
+    const selected = document.querySelectorAll(".timeline__segment--selected");
+    expect(selected).toHaveLength(1);
+    expect(selected[0]).toBe(segments[2]);
+
+    const playhead = document.querySelector(".timeline__playhead");
+    expect(percent(playhead, "left")).toBeCloseTo(0, 6);
+    video.tick(500);
+    expect(percent(playhead, "left")).toBeCloseTo(50, 6);
+    expect(percent(document.querySelector(".timeline__progress"), "width")).toBeCloseTo(50, 6);
+  });
+
+  it("disables the controls whose screens this build does not have", async () => {
+    const user = userEvent.setup();
+    const server = new TestServer();
+    await ready(server);
+
+    const exportClips = screen.getByRole("button", { name: "Export Clips" });
+    const metadata = screen.getByRole("button", { name: "Generate Metadata Only" });
+    const review = screen.getByRole("tab", { name: "Boundary review" });
+    for (const control of [exportClips, metadata, review]) {
+      expect(control.hasAttribute("disabled")).toBe(true);
+      expect(control.getAttribute("title")).toBe("Not available in this build yet.");
+    }
+    expect(screen.getByRole("tab", { name: "Matches" }).getAttribute("aria-selected")).toBe("true");
+
+    // Nothing is reached for: no export route and no review route exists yet.
+    await user.click(exportClips);
+    await user.click(metadata);
+    await user.click(review);
+    expect(server.requests).toHaveLength(1);
+    expect(screen.queryByText("Not available in this build yet.")).toBeNull();
+  });
+
+  it("opens the bracket picker as the desktop app's second window", async () => {
+    const user = userEvent.setup();
+    const open = vi.fn((): Window | null => null);
+    window.open = open;
+    const server = new TestServer();
+    await ready(server);
+
+    await user.click(tableRows()[0]);
+    await user.click(screen.getByRole("button", { name: "Open Bracket Picker…" }));
+
+    // The mockup's size, and the name as the target, so a second click focuses the same window.
+    expect(open).toHaveBeenCalledWith("/window/bracket-picker", "bracket-picker", "width=1180,height=700");
+    expect(server.requests).toHaveLength(1);
+  });
+
+  it("hands the picker to the shell bridge when the shell provides one", async () => {
+    const user = userEvent.setup();
+    const open = vi.fn();
+    window.open = open;
+    const openWindow = vi.fn();
+    window.tvhDesktop = { openWindow };
+    const server = new TestServer();
+    await ready(server);
+
+    await user.click(tableRows()[0]);
+    await user.click(screen.getByRole("button", { name: "Open Bracket Picker…" }));
+
+    // A native window is the shell's to make; the page never reaches for window.open as well.
+    expect(openWindow).toHaveBeenCalledWith("bracket-picker", undefined);
+    expect(open).not.toHaveBeenCalled();
+    expect(server.requests).toHaveLength(1);
   });
 });

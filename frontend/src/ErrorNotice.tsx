@@ -35,7 +35,7 @@ export function ErrorNotice({
         <code>{error.code}</code>
       </p>
       {showRetry ? (
-        <button type="button" className="button" onClick={onRetry}>
+        <button type="button" className="btn" onClick={onRetry}>
           Retry
         </button>
       ) : null}

@@ -4896,3 +4896,257 @@ Next packet and its exact read/write scope:
   candidates. It writes a bundle script, its own tests/distribution module, its own
   release.yml job, and the licensing note. It should not change what a wheel contains or what
   `tvh` prints.
+
+## Packet 13b — desktop window frame and VOD Editor reshape (2026-12-01)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet, read against its 2026-12-01 owner decision
+  and the approved windows in prototypes/desktop-mockups/mockups.html. This packet turns the web
+  shell into the desktop app's main window — a slim top bar with a three-mode switch and no page
+  banner — gives the app its secondary-window route family, and reshapes the packet 13a editor
+  into the mockup's VOD Editor (`#vod`). It changes no API, no schema and no Python file: the
+  screen asks the same eight commands of the same frozen project API and adds no request of its
+  own, because the three controls whose backends do not exist yet are drawn disabled instead.
+
+Current runtime/library versions:
+  Node v24.22.1 under the pinned engines field; React 19.3.1, Vite 8.3.8, @vitejs/plugin-react
+  6.3.0, Vitest 4.1.12, jsdom 27.4.0, TypeScript 5.9.3, @testing-library/react 16.3.3,
+  @testing-library/dom 10.4.2, @testing-library/user-event 14.6.10, @types/react and
+  @types/react-dom 19.3.0, @types/node 20.19.43. Python side, unmoved: CPython 3.13.5,
+  pytest 8.4.2, uvicorn 0.54.0. Every frontend command ran through the vendored offline runner
+  (python3 frontend/.offline-npm/run.py ci|run test|run typecheck|run build); package.json, the
+  lockfile, .npmrc, vite.config.ts, tsconfig.json, vitest.setup.ts and public/ were never opened
+  for edit. No dependency was added, removed or upgraded, and no native or service dependency is
+  needed: this is CSS, one route family and a `window.open` fallback. Internet is disabled and
+  nothing wanted it — in particular the mockup's Google Fonts link is deliberately not carried
+  over, and the font stacks are named so they fall back to what the machine already has.
+
+Packet/subpacket:
+  13b, the desktop-shaping half of the split packet 13, and the first screen packet to follow the
+  approved window mockups. It reshapes 13a's editor rather than replacing it, and it is the last
+  frontend packet that renders a placeholder where a legacy window has content: Overlay Control,
+  the Bracket Picker, the Upload Manager, Settings, the character picker, Match JSON, Recover
+  project and Match YouTube video all still show "Not available in this build yet.". Packet 12's
+  playback preparation, packet 15's export, packet 17's bracket service and packet 22's review are
+  still the backends those screens will lean on, and none of them is consumed here.
+
+Prerequisites and input commits:
+  Packets 00-04, 06-12, 14, 16-17, 19-20 and 22a at 9afd3ba ("Imported pinned source baseline"),
+  plus 13a and 23a as recorded above. No commit is made by this task: the owner reviews and
+  applies. Nothing under tekken_vod_helper/, tests/, prototypes/ or scripts/ changed, and
+  docs/full-stack-packets.md was not touched — the mockups are read as the design of record, not
+  edited.
+
+Test-contract commit and expected red result:
+  frontend/src/desktop.test.tsx (16 checks) is new, and the editor's seven new checks live in the
+  "the desktop window" block of frontend/src/features/editor/Editor.test.tsx. Red before the
+  implementation is a resolution failure rather than an assertion: `./windows` does not exist, so
+  vitest exits 1 on "Failed to resolve import", and with it present every mode-switch and
+  window-route check fails against packet 13a's five-link workspace nav and its single-column
+  editor. The 121 checks at HEAD (18 App, 17 client, 12 editor api, 74 editor) are not a new
+  contract but a frozen one: each keeps its title in its file, none is skipped or focused, and
+  only their roles, names and expected text moved with the structure — which the owner check
+  enforces by diffing the `it(...)` titles against HEAD.
+
+Implementation commit:
+  Applied by the owner, not by this task.
+
+What this packet adds:
+  - frontend/src/theme.css: the mockups' `:root` tokens under the same names and values (--bg,
+    --panel, --panel2, --raise, --line, --line2, --text, --muted, --dim, --accent #e8175d,
+    --accent-soft, --accent-line, --danger, --ok, --warn, --blue, --r, --r-sm) and the shared
+    component classes (.menubar, .mode, .card, .btn with .primary/.ghost/.danger/.icon, .input,
+    .tabs, .tablewrap with tr.sel, .pill, .kbd, .mono, .status, .dot, plus .row/.col/.grow and the
+    .l/.muted/.dim text helpers), imported once from main.tsx before styles.css. Dark only, with
+    no remote font or asset: each rule that the mockup draws on a `<b>` also covers the real
+    control that has to stand in for it, which is the one deliberate difference from the sheet.
+  - frontend/src/windows.ts: the six secondary windows as data — bracket-picker 1180x700,
+    settings 880x680, character-picker 640x560, match-json 880x620, recover-project 520x210 and
+    match-youtube-video 760x520, with the mockup's titles — plus the `/window/<name>` route
+    helpers, the `tvhDesktop` bridge type (openWindow only), and `openWindow(name, query?)`,
+    which prefers `window.tvhDesktop.openWindow` and otherwise calls `window.open` on
+    `/window/<name>` with the table's size and the name as the target, so a second call focuses
+    the window it opened first. No Electron code is in frontend/: the preload bridge is a later
+    packet's, and a page that has never seen one still works.
+  - frontend/src/App.tsx: the frame. A `<header className="menubar">` whose right-hand
+    `nav[aria-label=Modes]` holds exactly three modes in the mockup's order — Overlay (/live), VOD
+    Editor (/editor) and Upload (/upload) — with the current one carrying aria-current="page". The
+    page draws no File/Mode/Tools/Help menu (the shell owns them), no "Tekken VOD Helper" banner
+    and no link list; `document.title` is "KWTekken VOD Helper" in the main window and the window's
+    own title on a `/window/<name>` page. /export and /detection stay routable and show what they
+    showed before, simply not offered as modes, because export and boundary review live inside the
+    VOD Editor window. The pushState/popstate routing, the address correction, the
+    focus-follows-navigation rule and the modified-click hand-off are 13a's unchanged, because the
+    switch is a list of anchors and `navigate()` was never the nav's own code. A window page renders
+    its heading and placeholder at once: the startup read still runs (which is what gives a second
+    window its session) but nothing on the page is waiting for it.
+  - frontend/src/styles.css and features/editor/editor.css: rewritten on those tokens rather than
+    layered over the old look. The light palette, the `prefers-color-scheme` block and the `.button`
+    class are gone (ErrorNotice uses `.btn`), `body` no longer scrolls and the height chain runs
+    html → #root → .app → .workspace → the editor's two columns, so the window fills itself at the
+    mockup's sizes and only `.tablewrap` scrolls. Below 980px the columns stack and the page may
+    grow, which is the browser fallback the plan keeps, not the shipped shape.
+  - frontend/src/features/editor/Editor.tsx: the `#vod` layout over 13a's behaviour. Left column:
+    the 16:9 video, then a transport card (a timeline bar carrying one segment per match with the
+    selected one in --accent, a playhead, progress, and the whole clip's start and end times; then
+    previous match, −5s, Play/Pause as the primary button, +5s, next match, and the current time
+    over the duration in mono) and a marking card (Start Now, End Now, Insert New Match and Go To
+    Start, then the Start and End fields with Apply). Right column: the Matches and Boundary review
+    tabs, the Event field, one status line naming the video file, its duration and the match count,
+    the table as #, Start, End, Players and Characters with the selected row marked, the Selected
+    Match card (P1 and P2 player and character fields, Round, Notes, Open Bracket Picker…, Swap,
+    Apply Details) and, at the bottom, Export Clips and Generate Metadata Only. Nothing else moved:
+    the revision-carrying command path, the draft settle/rebase rules, the recovery prompt, the
+    conflict screen, the folder picker, the dirty flag, the beforeunload guard, the row keyboard and
+    the `VideoAdapter` seam are 13a's, and no new endpoint is called.
+  - Disabled rather than invented: Export Clips, Generate Metadata Only and the Boundary review tab
+    carry `disabled` and a title of "Not available in this build yet.", and none of them sends a
+    request — the editor's own check asserts the server hears exactly one request (the opening read)
+    after all three are clicked.
+  - frontend/src/desktop.test.tsx: the mode switch's three modes, their order and their
+    aria-current; a mode change that keeps the same mounted frame rather than reloading; keyboard
+    reach through skip link and switch; /export and /detection still answering by address with the
+    switch still at three; the main window's title and its persistence across a mode change; the
+    window table's six names, titles and sizes; every `/window/<name>` route drawing its own heading
+    and title with no mode switch and no banner; an unknown window name falling back to the main
+    window and correcting its address; `openWindow` using the bridge when one exists and
+    `window.open` with the table's size and target when it does not, including the query form and
+    the "no such window" case; and no element carrying an eyebrow, subtitle, tagline or caption
+    class on any screen this file can draw.
+  - The editor's new block adds: `formatPrecise` and its carry at a rounding boundary; that each
+    marking button's chip is a key the screen binds, and that pressing N, S and E does what the
+    button beside the chip does; Start Now at the playhead and a typed stamp reaching the service as
+    text, with an untouched Apply buying no revision and no copy; one timeline segment per match at
+    the right percentages, the selected segment tracking the selection, an open row running to the
+    end of what the screen knows, and the playhead following the clock; the three disabled controls
+    sending nothing; and Open Bracket Picker… reaching the shell bridge or the `window.open`
+    fallback with the mockup's size.
+
+Targeted/affected checks and results (all re-measured after the last edit):
+  - python3 frontend/.offline-npm/run.py run test -> 144 passed (5 files: 18 App, 17 client,
+    12 editor api, 81 editor, 16 desktop). All 121 checks that existed at HEAD still run under
+    their own titles; the 23 new ones are this packet's.
+  - python3 frontend/.offline-npm/run.py run typecheck -> clean, exit 0.
+  - python3 frontend/.offline-npm/run.py run build -> exit 0; dist/index.html 0.52 kB,
+    dist/assets/index-CJrj77wk.css 9.81 kB, dist/assets/index-BN6Oxw2R.js 253.58 kB, and
+    dist/build.json {"build_id":"web-86cd6a91f024"}. The built index.html keeps the local
+    /assets/kwtekken-icon-32.png tab icon and names no remote URL.
+  - TVH_FRONTEND_DIST=frontend/dist TVH_REQUIRE_FRONTEND_BUILD=1 python3 -m pytest -q -rs
+    tests/server/test_editor_contract.py -> 3 passed in 0.59s, no skip line.
+  - ... tests/server/test_frontend_build.py -> 7 passed in 0.46s, no skip line.
+  - The owner check's Python set (tests/services, tests/runtime, tests/server,
+    test_project_recovery, test_migration_fixtures, test_headless_imports, test_cut_receipt,
+    test_util, test_app_export_jobs, test_overlay_integration, test_overlay_history,
+    test_thumbnail_dual_character) with the real build exported -> 2142 passed, 1 skipped in
+    75.09s. No Python file changed in this packet, so that count is the tree's own; the one skip
+    is packet 09's recorded Windows-only job-object skip.
+  - Owner check _sandbox_checks/fullstack_packet13b_check.py (sha256
+    d078eb92c2c9bbb2b2321c42102069a517cd87d51b3ee46026f0d2a5b277f945 verified first, then exec'd)
+    -> FULLSTACK_PACKET13B_CHECK_PASSED.
+  - Scope, verified and not assumed: git status lists exactly fourteen paths — the three new
+    frontend/src files (theme.css, windows.ts, desktop.test.tsx), ten edited paths (index.html,
+    frontend/README.md, App.tsx, App.test.tsx, ErrorNotice.tsx, main.tsx, styles.css and the three
+    editor paths Editor.tsx, Editor.test.tsx and editor.css), and this ledger. Nothing is deleted,
+    no Python file is touched, and package.json and the lockfile are byte-identical to the
+    baseline.
+
+Manual platform evidence:
+  None claimed. The shape is verified against the mockup's markup and the DOM the tests read, not
+  against a running Electron window: this host has no display, and prototypes/electron-poc is out
+  of scope for the packet, so "the VOD Editor fills 1280x820 without a page scroll" is an
+  assertion about the CSS height chain rather than a screenshot. The owner check builds the
+  bundle and hands it to the real server, which is as far as the artifact is exercised here.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. The mockup's mode switch is a row of `<b>` elements. A switch that has to be keyboard
+     reachable, mark itself with aria-current and leave a modified click to the browser has to be
+     anchors, so the segments are `<a>` inside a `nav[aria-label=Modes]` and theme.css covers both.
+  2. `#vod` draws no title inside the window, because the title bar the shell owns says it. The
+     screen still needs a heading for the outline and for the focus that follows a navigation, so
+     the VOD Editor keeps its `<h2>` and the frame clips it out of sight rather than deleting it —
+     the same reason the skip link is off-screen instead of absent. The other four main-window
+     screens show theirs, which is what their mockups do.
+  3. The keyboard chips say what this screen binds, so a Start Now chip reads S, an End Now chip E
+     and Insert New Match N. `M` — the key 13a shipped for an insert — keeps working as an alias
+     rather than moving under the owner without a packet asking for it, and both are in the
+     shortcuts disclosure. Go To Start gets no chip, as in the mockup, because no key is bound.
+  4. Legacy's Clear end button has no place in `#vod`, and 13a's is gone: an emptied End field with
+     Apply sends the same `set_end` with `end: null`, which is the service's own "still running"
+     answer. The check that used to click Clear end now does that instead.
+  5. One Apply stands after two fields. A start and an end are two commands to a server with no
+     combined one, so Apply sends the start first and the end only once the start was accepted, and
+     only for a field the operator actually typed in — otherwise a click on Apply would buy a
+     revision and a recovery copy for a value the row already had.
+  6. A typed stamp is sent as text. `services/editing.py` owns timestamp parsing (`seconds`,
+     `MM:SS`, `HH:MM:SS`) and refuses before it writes; a client-side parser would be a second
+     opinion on a frozen contract, so a bad stamp is the server's `invalid_timestamp` shown as the
+     screen shows every other refusal.
+  7. `#vod` gives the two character boxes no visible label, so they are named for the screen reader
+     only (Character 1, Character 2) while P1, P2, Round and Notes take theirs from the text on the
+     screen. Naming a box "P1 character" would read better and match the mockup worse; the mockup
+     wins, with the ambiguity removed by the accessible name.
+  8. Legacy's Delete Match has no button in `#vod` — the mockup's Selected Match card stops at
+     Apply Details — but 13a's delete is behaviour this packet may not lose, so it stays as a
+     danger button at the end of that card's action row.
+  9. The file actions 13a needed (Open project…, Open video…, Save, and the folder picker under
+     them) have no home in `#vod` either, because in the desktop app they belong to the shell's
+     native File menu. That menu is the preload bridge's packet, not this one, and the recovery,
+     conflict and "asks where to put a project that has never been saved" paths all depend on those
+     controls, so they are a Project card at the foot of the left column for now. The follow-up
+     below moves them; nothing was dropped to keep the picture clean.
+ 10. Times are shown as the mockup shows them: whole seconds in the table and the bar's end labels
+     (`formatElapsed`, unchanged from 13a) and milliseconds in the readout and the two marking
+     fields (`formatPrecise`, new). Both are elapsed media time, never a wall clock.
+ 11. `/detection` is titled "Boundary review" so that the address says the thing the tab inside the
+     VOD Editor will say. It and `/export` keep their 13a content and their capability rule; only
+     the switch stopped offering them.
+ 12. `openWindow` with a name the table does not know opens nothing at all — there is no size or
+     title to ask for — while the *route* for such a name falls back to the main window exactly as
+     an unknown path does. The asymmetry is deliberate: one is a programming mistake, the other is
+     an address somebody typed.
+ 13. An Electron window has no URL bar to show, so a `/window/<name>` page is given no breadcrumb
+     back to the main window. Closing it is the shell's title bar's job, which is the same
+     follow-up as the bridge.
+
+Decisions or blockers:
+  1. No blocker.
+  2. The design system is a file the app owns, not a second copy of the prototype: theme.css is
+     the mockup's `:root` and component classes ported by name and value, and the mockups
+     themselves stay untouched under prototypes/. Anything the tokens make ambiguous — the mono
+     stack, the focus ring's colour — is read from them rather than restated.
+  3. A disabled control is the honest rendering of an unbuilt screen. Export Clips, Generate
+     Metadata Only and the review tab are `disabled` with a tooltip rather than live buttons that
+     would have to invent an endpoint, so no click can look like work that the server never heard
+     about.
+  4. The window table is data, not a switch inside each page: sizes, titles and headings live in
+     one module the routes, the fallback `window.open` and the tests all read, so the next packet
+     that fills a window edits content rather than rediscovering geometry.
+  5. No new page-level state: the frame adds routing and a title, the editor adds two timestamp
+     fields and a tab, and everything else the operator sees is still the envelope the server sent.
+
+Follow-ups:
+  1. The Electron shell's half of this frame: a preload that exposes `window.tvhDesktop.openWindow`,
+     real `BrowserWindow` creation per entry of `windows.ts` (the proof of concept still hard-codes
+     one bracket window at 900x700 pointed at /live), the native File/Mode/Tools/Help menus that
+     replace the Project card, and mode changes driven from the menu rather than the switch.
+  2. Overlay Control (/live), the start.gg Bracket Picker window, the Upload Manager (/upload),
+     Settings, the Character picker, Match JSON, Recover project and Match YouTube video: each is
+     now a route and a size, and each still says "Not available in this build yet.".
+  3. Export inside the VOD Editor: the Export Clips and Generate Metadata Only buttons and the
+     /export route wait on packets 14-15, after which the standalone route can go away.
+  4. Boundary review in the VOD Editor: the tab waits on 22b's proposal review API.
+  5. Playback preparation (packet 12) is still not consumed: the editor plays a granted file
+     directly, as 13a left it.
+  6. A display-backed check that the editor really fills 1280x820 with no page scroll, and that the
+     mockup's own screenshot and the built page agree.
+
+Next packet and its exact read/write scope:
+  The Overlay Control window (backlog 18 on top of 16's service), because the desktop app's front
+  door is the mode the shell opens it in and its mockup (#overlay) is the last approved design with
+  no route behind it. It reads prototypes/desktop-mockups/mockups.html#overlay, the legacy overlay
+  panel in tekken_vod_helper/app.py, the OBS and overlay services behind packets 16-17, the
+  `/api/v1/overlay*` routes as they exist, and this packet's `src/theme.css`, frame and window
+  table. It writes features/live/** with its own test file, replaces the /live placeholder, and
+  should not change the tokens, the window table, the routing rules or the editor. The preload
+  bridge and the shell's window creation are a separate, smaller packet of their own: they belong
+  to prototypes/electron-poc's successor, and no frontend file can complete them.
