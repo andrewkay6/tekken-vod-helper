@@ -1,0 +1,135 @@
+/* Overlay Control: the `#overlay` window, built from theme.css.
+
+  The shape is one column of cards under a status row, which is what the mockup draws at
+  920x800. Every colour, radius and control size comes from the tokens, so nothing here restates
+  the design system; the only rules below are the ones a component class cannot express — the
+  column's own height chain, the label gutter the mockup gives each field, and the score stepper,
+  which is `.score` in the sheet and has to cover the real buttons and inputs here.
+
+  The window never scrolls the page: `.live` takes the height the frame gives it and scrolls
+  inside itself. Below the desktop width the cards stack as they always did, since a browser is
+  still a supported fallback.
+*/
+
+.live {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 2px;
+}
+
+/* The mockup puts its two live indicators to the right of the window's title. */
+.live__status {
+  display: flex;
+  flex: none;
+  gap: 18px;
+  justify-content: flex-end;
+}
+
+.live__alerts {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.live .card {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.live__conflict {
+  background: rgba(229, 72, 77, 0.1);
+  border-color: rgba(229, 72, 77, 0.6);
+}
+
+/* A refused start is a fact the operator acts on, so it is not left in the muted range. */
+.live__warning {
+  color: #ff8a8d;
+  margin: 0;
+}
+
+/* The machine code stays readable without being the sentence an operator has to parse. */
+.live__code {
+  color: var(--muted);
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  margin-left: 6px;
+}
+
+.live__label {
+  width: 52px;
+}
+
+.live__actions {
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+/* The two character fields sit beside the player they belong to, as `#overlay` draws them. */
+.live__character {
+  width: 190px;
+}
+
+.live__port {
+  width: 84px;
+}
+
+/* ---- the score stepper --------------------------------------------------- */
+
+.live__score {
+  align-items: center;
+  border: 1px solid var(--line2);
+  border-radius: var(--r-sm);
+  display: flex;
+  flex: none;
+  height: 32px;
+  overflow: hidden;
+}
+
+.live__step {
+  align-items: center;
+  background: var(--raise);
+  border: 0;
+  color: var(--muted);
+  cursor: pointer;
+  display: flex;
+  font-family: inherit;
+  font-size: 14px;
+  height: 100%;
+  justify-content: center;
+  width: 28px;
+}
+
+.live__step:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.live__step:disabled {
+  color: var(--dim);
+  cursor: not-allowed;
+}
+
+.live__score-value {
+  background: none;
+  border: 0;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  height: 100%;
+  text-align: center;
+  width: 44px;
+}
+
+.live__score-value:disabled {
+  color: var(--dim);
+}
+
+.live__score-value:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent-soft);
+  outline: none;
+}

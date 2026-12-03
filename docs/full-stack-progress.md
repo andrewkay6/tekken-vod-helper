@@ -5776,3 +5776,211 @@ Next packet and its exact read/write scope:
   export placeholder in packet 04's shell, and its own feature flag if 15b needs one (it can
   read the routes instead). It must not change ``server/export_routes.py``'s check order, its
   snapshot shape, or ``services/exports.py``.
+
+## Packet 18b - Overlay Control screen (/live) (2026-12-02)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet, read against the approved window ``#overlay``
+  in prototypes/desktop-mockups/mockups.html and the routes packet 18a froze. This packet is
+  frontend-only: it replaces the packet 13b "Not available in this build yet." placeholder at
+  ``/live`` with the Overlay Control screen, built over packet 18a's HTTP surface with no new
+  endpoint, no new dependency and no Python change. The owner's packet text reassigned the number
+  18b to this screen; the ``/api/ws`` change event that packet 18a's "Next packet" line named as
+  18b is recorded below as a follow-up under its own number.
+
+Current runtime/library versions:
+  Node v24.22.1 under the pinned engines field; React 19.3.1, Vite 8.3.8, @vitejs/plugin-react
+  6.3.0, Vitest 4.1.12, jsdom 27.4.0, TypeScript 5.9.3, @testing-library/react 16.3.3,
+  @testing-library/dom 10.4.2, @testing-library/user-event 14.6.10, @types/react and
+  @types/react-dom 19.3.0, @types/node 20.19.43. Every frontend command ran through the vendored
+  offline runner (python3 frontend/.offline-npm/run.py ci|run test|run typecheck|run build);
+  package.json, the lockfile, .npmrc, vite.config.ts, tsconfig.json, vitest.setup.ts and public/
+  were never opened for edit. Nothing under tekken_vod_helper/, tests/, prototypes/, scripts/ or
+  docs/full-stack-packets.md changed. Internet is disabled and nothing wanted it: the screen
+  fetches only same-origin ``/api/v1`` routes, and the clipboard one check stubs is a jsdom object,
+  not a socket. dependency-report.json records state ready (Python 3.13, 30 wheels, 76 Debian
+  packages) and this packet needs nothing from it - there is no native or service dependency in
+  four TypeScript and CSS files.
+
+Packet/subpacket:
+  18b, the Overlay Control half of packet 18's frontend. It is the second screen packet over an
+  already-frozen API and the first to write a secret-adjacent form: it changes no contract, and its
+  own tests are the first frontend checks that assert what a request body must *not* contain.
+
+Prerequisites and input commits:
+  Packets 00-04, 06-17, 19-20, 22a, 23a, 13a-13b and 18a as recorded above. No commit is made by
+  this task: the owner reviews and applies.
+
+Test-contract commit and expected red result:
+  frontend/src/features/live/Live.test.tsx (37 checks) is new. Red before the implementation is a
+  resolution failure: ``./Live`` and ``./api`` do not exist, so vitest exits 1 on "Failed to
+  resolve import". The 144 checks at HEAD (18 App, 17 client, 12 editor api, 81 editor,
+  16 desktop) are a frozen contract, not a new one: every title stays in its file, none is skipped
+  or focused, and the owner check enforces that by diffing the ``it(...)`` titles against HEAD.
+  One body moved, and only because the packet made its premise false: App.test.tsx's "says a
+  workspace with no screen in this build is not available yet" no longer loops ``/live``, which is
+  now a screen rather than a placeholder. ``/upload`` and ``/detection`` still assert the
+  placeholder sentence, and the new file checks that ``/live`` no longer shows it.
+
+What this packet adds:
+  - frontend/src/features/live/api.ts: the packet 18a routes as types and one interface. Ten
+    exported response shapes mirror server/schemas.py field for field (``OverlayStatusView``, the
+    thirteen fields of ``OverlayStateView``, ``OverlayView``, ``OverlayAppliedView``,
+    ``OverlayLifecycleView``, ``CapturedMatchView``, ``OverlayCapturedView``, ``ObsSettingsView``,
+    ``ObsView``, ``ObsCheckView``) alongside the request documents, and ``LiveApi`` names the ten
+    calls the screen makes. ``HttpLiveApi`` is the only place a URL is written: ``GET``/``PUT
+    /api/v1/overlay``, ``POST .../start``, ``/stop``, ``/swap``, ``/reset-scores``, ``/capture``,
+    ``GET``/``PUT /api/v1/integrations/obs/settings`` and ``POST /api/v1/integrations/obs/check``.
+    Paths are relative to ``API_PREFIX``, so ``ApiClient`` keeps owning the ``/api/v1`` prefix and
+    ``CSRF_HEADER`` and nothing here names a token. ``saveObsSettings`` drops ``undefined`` keys
+    before sending, which is the mechanism behind "absent means keep". No type this module reads can
+    carry an OBS password, because the route answers with ``has_password``.
+  - frontend/src/features/live/Live.tsx: the ``#overlay`` window over those routes. A status row
+    with the mockup's two indicators; an "Overlay listener" card (running or stopped with its port,
+    the read-only browser-source address with a Copy button, Start and Stop each disabled when it
+    would be the no-op, and the refused-start code from ``status.error`` in a sentence of its own);
+    a "Scoreboard" card (Event for ``description``, Round for ``subtitle``, P1 and P2 name,
+    character and score stepper with a numeric field, then Apply & Publish, Swap Players, Reset
+    Scores, Capture Match and Open Bracket Picker...); and an "OBS WebSocket" card (host, port, the
+    three-state password field, Save OBS Settings, Test Connection, and the line OBS answered
+    with). Every write carries the revision this screen read and adopts the revision the answer
+    carried; a publish, swap or reset re-adopts the normalized snapshot the service published
+    instead of the text it sent, so the form always shows what the overlay will show. One write at a
+    time: a second click while a request is in flight is refused locally rather than arriving as a
+    409 this screen caused. The Bracket Picker opens through ``openWindow("bracket-picker")``, so
+    the shell bridge wins and a browser falls back to the window table's size.
+  - frontend/src/features/live/live.css: the window's own rules on the theme tokens - the column
+    that scrolls inside itself, the mockup's 52px label gutter, and the score stepper, which is
+    ``.score`` in the sheet and has to cover real buttons here. It restates no token.
+  - frontend/src/styles.css: ``.workspace__panel--live``, the same removal of the panel's own card
+    chrome packet 13b added for the editor, because Overlay Control brings its own cards.
+  - frontend/src/App.tsx: ``liveApi?: LiveApi``, optional for packet 13b's reason - a shell test
+    with no live client says nothing about the live screen - and the ``live`` workspace becomes
+    ``built`` with a placeholder, exactly as ``editor`` was. main.tsx passes ``new HttpLiveApi(client)``
+    to the one ``ApiClient``, so the overlay writes share the session and CSRF token the shell
+    already read. Routing, the mode switch, the title rule, the focus rule and the ``/window/*``
+    table are untouched.
+  - The secrets and refusals the packet asks for, each measured: an OBS password is never read back,
+    never re-rendered and never left in a field after a save; a blank password field sends no
+    ``password`` key, and clearing is a separate deliberate action that sends ``""``; ``PUT
+    /overlay`` re-sends the five fields this window does not draw (the two countries, the two teams,
+    the font, the accent and the opacity) from the last read, because a snapshot sent without them
+    would reset them to the service's defaults; a ``422 save_path_required`` is an explanation that
+    names the VOD Editor and offers a reload; a ``409 revision_conflict`` is a card whose only
+    action is "Reload Overlay Control", and every write is refused until the reload lands; any other
+    failure is packet 02's ``ErrorNotice`` with the server's own message and code.
+
+Targeted/affected checks and results (all re-measured after the last edit):
+  - python3 frontend/.offline-npm/run.py run test -> 181 passed (6 files: 18 App, 17 client,
+    12 editor api, 81 editor, 16 desktop, 37 live). All 144 checks that existed at HEAD still run
+    under their own titles; the 37 new ones are this packet's.
+  - python3 frontend/.offline-npm/run.py run typecheck -> clean, exit 0.
+  - python3 frontend/.offline-npm/run.py run build -> exit 0; dist/index.html 0.52 kB,
+    dist/assets/index-C0_NadPG.css 11.30 kB, dist/assets/index-D-lReFPA.js 268.74 kB, and
+    dist/build.json {"build_id":"web-e9ef7e273ed2"}. The built index.html still names only the local
+    /assets/kwtekken-icon-32.png tab icon.
+  - The owner check _sandbox_checks/fullstack_packet18b_check.py (sha256
+    3b63770db8027a66e92c4ca012c91af7f12a4fb5330986dcc69d4f46c4ec9c52 verified first, then exec'd)
+    -> FULLSTACK_PACKET18B_CHECK_PASSED. Its own run of the Python fixed set with the fresh build
+    exported -> 2317 passed, 1 skipped in 87.20s; tests/server/test_frontend_build.py -> 7 passed;
+    tests/server/test_editor_contract.py -> 3 passed; neither with a skip line. The one skip is
+    packet 09's recorded Windows-only job-object skip.
+  - What the 37 new checks cover: both reads on open and the revision the next write carries; a
+    refused start shown as the retryable status it is rather than as a failure; start and stop
+    leaving the revision where it was; the copy path with and without a clipboard the browser will
+    hand over; publish of the whole snapshot including the five undrawn fields, and the adopted
+    normalized answer; a snapshot the service refuses; the steppers touching no route; swap with the
+    characters crossing; reset; capture with the answer's clock source and OBS line; the Bracket
+    Picker through the bridge and through ``window.open``; OBS save offering only what changed,
+    offering nothing when nothing did, sending a typed password once, keeping a saved one across a
+    port edit, clearing only when asked, refusing a port that is not a number, and a check with OBS
+    closed answered as a status and not an error; a moved project refusing the writes until reload;
+    the no-project answer both on load and on write; two overlapping writes admitting one; and the
+    routes reached over the real ``ApiClient``, where the assertions are the URL, the method and the
+    ``X-TVH-CSRF`` header a read must not carry and a write must.
+  - Scope, verified and not assumed: git status lists exactly nine paths - four new files under
+    frontend/src/features/live/, four edited paths (App.tsx, App.test.tsx, main.tsx, styles.css) and
+    this ledger. Nothing is deleted, no Python file is touched, and package.json and the lockfile are
+    byte-identical to the baseline.
+
+Manual platform evidence:
+  None claimed. The layout is verified against the mockup's markup and the DOM the tests read, not
+  against a running Electron window: this host has no display. The owner still has to point a real
+  OBS browser source at the copied address and watch a real scoreboard change, because the checks
+  drive a model of the routes and a fake clipboard, and the published snapshot's own rendering is
+  packet 16's page rather than this screen's.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. Two pieces of ``#overlay`` are deliberately not drawn: the "Match JSON..." button and the "VOD
+     History" card. The first opens the match-json window, which is still a placeholder in this
+     build with no row of its own to hand over, and the second needs a history count that packet 18a
+     answers no route for. ``POST /api/v1/overlay/capture`` *is* the mockup's "Save Current Overlay
+     as VOD Match", and it is drawn as "Capture Match" in the scoreboard's own action row so the one
+     thing that card can do is not hidden behind a count it cannot read.
+  2. The mockup's ``Ctrl B`` chip on "Open Bracket Picker..." is left off, because this screen binds
+     no keys at all. A chip would advertise a binding that does not exist, which is what packet
+     13b's rule on the editor's chips forbids. Keyboard bindings for the live panel are a follow-up.
+  3. The Event field is the mockup's "Title" row: the packet names the control by what it holds
+     (tournament/event text) and the overlay model calls it ``description``, while the mockup names
+     it by where it appears. "Round" is kept verbatim for ``subtitle``. The word "subtitle" appears
+     in no class name, which is both the owner's no-caption rule and the reason the field is labelled
+     "Round" rather than by its payload name.
+  4. Capture reads the published scoreboard, not the draft. ``capture_match`` takes its players,
+     round and scoreline from ``state.overlay``, so an unpublished edit in this form is not what the
+     row holds. The button sits beside "Apply & Publish" rather than carrying the mockup's longer
+     label, so the two clicks stay honest about what each does. The notice names the clock the
+     service used and repeats OBS's own line, because a start timed from somewhere else is
+     otherwise unreadable.
+  5. Nothing is watched for. The header's two indicators and the listener card report what this
+     screen read and what its own writes answered: there is no push channel yet, so a change made in
+     another window is discovered by a refused write (gap 8's reload card) rather than shown live.
+     That is packet 18a's ``/api/ws`` follow-up, and this screen takes it without changing its shape.
+  6. The mode is not gated behind a project. Packet 18a's follow-up 6 asked the owner to decide
+     whether Overlay Control is presented only once a project is saved; this packet presents it
+     always and answers ``422 save_path_required`` with an explanation and a reload, because the
+     shell has no capability flag to gate it on (18a's gap 2) and hiding the mode the mockup puts
+     first is a bigger decision than a screen packet should take. The other answer is one line in
+     ``App.tsx``'s ``WORKSPACES`` table if the owner wants it.
+  7. The port is shown as the answer gives it and never as an input. ``OverlayStatusView.port`` is
+     packet 16's fixed 1337, and the operator setting packet 16 recorded as the way out of a busy
+     port does not exist yet, so "free the port and start again" is the only advice this screen can
+     honestly give.
+  8. One revision drives both halves of the screen. The overlay card and the OBS card are different
+     paths over the same workspace revision, so an OBS settings save moves the revision a scoreboard
+     publish is about to write against. The tests pin the behaviour - each answer's revision is the
+     one the next write carries - and the screen's own serial guard means it cannot do this to
+     itself. Packet 18a's residual race with packet 09's project routes is unchanged and is not this
+     packet's to close.
+
+Decisions or blockers:
+  1. No blocker. Every route the packet text names exists, under the paths packet 18a actually
+     registered (``/integrations/obs/settings`` and ``/integrations/obs/check``, as the handoff
+     notes).
+  2. The screen sends no field it was not given. Rather than inventing inputs for the countries,
+     teams, font, accent and opacity, it re-sends them from the last read, which is the difference
+     between a PUT of the scoreboard and a PUT of half of it.
+  3. ``navigator.clipboard`` is feature-detected, not assumed: a refused or absent clipboard is a
+     sentence telling the operator to select and copy, and the address itself is a read-only input,
+     so the copy affordance never becomes the only way to read the URL.
+
+Follow-ups:
+  1. The Bracket Picker window (mockup ``#bracket``), over the ``/integrations/startgg`` routes
+     packet 18a froze - the window 18b's "Open Bracket Picker..." button exists to feed.
+  2. The overlay ``/api/ws`` change event (packet 18a's follow-up 3), which is what turns this
+     screen's indicators from a report of its own traffic into a live view of the scoreboard.
+  3. A route for the overlay history count and the match JSON editor, which are gap 1's two absent
+     pieces of ``#overlay`` - neither is inventable from the paths packet 18a registered.
+  4. Keyboard bindings for the live panel, if the owner wants the mockup's ``Ctrl B`` for real
+     (gap 2), and an overlay port setting, which is gap 7's missing input.
+  5. A character picker affordance beside the two character fields: they are plain text inputs
+     today, where ``#overlay`` draws a portrait and a dropdown, and that window is a later packet's.
+
+Next packet and its exact read/write scope:
+  Packet 19b - the start.gg Bracket Picker window (mockup ``#bracket``): it reads ``GET
+  /api/v1/integrations/startgg/tournaments``, ``GET .../sets``, ``POST .../select`` and ``POST
+  .../apply-overlay`` as packet 18a froze them, writes a feature directory of its own plus its
+  tests, and changes no Python file. Packet 18b leaves that button calling
+  ``openWindow("bracket-picker")`` against the placeholder window page, which is the shape packet
+  13b's window table already provides. The owner may instead take the ``/api/ws`` change event
+  (follow-up 2) first: it is a server packet and touches none of this screen's files beyond the
+  effect that would consume it.

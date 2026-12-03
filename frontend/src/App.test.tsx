@@ -319,8 +319,9 @@ describe("capabilities", () => {
   it("says a workspace with no screen in this build is not available yet", async () => {
     await renderReady(fakeClient());
 
+    // `/live` is Overlay Control's own screen from packet 18b, so it is not in this list;
+    // the shell only says "not available" where no screen has been built at all.
     for (const [path, heading] of [
-      ["/live", "Overlay Control"],
       ["/upload", "Upload Manager"],
       ["/detection", "Boundary review"],
     ] as const) {

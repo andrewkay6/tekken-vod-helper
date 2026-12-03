@@ -4,6 +4,8 @@ import { ApiError, type Capabilities, type Health, type ProjectFeatures, type Se
 import { ErrorNotice } from "./ErrorNotice";
 import { Editor } from "./features/editor/Editor";
 import type { EditorApi } from "./features/editor/api";
+import { Live } from "./features/live/Live";
+import type { LiveApi } from "./features/live/api";
 import { type DesktopWindow, windowForPath } from "./windows";
 
 /** Every screen the main window can be, including its startup states. */
@@ -25,6 +27,11 @@ export interface AppProps {
    * left there, which is what makes a shell test that has no editor say nothing about one.
    */
   editorApi?: EditorApi;
+  /**
+   * The Overlay Control API, for the same reason as `editorApi`: a shell test that has no live
+   * client says nothing about the live screen, and the live screen's tests own that contract.
+   */
+  liveApi?: LiveApi;
 }
 
 /** One screen of the main window. */
@@ -58,8 +65,8 @@ const WORKSPACES: readonly Workspace[] = [
     heading: "Overlay Control",
     mode: "Overlay",
     feature: null,
-    built: false,
-    placeholder: "",
+    built: true,
+    placeholder: "The overlay control panel will appear here.",
     headingHidden: false,
   },
   {
@@ -179,7 +186,7 @@ function unavailable(error: unknown): Startup {
   return { kind: "error", error: apiError };
 }
 
-export function App({ client, editorApi }: AppProps) {
+export function App({ client, editorApi, liveApi }: AppProps) {
   const [startup, setStartup] = useState<Startup>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [path, setPath] = useState<string>(() => normalizePath(window.location.pathname));
@@ -323,6 +330,14 @@ export function App({ client, editorApi }: AppProps) {
     workspace.id === "editor" && editorApi !== undefined && startup.features.project
       ? renderEditor(editorApi)
       : null;
+  const live = workspace.id === "live" && liveApi !== undefined ? renderLive(liveApi) : null;
+  const screen = editor ?? live;
+  const panelClass =
+    editor !== null
+      ? "workspace__panel workspace__panel--editor"
+      : live !== null
+        ? "workspace__panel workspace__panel--live"
+        : "workspace__panel";
 
   return (
     <div className="app">
@@ -346,10 +361,7 @@ export function App({ client, editorApi }: AppProps) {
         </nav>
       </header>
       <main className="workspace" id="tvh-main" tabIndex={-1}>
-        <section
-          className={editor === null ? "workspace__panel" : "workspace__panel workspace__panel--editor"}
-          aria-labelledby={`workspace-${workspace.id}`}
-        >
+        <section className={panelClass} aria-labelledby={`workspace-${workspace.id}`}>
           <h2
             className={
               workspace.headingHidden
@@ -362,7 +374,7 @@ export function App({ client, editorApi }: AppProps) {
           >
             {workspace.heading}
           </h2>
-          {editor ?? (
+          {screen ?? (
             <p className="workspace__body">{showPlaceholder ? workspace.placeholder : NOT_AVAILABLE}</p>
           )}
         </section>
@@ -392,4 +404,9 @@ function DesktopWindowPage({ entry }: { entry: DesktopWindow }) {
 /** The editor keeps the shell's own panel, so it adds no landmark and no second heading. */
 function renderEditor(editorApi: EditorApi): ReactNode {
   return <Editor api={editorApi} />;
+}
+
+/** Overlay Control keeps the shell's heading too: the window is titled, the screen is not. */
+function renderLive(liveApi: LiveApi): ReactNode {
+  return <Live api={liveApi} />;
 }
