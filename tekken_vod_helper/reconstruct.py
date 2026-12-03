@@ -406,6 +406,7 @@ class RenderJob:
     hwaccel: bool = True                # hardware decode of the inputs
     quality: Optional[int] = None       # videotoolbox_hevc constant quality (-q:v), default 65
     scaler: str = "lanczos"             # game upscale: lanczos/bicubic on the CPU, or "vt" (VideoToolbox GPU)
+    prio_speed: bool = False            # VideoToolbox: favour encoder throughput over compression effort
     audio: bool = True                  # False: video only (parallel segments; audio is added by mux_command)
 
 
@@ -468,6 +469,8 @@ def render_command(job: RenderJob, ffmpeg: str = "ffmpeg") -> List[str]:
     encoder = list(ENCODERS[job.encoder])
     if job.quality is not None and "-q:v" in encoder:
         encoder[encoder.index("-q:v") + 1] = str(int(job.quality))
+    if job.prio_speed and job.encoder.startswith("videotoolbox"):
+        encoder += ["-prio_speed", "1"]
     cmd += encoder + ([] if gpu_only else ["-pix_fmt", "yuv420p"]) + ["-r", "60000/1001"] + audio_codec
     cmd += ["-movflags", "+faststart", job.output]
     return cmd

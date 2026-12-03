@@ -112,7 +112,7 @@ def validate(job: dict, root: Path, check_files=True) -> dict:
     if not isinstance(job, dict):
         raise JobError("job must be a JSON object")
     allowed = {"id", "kind", "clean", "camera", "main", "timeline", "output", "encoder", "quality", "mic_gain_db",
-               "mic_track", "camera_offset", "main_offset", "start", "duration", "camera_size", "note", "decode", "scaler", "segments"}
+               "mic_track", "camera_offset", "main_offset", "start", "duration", "camera_size", "note", "decode", "scaler", "segments", "prio_speed"}
     unknown = set(job) - allowed
     if unknown:
         raise JobError("unknown fields: {}".format(", ".join(sorted(unknown))))
@@ -125,6 +125,8 @@ def validate(job: dict, root: Path, check_files=True) -> dict:
     out.setdefault("encoder", "videotoolbox_hevc")
     if out["encoder"] not in ENCODERS:
         raise JobError("encoder must be one of {}".format(", ".join(ENCODERS)))
+    if not isinstance(out.get("prio_speed", False), bool):
+        raise JobError("prio_speed must be true or false")
     if not (isinstance(out.get("segments", 1), int) and 1 <= out.get("segments", 1) <= 8):
         raise JobError("segments must be an integer 1-8")
     if out.get("scaler", "lanczos") not in ("lanczos", "bicubic", "bilinear", "vt"):
@@ -259,7 +261,8 @@ class Worker:
                       camera_size=camera_size, camera_offset=job.get("camera_offset", 0.05),
                       main=job.get("_main"), main_offset=job.get("main_offset", 0.083),
                       mic_track=job.get("mic_track", 1), mic_gain_db=job.get("mic_gain_db"),
-                      encoder=encoder, quality=job.get("quality"), scaler=job.get("scaler", "lanczos"))
+                      encoder=encoder, quality=job.get("quality"), scaler=job.get("scaler", "lanczos"),
+                      prio_speed=job.get("prio_speed", False))
         segments = job.get("segments", 1)
         if segments > 1:
             self.render_segments(job, common, segments, start, duration, final, partial, folder, status, log,
@@ -268,13 +271,8 @@ class Worker:
             status.update(output=str(final), output_bytes=final.stat().st_size)
             return
         for hw in passes:
-            render = rc.RenderJob(clean_game=clean, camera=job.get("_camera"), overlay=overlay, output=str(partial),
-                                  camera_size=camera_size, camera_offset=job.get("camera_offset", 0.05),
-                                  main=job.get("_main"), main_offset=job.get("main_offset", 0.083),
-                                  mic_track=job.get("mic_track", 1), mic_gain_db=job.get("mic_gain_db"),
-                                  encoder=encoder, duration=job.get("duration"), start=job.get("start", 0.0),
-                                  hwaccel=hw, quality=job.get("quality"),
-                                  scaler=job.get("scaler", "lanczos"))
+            render = rc.RenderJob(output=str(partial), duration=job.get("duration"), start=start, hwaccel=hw,
+                                  **common)
             cmd = rc.render_command(render, ffmpeg=self.cfg["ffmpeg"])
             status.update(stage="render", decode="hardware" if hw else "software")
             if self.ffmpeg([cmd], folder, status, log, duration, watch_stall=hw):
