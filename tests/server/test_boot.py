@@ -664,6 +664,18 @@ def test_the_only_routes_are_health_and_the_static_build(data_dir, static_dir):
         "/api/v1/project/save",
         "/api/v1/session",
         "/api/v1/session/bootstrap",
+        # Packet 21a: the upload review queue, its local writes, the channel read that matches
+        # it, the confirmation a submission needs, and one submission job's per-row outcome.
+        "/api/v1/uploads",
+        "/api/v1/uploads/jobs/{job_id}/result",
+        "/api/v1/uploads/load",
+        "/api/v1/uploads/preview",
+        "/api/v1/uploads/revert",
+        "/api/v1/uploads/rows/{upload_id}",
+        "/api/v1/uploads/rows/{upload_id}/match",
+        "/api/v1/uploads/save",
+        "/api/v1/uploads/submit",
+        "/api/v1/uploads/videos",
         "/assets",
     ]
     health_routes = [r for r in app.routes if r.path == "/api/v1/health"]

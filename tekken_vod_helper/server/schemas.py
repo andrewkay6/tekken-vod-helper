@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -1183,4 +1184,457 @@ class ExportResultView(BaseModel):
     skipped: list[ExportSkippedClip]
     manifest: ExportManifestView
     incomplete: ExportIncompleteView
+    error: JobError | None
+
+
+# --------------------------------------------------------------- packet 21a: upload review
+
+
+class UploadVideoSnapshot(BaseModel):
+    """One channel video, as this API accepts and describes it.
+
+    The request direction carries only what automatic matching reads (``video_id``, ``title``,
+    and optionally a bare ``video_file`` name for the export-ID-in-filename rule); a directory
+    or a host path in ``video_file`` is reduced to its last component, because a name is
+    evidence about a clip and a path is a fact about the machine the server runs on. The
+    response direction adds the provider status fields the review screen shows beside a title.
+    ``thumbnail_url`` is the provider's own public thumbnail address, never a local one.
+    """
+
+    video_id: str = Field(min_length=1, max_length=64)
+    title: str = ""
+    description: str = ""
+    tags: list[str] | str = []
+    privacy_status: str = ""
+    upload_status: str = ""
+    processing_status: str = ""
+    published_at: str = ""
+    channel_title: str = ""
+    thumbnail_url: str = ""
+    video_file: str = ""
+
+    @field_validator("video_file")
+    @classmethod
+    def _base_video_file(cls, value: str) -> str:
+        """Keep the last path component of a clip name, however the caller spelled it."""
+        text = str(value or "").strip()
+        if not text:
+            return ""
+        for candidate in (PureWindowsPath(text), PurePosixPath(text)):
+            try:
+                name = candidate.name
+            except (ValueError, IndexError):
+                continue
+            if name:
+                return name
+        return ""
+
+
+class UploadLoadRequest(BaseModel):
+    """Load one export's upload manifest, by grant.
+
+    ``grant_id`` is the only way to name a folder here, for packet 03's reason: a browser-side
+    path is not a location this server agreed it may read. ``videos`` carries a video list the
+    caller already holds (the Match YouTube Video window keeps one), and ``fetch_videos`` asks
+    this server to read the channel itself instead. Both a list and ``fetch_videos`` is refused:
+    two answers to "which videos?" is a question this server does not settle by precedence.
+    """
+
+    grant_id: str = Field(min_length=1)
+    videos: list[UploadVideoSnapshot] | None = None
+    fetch_videos: bool = False
+
+
+class UploadVideosRequest(BaseModel):
+    """Refresh the channel's recent videos and re-run automatic matching.
+
+    ``max_results`` is bounded by the provider at 50. Playlists come back with the videos
+    because the two are read by the same screen in the same breath, and a second round trip to
+    list them would be a second provider call for nothing.
+    """
+
+    max_results: int = Field(default=50, ge=1, le=50)
+    include_playlists: bool = True
+
+
+class UploadMatchRequest(BaseModel):
+    """Assign or clear the one video a row is.
+
+    ``video_id`` omitted or empty clears the row's confirmed pairing, which returns it to
+    automatic matching; a value assigns it, and is refused if that video is already confirmed
+    against a different row.
+    """
+
+    expected_revision: int
+    video_id: str | None = None
+
+
+class UploadDefaultsRequest(BaseModel):
+    """The submission-wide choices a row falls back to.
+
+    ``null`` means "unset, so the review service's own per-row default applies" -- including
+    the legacy rule that a matched row with export metadata is treated as public rather than
+    demoted to the ``private`` its sidecar says. An empty ``playlist_id`` clears the choice.
+    """
+
+    visibility: Literal["private", "unlisted", "public"] | None = None
+    playlist_id: str | None = None
+
+
+class UploadRowEditRequest(BaseModel):
+    """Stage one row's edits, and/or the submission defaults. In memory only.
+
+    Every field is optional and an omitted field is left alone; ``thumbnail_choice`` and
+    ``thumbnail_grant_id`` are the two shapes of one intent and are refused together, as are
+    row edits sent to the ``_defaults`` address, which owns no row. Nothing here can reach
+    YouTube: a staged edit is a fact about this workspace until ``save`` writes the local file
+    or ``preview`` puts the value in front of the operator to confirm.
+    """
+
+    expected_revision: int
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] | str | None = None
+    visibility: Literal["private", "unlisted", "public"] | None = None
+    playlist_id: str | None = None
+    thumbnail_choice: Literal["keep", "clear", "export"] | None = None
+    thumbnail_grant_id: str | None = Field(default=None, min_length=1)
+    defaults: UploadDefaultsRequest | None = None
+
+
+class UploadSaveRequest(BaseModel):
+    """Write the staged edits to the local files.
+
+    ``upload_ids`` narrows the save to named rows; omitted, every dirty row is written. The
+    rows are independent files, so a row that cannot be written is reported and its
+    neighbours are still saved.
+    """
+
+    expected_revision: int
+    upload_ids: list[str] | None = None
+
+
+class UploadRevertRequest(BaseModel):
+    """Throw away staged edits, per row or everywhere. Writes nothing anywhere."""
+
+    expected_revision: int
+    upload_ids: list[str] | None = None
+
+
+class UploadPreviewRequest(BaseModel):
+    """Ask for the exact payload a submission would send.
+
+    ``upload_ids`` narrows the preview to named rows; omitted, every row that can be submitted
+    is included. A preview is a confirmation of one payload at one revision, so it changes no
+    state and asks no question of the provider.
+    """
+
+    expected_revision: int
+    upload_ids: list[str] | None = None
+
+
+class UploadSubmitRequest(BaseModel):
+    """Submit the preview that was just reviewed.
+
+    There is no payload on this request, deliberately: what gets submitted is the document the
+    ``preview_id`` was minted for, and a body that could carry different rows is how a
+    confirmation stops meaning the thing it confirmed.
+    """
+
+    preview_id: str = Field(min_length=1, max_length=128)
+    expected_revision: int
+
+
+class UploadManifestView(BaseModel):
+    """The loaded manifest, named and never located."""
+
+    grant_id: str
+    name: str
+    export_name: str | None
+    upload_directory: str
+    entries: int
+    videos_provided: int
+
+
+class UploadPlaylistView(BaseModel):
+    """One of the channel's playlists, as a dropdown needs it."""
+
+    playlist_id: str
+    title: str
+
+
+class UploadYouTubeStatusView(BaseModel):
+    """What the provider says about the matched video, and nothing else.
+
+    ``upload_status``/``processing_status`` decide whether a metadata update will stick, which
+    is why the review screen shows them beside a title; ``thumbnail_url`` is the provider's
+    public address for the video's current thumbnail.
+    """
+
+    upload_status: str
+    processing_status: str
+    privacy_status: str
+    published_at: str
+    channel_title: str
+    thumbnail_url: str
+
+
+class UploadYouTubeView(BaseModel):
+    """What this application can currently ask of YouTube.
+
+    Two booleans and a provider kind: whether an OAuth client is stored, whether a channel is
+    authorized, and which credential provider answered. Never a token, a client id, a secret or
+    the file a provider keeps them in.
+    """
+
+    client_configured: bool
+    authorized: bool
+    provider_kind: str
+    videos_loaded: bool
+    video_count: int
+    playlists: list[UploadPlaylistView]
+
+
+class UploadDefaultsView(BaseModel):
+    """The submission-wide choices, with the selected playlist's title beside its id."""
+
+    visibility: str | None
+    playlist_id: str | None
+    playlist_name: str | None
+
+
+class UploadMetadataView(BaseModel):
+    """One view of one row's metadata, in the shape a submission sends.
+
+    ``thumbnail_name`` is the base name of the file a thumbnail update would upload and
+    ``has_thumbnail`` says whether there is one at all: the path itself belongs to the export
+    folder and is not this response's to repeat.
+    """
+
+    title: str
+    description: str
+    tags: list[str]
+    visibility: str
+    thumbnail_name: str | None
+    has_thumbnail: bool
+    playlist_id: str | None
+    playlist_name: str | None
+
+
+class UploadRowView(BaseModel):
+    """One export row: how it matched, what is staged, and what would be sent.
+
+    ``match_status`` is the screen's one-word answer (``matched``, ``ambiguous``,
+    ``unmatched``, or ``unassigned`` for a row the manifest never gave an export ID);
+    ``addressable`` says whether ``upload_id`` can be used in a path at all, which a row
+    without an ID cannot. ``pending``, ``saved``, ``live`` and ``effective`` are the four
+    views the Upload Manager puts side by side: what is staged, what the local file says, what
+    the channel says, and what a submission would send. ``blockers`` names why a row is not
+    submittable, in the same vocabulary every route refuses by.
+    """
+
+    upload_id: str
+    addressable: bool
+    clip_name: str | None
+    folder_name: str | None
+    match_status: Literal["matched", "ambiguous", "unmatched", "unassigned"]
+    matched_video_id: str
+    saved_video_id: str
+    match_method: str
+    ambiguous: bool
+    ambiguity_reason: str
+    ambiguity_detail: str
+    candidates: list[str]
+    dirty: bool
+    saved_locally: bool
+    reverted: bool
+    pending: dict[str, Any]
+    saved: UploadMetadataView
+    live: UploadMetadataView | None
+    effective: UploadMetadataView
+    video: UploadYouTubeStatusView | None
+    submittable: bool
+    blockers: list[str]
+
+
+class UploadCountsView(BaseModel):
+    """The row arithmetic the queue summary shows."""
+
+    rows: int
+    matched: int
+    ambiguous: int
+    unmatched: int
+    dirty: int
+    submittable: int
+
+
+class UploadReviewView(BaseModel):
+    """The whole upload review session as this server holds it.
+
+    One answer for both screens: the Upload Manager reads the rows and the queue summary, and
+    the Match YouTube Video window reads the same rows against the same video list. ``revision``
+    is what every mutation here has to name, and a reload of a different manifest starts again
+    at 1 for packet 09's reason -- revision 1 of one export is not revision 40 of another.
+    """
+
+    revision: int
+    loaded: bool
+    manifest: UploadManifestView | None
+    youtube: UploadYouTubeView
+    defaults: UploadDefaultsView
+    counts: UploadCountsView
+    rows: list[UploadRowView]
+
+
+class UploadSaveRowResult(BaseModel):
+    """One row's local save: written, or refused with the review service's own code."""
+
+    upload_id: str
+    saved: bool
+    code: str
+    message: str
+
+
+class UploadMutationView(BaseModel):
+    """What an accepted mutation now holds: the rows, the counts, the new revision.
+
+    Every writing route answers with the state it produced rather than a bare acknowledgement,
+    which is packet 09's rule and the reason a screen never has to guess whether its own edit
+    is in the copy it is showing.
+    """
+
+    revision: int
+    counts: UploadCountsView
+    rows: list[UploadRowView]
+    results: list[UploadSaveRowResult] = Field(default_factory=list)
+
+
+class UploadRevertView(BaseModel):
+    """Which rows were reverted and what is left staged."""
+
+    revision: int
+    reverted: list[str]
+    counts: UploadCountsView
+    rows: list[UploadRowView]
+
+
+class UploadPreviewRow(BaseModel):
+    """One row exactly as a submission would send it.
+
+    The value the operator is being asked to confirm is the value that goes out: the resolved
+    title, description, tags, visibility, thumbnail and playlist, with the local thumbnail
+    reduced to its base name.
+    """
+
+    upload_id: str
+    video_id: str
+    clip_name: str | None
+    title: str
+    description: str
+    tags: list[str]
+    visibility: str
+    thumbnail_name: str | None
+    has_thumbnail: bool
+    playlist_id: str | None
+    playlist_name: str | None
+
+
+class UploadPreviewView(BaseModel):
+    """A confirmation: the payload, the revision it was read at, and its handle.
+
+    ``preview_id`` is a capability, not a label: it is minted here, held only in this process,
+    spent by the first submission that names it, and bound to ``payload_sha256`` -- the digest
+    of the exact payload below. ``expires_at`` is the deadline after which it is refused.
+    """
+
+    preview_id: str
+    revision: int
+    expires_at: float
+    payload_sha256: str
+    row_count: int
+    warnings: list[str]
+    rows: list[UploadPreviewRow]
+
+
+class UploadSubmissionStepView(BaseModel):
+    """One outside call one row made.
+
+    ``kind`` names the call (``metadata``, ``thumbnail`` or ``playlist``) and ``status`` says
+    what became of it: ``deduplicated`` means the video was already in that playlist or that
+    this submission already added it, so nothing was sent and nothing failed.
+    """
+
+    kind: Literal["metadata", "thumbnail", "playlist"]
+    status: Literal[
+        "succeeded", "failed", "uncertain", "skipped", "deduplicated"
+    ]
+    retryable: bool
+    code: str
+    detail: str
+
+
+class UploadSubmissionRowView(BaseModel):
+    """One row's outcome, and whether asking again is a good idea.
+
+    ``uncertain`` is the answer that matters most and the reason it is not folded into
+    ``failed``: the call left this process and its outcome is unknown, so a blind retry can
+    double-apply a description or a playlist entry. The row is still retryable, but the screen
+    has to say the word ``uncertain`` rather than offering a quiet "try again".
+    """
+
+    upload_id: str
+    video_id: str
+    title: str
+    status: Literal["succeeded", "failed", "uncertain", "not_started"]
+    retryable: bool
+    code: str
+    detail: str
+    steps: list[UploadSubmissionStepView]
+    thumbnail_name: str | None = None
+    playlist_id: str | None = None
+
+
+class UploadSubmissionCountsView(BaseModel):
+    """The one arithmetic the result route and a retry decision both need."""
+
+    rows: int
+    succeeded: int
+    failed: int
+    uncertain: int
+    not_started: int
+    retryable: int
+
+
+class UploadSubmissionBasedOn(BaseModel):
+    """What a submission was confirmed against.
+
+    ``payload_sha256`` is the digest the preview minted, so an operator comparing two runs can
+    tell a retry of the same payload from a re-review of a changed one.
+    """
+
+    revision: int
+    payload_sha256: str
+    manifest_name: str | None
+
+
+class UploadSubmissionResultView(BaseModel):
+    """One submission job's per-row outcome, answered the same way at every stage.
+
+    ``status`` is this packet's reading of the lane and the rows together: ``running`` until
+    the job is terminal, then ``complete`` (every row succeeded), ``partial`` (some rows did
+    not), ``failed`` (nothing was applied or the job itself failed), ``cancelled`` or
+    ``interrupted``. A job that applied nine of ten rows is ``partial`` and not ``failed``,
+    because the nine are on YouTube and saying otherwise would invite an operator to redo them.
+    """
+
+    job_id: str
+    state: Literal[
+        "queued", "running", "succeeded", "failed", "cancelled", "interrupted"
+    ]
+    status: Literal[
+        "running", "complete", "partial", "failed", "cancelled", "interrupted"
+    ]
+    based_on: UploadSubmissionBasedOn
+    counts: UploadSubmissionCountsView
+    rows: list[UploadSubmissionRowView]
     error: JobError | None

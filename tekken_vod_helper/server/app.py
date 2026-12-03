@@ -69,6 +69,12 @@ from .security import (
     require_loopback_host,
     require_session,
 )
+from .upload_routes import (
+    UploadService,
+    YouTubeReadClient,
+    YouTubeWriteClient,
+    add_upload_routes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +141,7 @@ class ServerSettings:
     """The injected runtime paths and identity of one application instance.
 
     ``credential_provider`` is an ``InitVar`` pseudo-field rather than a sixth field, and
-    so are the six wiring seams below it: each is accepted by the constructor and readable
+    so are the eight wiring seams below it: each is accepted by the constructor and readable
     on the instance like any other setting, but ``dataclasses.fields()`` keeps naming
     exactly the five fields packets 02 and 03 froze, which is what
     :mod:`tekken_vod_helper.server.integration_routes` and the two route inventories depend
@@ -144,11 +150,12 @@ class ServerSettings:
     one, and a factory object is not serialisable into a response).
 
     They exist for one reason: the overlay listener binds a real socket on a real port,
-    start.gg is a real network call, and an export is FFmpeg over the operator's own
-    recording. A test suite that drives those routes must not bind the port every OBS scene
-    on the machine is pointed at, reach the provider, or cut a clip. Each seam defaults to
-    the production class or function, so an application built with no injection behaves
-    exactly as the desktop app always did.
+    start.gg is a real network call, an export is FFmpeg over the operator's own recording,
+    and an upload review reads and writes a public YouTube channel. A test suite that drives
+    those routes must not bind the port every OBS scene on the machine is pointed at, reach
+    the provider, cut a clip, or update a video. Each seam defaults to the production class
+    or function, so an application built with no injection behaves exactly as the desktop app
+    always did.
     """
 
     data_dir: Path
@@ -163,6 +170,12 @@ class ServerSettings:
     startgg_sets_fetcher: InitVar[Callable[[str, str], list[Any]] | None] = None
     export_media: InitVar[ExportMedia | None] = None
     export_executor: InitVar[Callable[[JobContext], None] | None] = None
+    youtube_client_factory: InitVar[Callable[[CredentialStore], YouTubeReadClient] | None] = (
+        None
+    )
+    youtube_uploader_factory: InitVar[
+        Callable[[CredentialStore], YouTubeWriteClient] | None
+    ] = None
 
     def __post_init__(
         self,
@@ -173,6 +186,8 @@ class ServerSettings:
         startgg_sets_fetcher: Callable[[str, str], list[Any]] | None,
         export_media: ExportMedia | None,
         export_executor: Callable[[JobContext], None] | None,
+        youtube_client_factory: Callable[[CredentialStore], YouTubeReadClient] | None,
+        youtube_uploader_factory: Callable[[CredentialStore], YouTubeWriteClient] | None,
     ) -> None:
         # Frozen, so the assignment has to bypass ``__setattr__``; this is the documented
         # way an InitVar keeps a value the application reads back off the settings.
@@ -185,6 +200,8 @@ class ServerSettings:
         object.__setattr__(self, "startgg_sets_fetcher", startgg_sets_fetcher)
         object.__setattr__(self, "export_media", export_media)
         object.__setattr__(self, "export_executor", export_executor)
+        object.__setattr__(self, "youtube_client_factory", youtube_client_factory)
+        object.__setattr__(self, "youtube_uploader_factory", youtube_uploader_factory)
 
 
 class _CleanupRegistry:
@@ -617,6 +634,24 @@ def create_app(settings: ServerSettings) -> FastAPI:
     app.state.credentials = credentials
     app.state.youtube_auth = YouTubeAuthorizer(credentials)
 
+    # Packet 21a: the upload review lane and its YouTube submission job, over the same data
+    # directory, the same grant policy, the same credential store and the same job lane as
+    # everything else. The two provider seams arrive on the settings because a channel read and
+    # a metadata write are both network calls against a public account: an application built
+    # with no injection talks to YouTube exactly as the desktop app always did, and one built by
+    # a test never reaches it at all. The executor is registered inside the service
+    # constructor's call to ``register`` here for the reason packets 22a and 15a state -- a route
+    # must not be the only way a job can ever run.
+    uploads = UploadService(
+        jobs,
+        app.state.file_grants,
+        data_dir,
+        credentials,
+        read_client_factory=settings.youtube_client_factory,
+        write_client_factory=settings.youtube_uploader_factory,
+    )
+    app.state.upload = uploads
+
     # Packet 18a: the live half. One overlay listener and one bracket view per application,
     # both built over the injected seams so a test of those routes binds no socket on 1337
     # and reaches no provider. Constructing the service binds nothing -- the listener starts
@@ -661,6 +696,7 @@ def create_app(settings: ServerSettings) -> FastAPI:
     add_export_routes(app)
     add_integration_routes(app)
     add_live_routes(app)
+    add_upload_routes(app)
 
     app.add_exception_handler(StarletteHTTPException, _http_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)

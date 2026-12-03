@@ -7055,3 +7055,319 @@ Next packet and its exact read/write scope:
   complete on both halves: the VOD Editor now starts, watches and stops every job its own screen can
   ask for, and the only controls left in it that promise nothing are the ones with no route behind
   them.
+
+## Packet 21a - Upload review and YouTube submission HTTP routes (2026-12-03)
+
+Current architecture revision:
+  docs/full-stack-plan.md and docs/full-stack-packets.md, unchanged by this packet. Packet 19's
+  ``services/upload_review.py`` and packet 20's ``services/credentials.py`` /
+  ``services/youtube_auth.py`` now have an HTTP door: the Upload Manager and Match YouTube Video
+  screens can load an export's upload queue, pair its rows with channel videos, stage and save
+  metadata edits locally, and - only through an explicit preview confirmation - submit those edits
+  to YouTube on packet 10's job lane. What is still not implemented is everything in front of it:
+  no screen calls these ten routes yet (that is 21b), and no test here reaches the network.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux), pytest 8.4.2, fastapi 0.165.0, starlette 1.10.0, pydantic 2.14.4 - the
+  same set packets 15a and 22a recorded, re-read live rather than cited. ``server/upload_routes.py``
+  imports stdlib (contextlib, hashlib, json, secrets, threading, time, dataclasses, pathlib,
+  typing), the legacy ``youtube_client``, runtime.jobs, services.credentials, services.detection
+  (for ``redact_text`` only), services.exports (for the two manifest-name constants), services.files
+  and services.upload_review, plus the server layer it translates. ``server/app.py`` gains two
+  wiring seams and one attach; ``server/schemas.py`` gains models. No requirements file was touched
+  and no new dependency is needed. ``dependency-report.json`` is not inside this repository snapshot
+  (packets 09, 12, 15a and 22a cite the recorded environment at ../job-logs/dependency-report.json);
+  this packet asks for nothing packets 19 and 20 did not already need. **Internet is disabled and
+  nothing in this packet wants it**: the channel read and the three channel writes both sit behind
+  injected factories, so every test here fakes them.
+
+Packet/subpacket:
+  21a, the backend half of packet 21 as the handoff splits it. 21b (the frontend Upload Manager at
+  ``/upload`` and the Match YouTube Video window at ``/window/match-youtube-video``) is not started
+  and no frontend file was touched.
+
+Prerequisites and input commits:
+  Packets 02, 03, 06, 07, 08, 09, 10, 11, 12, 13a/13b/13c, 14, 15a, 16, 17, 18a/18b/18c, 19, 20,
+  22a/22b and 23a at 2ae2967 ("Imported pinned source baseline"). No commit is made by this task:
+  the owner reviews and applies.
+
+Test-contract commit and expected red result:
+  tests/server/test_upload_routes.py - 144 checks, all running, none skipped. Red before
+  implementation was ``ModuleNotFoundError: No module named
+  'tekken_vod_helper.server.upload_routes'``. The two route inventories were already red from the
+  first registered route (their exact-route-set assertions enumerate every path), which is the
+  inventory change this packet is allowed to make and nothing else is.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - server/upload_routes.py:
+    ``UploadWorkspace`` (the in-memory review session behind an ``RLock``, with the revision every
+    mutation has to name, the submission-wide visibility/playlist defaults, the per-row playlist
+    choices, and the staged-edit/revert replay that lets a channel refresh keep what the operator
+    typed);
+    ``SubmissionPreview`` + ``PreviewStore`` (the server-held confirmations: unguessable id, the
+    exact payload rows, the SHA-256 that binds them, the revision they were read at, a 900 s
+    deadline, single use, bounded to the newest 50);
+    ``UploadSubmissionService`` (the ``youtube_submit`` lane family: snapshot building under the
+    lane's own size cap, the per-row run, the outcome record, and the result view);
+    ``UploadService`` (workspace + previews + lane + the two provider seams, attached as
+    ``app.state.upload``);
+    ``YouTubeReadClient`` / ``YouTubeWriteClient`` and their provider-backed defaults
+    (``ProviderYouTubeReadClient`` / ``ProviderYouTubeWriteClient``) over packet 20's store;
+    ``UploadApiError``, ``UploadWriteError`` and ``_classify`` (a transport failure is
+    ``uncertain``, an HTTP 4xx answer is a known refusal, and neither repeats the provider's text);
+    ``add_upload_routes``, which registers the ten routes and the two handlers this packet owns.
+  - Routes and their answers:
+    ``GET /api/v1/uploads`` -> 200 ``UploadReviewView``;
+    ``POST /api/v1/uploads/load`` -> 200 ``UploadReviewView``, 422 ``upload_video_source_conflict``,
+    422 ``upload_grant_not_directory``, 404 ``manifest_not_found``, 422 ``manifest_invalid``,
+    409 ``youtube_not_connected``, 502 ``youtube_request_failed``/``youtube_unreachable``;
+    ``POST /api/v1/uploads/videos`` -> 200 ``UploadReviewView``, 409 ``upload_not_loaded``,
+    409 ``youtube_not_connected``, the same two 502s;
+    ``POST /api/v1/uploads/rows/{upload_id}/match`` -> 200 ``UploadMutationView``, 404
+    ``row_not_found``, 422 ``invalid_metadata``, 409 ``ambiguous_match``;
+    ``PUT /api/v1/uploads/rows/{upload_id}`` -> 200 ``UploadMutationView``, 422
+    ``upload_edit_empty`` / ``upload_thumbnail_conflict`` / ``upload_defaults_address`` /
+    ``upload_thumbnail_not_file``, 404 ``row_not_found`` / ``grant_not_found``;
+    ``POST /api/v1/uploads/save`` -> 200 ``UploadMutationView`` (with ``results``), and 500
+    ``save_failed`` reported per row inside ``results``;
+    ``POST /api/v1/uploads/revert`` -> 200 ``UploadRevertView``, 404 ``row_not_found``;
+    ``POST /api/v1/uploads/preview`` -> 200 ``UploadPreviewView``, 422 ``upload_preview_empty`` /
+    ``upload_row_not_submittable``, 404 ``row_not_found``;
+    ``POST /api/v1/uploads/submit`` -> 202 ``JobView`` (packet 10's shape, via
+    ``job_routes.job_view``), 404 ``preview_not_found``, 422 ``preview_expired`` /
+    ``preview_consumed``, 409 ``preview_stale`` / ``revision_conflict`` / ``job_conflict`` (with
+    ``details.active_job_id``) / ``youtube_not_connected``, 413 ``upload_snapshot_too_large``;
+    ``GET /api/v1/uploads/jobs/{job_id}/result`` -> 200 ``UploadSubmissionResultView`` for a job
+    of this kind in any state, 404 ``job_not_found`` for a malformed id, an unknown id or a job of
+    another kind.
+    All ten carry ``require_session``, so the eight unsafe methods also demand the CSRF header.
+    Every ``expected_revision`` mutation can also answer packet 09's 409 ``revision_conflict`` with
+    ``details.current_revision``.
+  - The job's own vocabulary: kind ``youtube_submit``; phases ``preparing``, ``submitting``,
+    ``done``; the artifact handle ``upload:result.json``; the per-row steps ``metadata``,
+    ``thumbnail``, ``playlist`` with outcomes ``succeeded``/``failed``/``uncertain``/``skipped``/
+    ``deduplicated``; the row statuses ``succeeded``/``failed``/``uncertain``/``not_started``; the
+    result statuses ``running``/``complete``/``partial``/``failed``/``cancelled``/``interrupted``;
+    the codes ``youtube_not_connected``, ``youtube_request_refused``, ``youtube_request_failed``,
+    ``youtube_write_unconfirmed``; and the outcome record at
+    ``<data_dir>/upload_submit/<job_id>/result.json``.
+  - server/schemas.py (purely additive, and every response field set is pinned by a test):
+    ``UploadVideoSnapshot`` {video_id, title, description, tags, privacy_status, upload_status,
+    processing_status, published_at, channel_title, thumbnail_url, video_file} (a ``video_file``
+    arrives reduced to its last component);
+    ``UploadLoadRequest`` {grant_id, videos=None, fetch_videos=False};
+    ``UploadVideosRequest`` {max_results=50 (1..50), include_playlists=True};
+    ``UploadMatchRequest`` {expected_revision, video_id=None};
+    ``UploadDefaultsRequest`` {visibility=private|unlisted|public|None, playlist_id=None};
+    ``UploadRowEditRequest`` {expected_revision, title, description, tags, visibility, playlist_id,
+    thumbnail_choice=clear|export, thumbnail_grant_id, defaults};
+    ``UploadSaveRequest`` {expected_revision, upload_ids=None};
+    ``UploadRevertRequest`` {expected_revision, upload_ids=None};
+    ``UploadPreviewRequest`` {expected_revision, upload_ids=None};
+    ``UploadSubmitRequest`` {preview_id, expected_revision};
+    ``UploadManifestView`` {grant_id, name, export_name, upload_directory, entries,
+    videos_provided};
+    ``UploadPlaylistView`` {playlist_id, title};
+    ``UploadYouTubeStatusView`` {upload_status, processing_status, privacy_status, published_at,
+    channel_title, thumbnail_url};
+    ``UploadYouTubeView`` {client_configured, authorized, provider_kind, videos_loaded,
+    video_count, playlists};
+    ``UploadDefaultsView`` {visibility, playlist_id, playlist_name};
+    ``UploadMetadataView`` {title, description, tags, visibility, thumbnail_name, has_thumbnail,
+    playlist_id, playlist_name};
+    ``UploadRowView`` {upload_id, addressable, clip_name, folder_name, match_status,
+    matched_video_id, saved_video_id, match_method, ambiguous, ambiguity_reason, ambiguity_detail,
+    candidates, dirty, saved_locally, reverted, pending, saved, live, effective, video,
+    submittable, blockers};
+    ``UploadCountsView`` {rows, matched, ambiguous, unmatched, dirty, submittable};
+    ``UploadReviewView`` {revision, loaded, manifest, youtube, defaults, counts, rows};
+    ``UploadSaveRowResult`` {upload_id, saved, code, message};
+    ``UploadMutationView`` {revision, counts, rows, results};
+    ``UploadRevertView`` {revision, reverted, counts, rows};
+    ``UploadPreviewRow`` {upload_id, video_id, clip_name, title, description, tags, visibility,
+    thumbnail_name, has_thumbnail, playlist_id, playlist_name};
+    ``UploadPreviewView`` {preview_id, revision, expires_at, payload_sha256, row_count, warnings,
+    rows};
+    ``UploadSubmissionStepView`` {kind, status, retryable, code, detail};
+    ``UploadSubmissionRowView`` {upload_id, video_id, title, status, retryable, code, detail,
+    steps, thumbnail_name, playlist_id};
+    ``UploadSubmissionCountsView`` {rows, succeeded, failed, uncertain, not_started, retryable};
+    ``UploadSubmissionBasedOn`` {revision, payload_sha256, manifest_name};
+    ``UploadSubmissionResultView`` {job_id, state, status, based_on, counts, rows, error}.
+  - server/app.py: two more ``InitVar`` seams on ``ServerSettings`` - ``youtube_client_factory``
+    (the channel reads) and ``youtube_uploader_factory`` (the three submission writes) - the eighth
+    and ninth of the wiring pseudo-fields for packet 20's reason, so ``dataclasses.fields()`` still
+    names exactly the five frozen ones; and the service itself, built over the same data directory,
+    grant policy, credential store and job lane as everything else, registered on the lane in the
+    factory rather than from a route, and attached as ``app.state.upload``.
+
+Route inventories:
+  tests/server/test_boot.py and tests/server/test_access.py were changed only where they enumerate
+  registered routes: the sorted list and the exact-route set gained the ten ``/api/v1/uploads``
+  paths, and the set gained the ten method asserts (GET on the queue and on the submission result,
+  PUT on the row, POST on the other seven). No line was removed, no assertion was relaxed, and
+  ``test_no_feature_route_or_path_addressed_reader_is_registered`` and
+  ``test_no_feature_routes_or_docs_endpoints_are_registered`` pass untouched. This is the same
+  inventory-only change packets 06, 09, 15a, 18a and 22a recorded. ``ProjectFeatures`` and
+  ``GET /api/v1/capabilities`` were not touched: these routes are gated by the session, not by a
+  new flag.
+
+Verification:
+  - python3 -m pytest -q -p no:cacheprovider tests/server/test_upload_routes.py -> 144 passed,
+    none skipped (``-rs`` shows no skip line).
+  - python3 -m pytest -q -p no:cacheprovider tests/server/test_access.py tests/server/test_boot.py
+    tests/server/test_upload_routes.py -> 612 passed.
+  - The owner check's fixed set -> 2530 passed, 8 skipped, no error, in 103s. The same command on
+    the untouched baseline is 2386 passed, 8 skipped, so this packet's own file is the whole
+    144-test difference and it changed no existing test's count. The 8 skips are pre-existing and
+    environmental: 1 in ``tests/runtime/test_processes.py`` (packet 11's Windows job-object tests,
+    skipped on Linux) and 7 in ``tests/server/test_frontend_build.py`` (skipped because
+    ``TVH_FRONTEND_DIST`` is not set).
+  - The owner check argv, with the sha256 of ``_sandbox_checks/fullstack_packet21a_check.py``
+    verified first (4312a2a447f34add96dbcb1534b1bad4fb7a2c3579204b97d7387e445753ca26, as the brief
+    records) and then exec'd. Its scope, no-deletions, frozen-file and route-inventory assertions
+    pass, both of its pytest steps pass, and it prints ``FULLSTACK_PACKET21A_CHECK_PASSED``, exit 0.
+  - Scope, verified and not assumed: ``git status --porcelain --untracked-files=all`` lists exactly
+    ``tekken_vod_helper/server/{app,schemas,upload_routes}.py``,
+    ``tests/server/{test_upload_routes,test_access,test_boot}.py`` and this ledger - the whole
+    allowlist and nothing outside it. services/, runtime/, models.py, the legacy app, every
+    frontend file and every other existing test are untouched, and nothing was deleted.
+  - Zero-YouTube-write, as evidence rather than intent: the read seam and the write seam are two
+    objects with two call lists, and the packet's end-to-end local test (load, match, edit, save,
+    edit, revert, preview, refresh) asserts the write list is still empty. The writes are not
+    reachable from a route handler at all - only ``UploadSubmissionService.run`` builds a write
+    client.
+  - No test sleeps, waits on a socket, reaches FFmpeg, a model or the network. The one
+    cancellation-in-flight check parks on the write seam's own ``on_call`` hook and asks for the
+    cancellation between rows, so it needs no thread and no timeout.
+
+Manual check still required of the owner:
+  1. One real submission against a throwaway private video: preview, submit, and confirm in
+     YouTube Studio that the title, description, tags and visibility moved, that a thumbnail the
+     API refuses is reported at the ``thumbnail`` step and not as a lost row, and that a playlist
+     entry the channel already has comes back ``deduplicated`` rather than ``failed``. Every test
+     here fakes the provider, so nothing in this packet proves the real client's shapes still match.
+  2. A real OAuth account with more than 50 recent uploads, to confirm the default
+     ``max_results`` window is wide enough for the matching operators actually need - the packet
+     cannot measure a window it never reads.
+  3. An authorization removed between preview and submit: the route refuses with
+     ``youtube_not_connected`` and leaves no job behind, which only a live credential store can
+     confirm.
+
+Baseline exceptions (unchanged/new):
+  - Resolved by this snapshot, and recorded because the first attempt at this packet failed on it
+    and only on it: ``tests/server/test_editor_contract.py`` pins packet 13a's
+    ``frontend/src/features/editor/__fixtures__/timeline-session.json``, and the first copy carried
+    no ``frontend/`` tree, so that module failed at *collection* and the check's fixed-set step
+    never finished. This snapshot carries it: the fixed set is green at 2386 passed, 8 skipped
+    *before* implementation, and the check runs end to end - 2530 passed and 8 skipped with this
+    packet's 144 in them, then the route file's own 144, then
+    ``FULLSTACK_PACKET21A_CHECK_PASSED``. No file in the allowlist changed to get there.
+  - Unchanged: the tkinter availability rule for the legacy app tests, packet 11's Windows-only
+    job-object skips, the ``TVH_FRONTEND_DIST`` skips, and the boundary-suite collection errors
+    packets 04 and 22a recorded for the frozen corpora this snapshot does not carry (the owner
+    check does not run them).
+  - New: none. No skip, xfail or changed expectation was introduced anywhere.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. The submission-wide defaults ride on ``PUT /api/v1/uploads/rows/{upload_id}``. The frozen
+     route list gives that one PUT both the row edits and the "default visibility/playlist
+     updates", so ``_defaults`` is the address that owns no row: row fields sent there are refused
+     with 422 ``upload_defaults_address`` rather than silently dropped. A later packet that may
+     widen the route list should give the defaults their own path.
+  2. A preview is built from a row's *effective* metadata, so an operator may confirm staged edits
+     without saving them first. Legacy refuses until the queue is saved locally; this packet's
+     contract instead says the payload a confirmation reviews is the payload that goes out, and
+     saving stays available for the operator who wants the files to agree with the channel. 21b
+     should keep showing the unsaved marker rather than re-adding the refusal.
+  3. Confirmed pairings are not persisted to ``video_matches.json``. The legacy screen wrote that
+     file beside the manifest on every match and every submit; the frozen contract names only
+     ``save`` as a writer ("save pending local edits to the manifest on disk"), so a clear is done
+     by rebuilding the session without that pairing and nothing else is written. A reload of the
+     same export therefore re-runs automatic matching and loses manual pairings. Writing that file,
+     ideally as a ``services/upload_review.py`` call so it lives beside the matching rules that
+     depend on it, is follow-up 2.
+  4. ``thumbnail_choice`` and ``thumbnail_grant_id`` are the only ways to name a thumbnail, for
+     packet 03's reason: a browser-side string is not a path this server may open. ``clear`` stages
+     no image, ``export`` stages the row's own sidecar image, and a granted file wins over both -
+     and the two shapes together are refused rather than ordered by precedence.
+  5. Rows are saved one at a time instead of through ``save_all_locally``, because that call stops
+     at the first unwritable row while the answer this route gives is per row: on a network share
+     the rows that did write are a fact the operator has to see beside the one that did not.
+  6. A lane conflict hands the confirmation back unspent; every other refusal does not. The
+     workspace has not changed and neither has the operator's answer, so making somebody re-read a
+     payload because a detection is running would be a refusal with nothing behind it. A submitted
+     confirmation is spent even when the job later fails, because failed rows are retried with a
+     fresh preview by design - a retry of an old confirmation could not be refused for drift.
+  7. A job that applied some rows and was refused on others ends ``succeeded`` on the lane and
+     ``partial`` on this route: the lane's state describes the run, the rows are the outcome. Only
+     an account-level refusal - where no further row could go out either - fails the job, and then
+     the rows it never reached are ``not_started``.
+  8. ``uncertain`` is decided by the transport, not by the provider's prose: a ``YouTubeApiError``
+     naming an HTTP 4xx is a known refusal (and not retryable), and anything that left this process
+     without an answer - a timeout, a reset, an ``OSError`` from the thumbnail read - is
+     ``youtube_write_unconfirmed`` and retryable. A seam that raises something unrecognised is
+     treated as uncertain too, because the conservative reading of a write you cannot classify is
+     that it may have landed.
+  9. Titles, descriptions and tags are answered exactly as typed, including any path-shaped text
+     inside them, because they are the operator's own text and a confirmation screen that rewrote
+     them would not be confirming anything. Every *location this packet introduced* is reduced to a
+     base name, and every provider and filesystem error is fixed text run through
+     ``services.detection.redact_text``.
+  10. The playlist catalogue only exists after a channel read, so a playlist chosen before
+     ``POST /uploads/videos`` is answered with its id and ``playlist_name: null``. The id is still
+     honoured in the payload; inventing a title for something never read would be worse.
+  11. A no-op edit spends no revision. The review service already drops a value equal to the row's
+     baseline, and the workspace records the row's resulting pending map verbatim, so restating a
+     title neither bumps the revision nor invalidates a confirmation. Rebuilding the session after a
+     clear or a refresh replays that map, which is what keeps typed text alive across a channel
+     read; ``saved_locally`` is widened by the workspace for the same reason, because a row this
+     server wrote to disk stays written even though the rebuilt session no longer remembers it.
+  12. The lane object lives in ``server/upload_routes.py``, not in ``services/``, for the same
+     reason packets 22a and 15a recorded theirs: this packet's limits freeze ``services/``, and the
+     split is otherwise the same one - the service knows the lane and the seams, the routes know the
+     checks and the shapes.
+  13. Nothing outside the allowlist moved: no service, runtime, model, legacy module, frontend file
+     or requirements file changed, nothing was deleted, and the only existing tests touched are the
+     two route inventories, additively.
+
+Decisions or blockers:
+  None. No open question blocks 21b, and nothing here needs an owner ruling to be usable - gap 3
+  (pairing persistence) and gap 2 (preview before save) are choices the packet text left open, each
+  reported with the consequence an operator would notice.
+
+Follow-ups:
+  1. Packet 21b - the Upload Manager (``/upload``) and the Match YouTube Video window
+     (``/window/match-youtube-video``): the queue table and its pending/saved/live comparison, the
+     per-row editor against the staged-edit route, the local save and revert buttons, the
+     ambiguity picker, the channel video list, the playlist and visibility dropdowns fed by
+     ``POST /uploads/videos``, the review screen that shows a preview payload before it is spent,
+     and the per-row result list with its ``uncertain`` wording and its retry.
+  2. Persisting confirmed pairings to ``video_matches.json`` beside the manifest (gap 3), ideally
+     as a ``services/upload_review.py`` call so the write and its "one video, one row" rule live
+     beside the matching rules that depend on them.
+  3. The real-account smoke this packet cannot run (manual check 1), and the >50-upload matching
+     window question (manual check 2).
+  4. A description cap, or content-addressed payloads: the snapshot limit is the lane's 256 KiB and
+     a queue of long descriptions is refused with ``upload_snapshot_too_large`` naming both
+     numbers. Packet 15a recorded the same ceiling for the same reason; here it is likelier to be
+     reached, because a description is the biggest text the payload carries.
+  5. If a YouTube submission should be able to run beside an export or a detection, that is packet
+     10's lane decision (one active row per kind, or a queue), not something to widen in a route.
+  6. The preview-before-save question (gap 2) and the defaults address (gap 1) are both worth one
+     line from the plan owner before 21b builds on them.
+
+Next packet and its exact read/write scope:
+  Packet 21b - the Upload Manager and the Match YouTube Video window. Reads this entry, the ten
+  routes and their codes, ``UploadReviewView``/``UploadMutationView``/``UploadRevertView``/
+  ``UploadPreviewView``/``UploadSubmissionResultView`` and their field names, packet 10's job, log,
+  cancel and list routes over a job of kind ``youtube_submit``, packet 20's credential routes for
+  the "connect YouTube" affordance, packet 13b's window frame and packet 04's shell and
+  pending-work rules. Writes ``frontend/src/features/upload/`` (or the two windows' own
+  directories) with their tests, the matching placeholder in packet 04's shell, and packet 13c's
+  window registry for ``/window/match-youtube-video``. It must not change
+  ``server/upload_routes.py``'s check order, its preview-binding rules or its snapshot shape, and it
+  must not change ``services/upload_review.py``.

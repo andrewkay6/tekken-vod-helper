@@ -507,6 +507,18 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
         "/api/v1/integrations/youtube/authorize/complete",
         "/api/v1/integrations/youtube/callback",
         "/api/v1/integrations/youtube/client",
+        # Packet 21a: the upload review queue, the reads and writes it takes to review it
+        # locally, the confirmation a submission needs, and one submission job's outcome.
+        "/api/v1/uploads",
+        "/api/v1/uploads/load",
+        "/api/v1/uploads/videos",
+        "/api/v1/uploads/rows/{upload_id}/match",
+        "/api/v1/uploads/rows/{upload_id}",
+        "/api/v1/uploads/save",
+        "/api/v1/uploads/revert",
+        "/api/v1/uploads/preview",
+        "/api/v1/uploads/submit",
+        "/api/v1/uploads/jobs/{job_id}/result",
         "/assets",
     }
     assert routes["/api/v1/session"] == ["GET"]
@@ -562,6 +574,19 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
     assert routes["/api/v1/integrations/startgg/select"] == ["POST"]
     assert routes["/api/v1/integrations/startgg/apply-overlay"] == ["POST"]
     assert routes["/api/v1/integrations/startgg/apply-match"] == ["POST"]
+    # Packet 21a: the queue and one submission's outcome are reads; the eight ways to move that
+    # session -- six local writes, one channel read, one confirmed submission -- are one unsafe
+    # method each, and the row itself is edited by PUT rather than POST.
+    assert routes["/api/v1/uploads"] == ["GET"]
+    assert routes["/api/v1/uploads/load"] == ["POST"]
+    assert routes["/api/v1/uploads/videos"] == ["POST"]
+    assert routes["/api/v1/uploads/rows/{upload_id}/match"] == ["POST"]
+    assert routes["/api/v1/uploads/rows/{upload_id}"] == ["PUT"]
+    assert routes["/api/v1/uploads/save"] == ["POST"]
+    assert routes["/api/v1/uploads/revert"] == ["POST"]
+    assert routes["/api/v1/uploads/preview"] == ["POST"]
+    assert routes["/api/v1/uploads/submit"] == ["POST"]
+    assert routes["/api/v1/uploads/jobs/{job_id}/result"] == ["GET"]
 
 
 def test_no_feature_route_or_path_addressed_reader_is_registered(data_dir, vault):
