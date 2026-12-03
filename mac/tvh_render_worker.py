@@ -112,7 +112,7 @@ def validate(job: dict, root: Path, check_files=True) -> dict:
     if not isinstance(job, dict):
         raise JobError("job must be a JSON object")
     allowed = {"id", "kind", "clean", "camera", "main", "timeline", "output", "encoder", "quality", "mic_gain_db",
-               "mic_track", "camera_offset", "main_offset", "start", "duration", "camera_size", "note", "decode"}
+               "mic_track", "camera_offset", "main_offset", "start", "duration", "camera_size", "note", "decode", "scaler"}
     unknown = set(job) - allowed
     if unknown:
         raise JobError("unknown fields: {}".format(", ".join(sorted(unknown))))
@@ -125,6 +125,8 @@ def validate(job: dict, root: Path, check_files=True) -> dict:
     out.setdefault("encoder", "videotoolbox_hevc")
     if out["encoder"] not in ENCODERS:
         raise JobError("encoder must be one of {}".format(", ".join(ENCODERS)))
+    if out.get("scaler", "lanczos") not in ("lanczos", "bicubic", "bilinear", "vt"):
+        raise JobError("scaler must be lanczos, bicubic, bilinear or vt")
     if out.get("decode", "auto") not in ("auto", "hardware", "software"):
         raise JobError("decode must be auto, hardware or software")
     if "quality" in out and not (isinstance(out["quality"], int) and 1 <= out["quality"] <= 100):
@@ -256,7 +258,8 @@ class Worker:
                                   main=job.get("_main"), main_offset=job.get("main_offset", 0.083),
                                   mic_track=job.get("mic_track", 1), mic_gain_db=job.get("mic_gain_db"),
                                   encoder=encoder, duration=job.get("duration"), start=job.get("start", 0.0),
-                                  hwaccel=hw, quality=job.get("quality"))
+                                  hwaccel=hw, quality=job.get("quality"),
+                                  scaler=job.get("scaler", "lanczos"))
             cmd = rc.render_command(render, ffmpeg=self.cfg["ffmpeg"])
             status.update(stage="render", decode="hardware" if hw else "software")
             if self.ffmpeg(cmd, folder, status, log, duration, watch_stall=hw):

@@ -405,6 +405,7 @@ class RenderJob:
     layout: SceneLayout = field(default_factory=SceneLayout)
     hwaccel: bool = True                # hardware decode of the inputs
     quality: Optional[int] = None       # videotoolbox_hevc constant quality (-q:v), default 65
+    scaler: str = "lanczos"             # game upscale: lanczos/bicubic on the CPU, or "vt" (VideoToolbox GPU)
 
 
 def render_command(job: RenderJob, ffmpeg: str = "ffmpeg") -> List[str]:
@@ -413,9 +414,22 @@ def render_command(job: RenderJob, ffmpeg: str = "ffmpeg") -> List[str]:
     cmd = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-stats"]
     hw = HWACCEL[job.encoder] if job.hwaccel else []
     seek = ["-ss", "{:.3f}".format(job.start)] if job.start else []
+    if job.scaler == "vt":
+        cmd += ["-init_hw_device", "videotoolbox=vt", "-filter_hw_device", "vt"]
     cmd += hw + seek + ["-i", job.clean_game]
     inputs = 1
-    graph = ["[0:v]scale={}:{}:flags=lanczos,setsar=1[base]".format(job.width, job.height)]
+    gpu_only = job.scaler == "vt" and not job.camera and not job.overlay and job.encoder.startswith("videotoolbox")
+    if gpu_only:
+        # Plain upscale: frames stay on the GPU from the scaler into the hardware encoder.
+        graph = ["[0:v]format=nv12,hwupload,scale_vt=w={}:h={}[base]".format(job.width, job.height)]
+    elif job.scaler == "vt":
+        # GPU upscale; frames come back to the CPU for the camera/overlay composite.
+        graph = ["[0:v]format=nv12,hwupload,scale_vt=w={}:h={},hwdownload,format=nv12,setsar=1[base]".format(
+            job.width, job.height)]
+    elif job.scaler in ("lanczos", "bicubic", "bilinear"):
+        graph = ["[0:v]scale={}:{}:flags={},setsar=1[base]".format(job.width, job.height, job.scaler)]
+    else:
+        raise ValueError("unknown scaler {!r}".format(job.scaler))
     last = "base"
     if job.camera:
         cam_w = 2 * round(job.camera_size[0] * job.layout.camera_scale_x * k / 2)
@@ -436,7 +450,7 @@ def render_command(job: RenderJob, ffmpeg: str = "ffmpeg") -> List[str]:
         graph.append("[{}:v]format=rgba[ov]".format(inputs))
         graph.append("[{}][ov]overlay=0:0:eof_action=repeat:format=auto[composed]".format(last))
         last, inputs = "composed", inputs + 1
-    graph.append("[{}]format=yuv420p[v]".format(last))
+    graph.append("[{}]{}[v]".format(last, "null" if gpu_only else "format=yuv420p"))
     audio_map = ["-map", "0:a:0"]
     audio_codec = ["-c:a", "copy"]
     if job.main and job.mic_gain_db is not None:
@@ -451,7 +465,7 @@ def render_command(job: RenderJob, ffmpeg: str = "ffmpeg") -> List[str]:
     encoder = list(ENCODERS[job.encoder])
     if job.quality is not None and "-q:v" in encoder:
         encoder[encoder.index("-q:v") + 1] = str(int(job.quality))
-    cmd += encoder + ["-pix_fmt", "yuv420p", "-r", "60000/1001"] + audio_codec
+    cmd += encoder + ([] if gpu_only else ["-pix_fmt", "yuv420p"]) + ["-r", "60000/1001"] + audio_codec
     cmd += ["-movflags", "+faststart", job.output]
     return cmd
 
