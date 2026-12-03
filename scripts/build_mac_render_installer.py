@@ -34,7 +34,9 @@ __BUNDLE__
 BUNDLE
 rm -rf $R/app.new && mkdir $R/app.new && tar -xzf $R/app.tgz -C $R/app.new && rm -rf $R/app && mv $R/app.new $R/app && rm $R/app.tgz
 say "worker installed: $R/app"
-[ -x $R/venv/bin/python ] || python3 -m venv $R/venv || fail "could not create the venv"
+# The worker gets its own copy of the interpreter (not a symlink), so a macOS privacy grant (Full Disk
+# Access for the storage drive) covers only this worker, not every Python script on the account.
+if [ ! -f $R/venv/.copies ]; then rm -rf $R/venv; python3 -m venv --copies $R/venv || fail "could not create the venv"; touch $R/venv/.copies; fi
 $R/venv/bin/python -m pip install -q --disable-pip-version-check websocket-client || fail "pip install websocket-client failed"
 [ -f $R/config.json ] || printf '{"storage_root": "%s"}\n' "$ROOT" > $R/config.json
 if ! ls ~/Library/Fonts/bahnschrift.ttf /Library/Fonts/bahnschrift.ttf >/dev/null 2>&1; then
@@ -81,6 +83,8 @@ else
   say "LaunchAgent: NOT started ($(cat $R/logs/bootstrap.err)). $(whoami) must be logged in on the Mac's desktop (Screen Sharing is fine); then re-run this installer."
 fi
 sleep 6
+PYBIN=$(cd $R/venv/bin && pwd -P)/$(basename $(readlink -f $R/venv/bin/python 2>/dev/null || echo python))
+say "worker interpreter (grant this Full Disk Access if storage is blocked): $PYBIN"
 if [ -f $R/heartbeat.json ]; then say "worker heartbeat: $(cat $R/heartbeat.json | tr -d '\n')"; else say "worker heartbeat: none yet (see $R/logs/agent.err.log)"; fi
 echo; echo "Done. Paste the lines above back to Claude."
 }

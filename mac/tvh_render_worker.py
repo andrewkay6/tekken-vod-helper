@@ -43,9 +43,13 @@ class JobError(ValueError):
     pass
 
 
+#: The SSH forced command and the LaunchAgent start with a bare PATH; Homebrew lives here.
+TOOL_PATH = os.pathsep.join(["/opt/homebrew/bin", "/usr/local/bin", os.environ.get("PATH", "/usr/bin:/bin")])
+
+
 def config() -> dict:
-    data = {"storage_root": DEFAULT_ROOT, "ffmpeg": shutil.which("ffmpeg") or "ffmpeg",
-            "ffprobe": shutil.which("ffprobe") or "ffprobe"}
+    data = {"storage_root": DEFAULT_ROOT, "ffmpeg": shutil.which("ffmpeg", path=TOOL_PATH) or "ffmpeg",
+            "ffprobe": shutil.which("ffprobe", path=TOOL_PATH) or "ffprobe"}
     if CONFIG.exists():
         data.update(json.loads(CONFIG.read_text()))
     return data
