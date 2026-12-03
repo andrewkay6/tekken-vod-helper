@@ -34,9 +34,7 @@ __BUNDLE__
 BUNDLE
 rm -rf $R/app.new && mkdir $R/app.new && tar -xzf $R/app.tgz -C $R/app.new && rm -rf $R/app && mv $R/app.new $R/app && rm $R/app.tgz
 say "worker installed: $R/app"
-# The worker gets its own copy of the interpreter (not a symlink), so a macOS privacy grant (Full Disk
-# Access for the storage drive) covers only this worker, not every Python script on the account.
-if [ ! -f $R/venv/.copies ]; then rm -rf $R/venv; python3 -m venv --copies $R/venv || fail "could not create the venv"; touch $R/venv/.copies; fi
+[ -x $R/venv/bin/python ] || python3 -m venv $R/venv || fail "could not create the venv"
 $R/venv/bin/python -m pip install -q --disable-pip-version-check websocket-client || fail "pip install websocket-client failed"
 [ -f $R/config.json ] || printf '{"storage_root": "%s"}\n' "$ROOT" > $R/config.json
 if ! ls ~/Library/Fonts/bahnschrift.ttf /Library/Fonts/bahnschrift.ttf >/dev/null 2>&1; then
