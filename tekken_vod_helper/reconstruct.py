@@ -207,12 +207,14 @@ class _Devtools:
         self.ws.close()
 
 
-#: On Windows, Edge or Chrome render text with the same engine as OBS's browser source (DirectWrite). Linux
-#: Chromium places every glyph identically but rasterizes a little differently; at 19 px it clips the accent
-#: of a capital É in the title (BB11 check, 2026-12-03). Render the final overlay on Windows when it matters.
-WINDOWS_BROWSERS = (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-                    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-                    r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+#: Browsers outside PATH. Windows Edge/Chrome rasterize text like OBS's browser source (DirectWrite); Linux
+#: Chromium places every glyph identically but clips the accent of a capital É in the 19 px title (BB11 check,
+#: 2026-12-03). The Mac render worker uses Chrome on macOS (Andy's choice, 2026-12-03).
+BROWSER_PATHS = ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                 "/Applications/Chromium.app/Contents/MacOS/Chromium",
+                 r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                 r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+                 r"C:\Program Files\Google\Chrome\Application\chrome.exe")
 
 
 def find_chromium() -> str:
@@ -220,7 +222,7 @@ def find_chromium() -> str:
         path = shutil.which(name)
         if path:
             return path
-    for path in WINDOWS_BROWSERS:
+    for path in BROWSER_PATHS:
         if os.path.exists(path):
             return path
     raise FileNotFoundError("no Chromium, Chrome or Edge found")
@@ -358,9 +360,13 @@ ENCODERS: Dict[str, List[str]] = {
               "-b:v", "35M", "-maxrate", "60M", "-bufsize", "120M", "-profile:v", "high"],
     "videotoolbox": ["-c:v", "h264_videotoolbox", "-b:v", "40M", "-maxrate", "60M", "-bufsize", "120M",
                      "-profile:v", "high", "-allow_sw", "0"],
+    # Mac default (tuning 2026-12-03, 60 s of BB11 + 1440p camera + overlay vs a near-lossless reference):
+    # VMAF 97.2 at 4.9x realtime, ~77 Mbps. PC NVENC above: 97.6 at 2.1x, ~61 Mbps. H.264 VT: 95.7 at 80 Mbps.
+    "videotoolbox_hevc": ["-c:v", "hevc_videotoolbox", "-q:v", "65", "-tag:v", "hvc1", "-allow_sw", "0"],
     "x264": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-profile:v", "high"],
 }
-HWACCEL = {"nvenc": ["-hwaccel", "cuda"], "videotoolbox": ["-hwaccel", "videotoolbox"], "x264": []}
+HWACCEL = {"nvenc": ["-hwaccel", "cuda"], "videotoolbox": ["-hwaccel", "videotoolbox"],
+           "videotoolbox_hevc": ["-hwaccel", "videotoolbox"], "x264": []}
 
 
 @dataclass
@@ -382,6 +388,7 @@ class RenderJob:
     start: float = 0.0                  # ... starting here
     layout: SceneLayout = field(default_factory=SceneLayout)
     hwaccel: bool = True                # hardware decode of the inputs
+    quality: Optional[int] = None       # videotoolbox_hevc constant quality (-q:v), default 65
 
 
 def render_command(job: RenderJob, ffmpeg: str = "ffmpeg") -> List[str]:
@@ -425,7 +432,10 @@ def render_command(job: RenderJob, ffmpeg: str = "ffmpeg") -> List[str]:
     cmd += ["-filter_complex", ";".join(graph), "-map", "[v]"] + audio_map
     if job.duration:
         cmd += ["-t", "{:.3f}".format(job.duration)]
-    cmd += ENCODERS[job.encoder] + ["-pix_fmt", "yuv420p", "-r", "60000/1001"] + audio_codec
+    encoder = list(ENCODERS[job.encoder])
+    if job.quality is not None and "-q:v" in encoder:
+        encoder[encoder.index("-q:v") + 1] = str(int(job.quality))
+    cmd += encoder + ["-pix_fmt", "yuv420p", "-r", "60000/1001"] + audio_codec
     cmd += ["-movflags", "+faststart", job.output]
     return cmd
 

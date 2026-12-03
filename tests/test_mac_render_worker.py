@@ -1,0 +1,134 @@
+import importlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def load_worker(home: Path, root: Path):
+    os.environ["TVH_RENDER_HOME"] = str(home)
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.json").write_text(json.dumps({"storage_root": str(root)}))
+    sys.path.insert(0, str(REPO / "mac"))
+    import tvh_render_worker
+    return importlib.reload(tvh_render_worker)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.root = self.tmp / "Tekken"
+        (self.root / "VODs" / "BB12" / "recordings").mkdir(parents=True)
+        for name in ("clean.mkv", "camera.mkv", "main.mkv"):
+            (self.root / "VODs" / "BB12" / "recordings" / name).write_bytes(b"x")
+        self.w = load_worker(self.tmp / "home", self.root)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+        os.environ.pop("TVH_RENDER_HOME", None)
+
+    def job(self, **overrides):
+        job = {"id": "bb12-test", "kind": "reconstruct", "clean": "VODs/BB12/recordings/clean.mkv",
+               "camera": "VODs/BB12/recordings/camera.mkv", "output": "VODs/BB12/BB12 [1440p].mp4",
+               "timeline": {"duration": 2, "timeline": [{"t": 0, "state": {"p1name": "A"}}]}}
+        job.update(overrides)
+        return job
+
+    def ssh(self, command, stdin=""):
+        out = io.StringIO()
+        code = self.w.ssh_main(command, io.StringIO(stdin), out)
+        return code, out.getvalue()
+
+
+class ValidateTests(Base):
+    def test_good_job_gets_defaults_and_absolute_paths(self):
+        job = self.w.validate(self.job(), self.root)
+        self.assertEqual(job["encoder"], "videotoolbox_hevc")
+        self.assertEqual(job["_output"], str(self.root / "VODs/BB12/BB12 [1440p].mp4"))
+
+    def test_paths_cannot_leave_the_storage_root(self):
+        for bad in ("/etc/passwd", "../x.mkv", "VODs/../../x.mkv", "VODs/BB12/./clean.mkv"):
+            with self.assertRaises(self.w.JobError):
+                self.w.validate(self.job(clean=bad), self.root)
+
+    def test_symlink_escape_is_refused(self):
+        os.symlink("/etc", self.root / "VODs" / "BB12" / "link")
+        with self.assertRaises(self.w.JobError):
+            self.w.validate(self.job(clean="VODs/BB12/link/hostname"), self.root)
+
+    def test_output_only_under_vods_and_never_overwrites(self):
+        with self.assertRaises(self.w.JobError):
+            self.w.validate(self.job(output="metadata/x.mp4"), self.root)
+        (self.root / "VODs/BB12/BB12 [1440p].mp4").write_bytes(b"done")
+        with self.assertRaises(self.w.JobError):
+            self.w.validate(self.job(), self.root)
+
+    def test_unknown_fields_and_bad_values_are_refused(self):
+        for bad in (dict(shell="rm -rf /"), dict(id="Bad ID"), dict(encoder="libx265"), dict(quality=500),
+                    dict(kind="other"), dict(timeline={})):
+            with self.assertRaises(self.w.JobError, msg=bad):
+                self.w.validate(self.job(**bad), self.root)
+
+    def test_upscale_needs_no_timeline(self):
+        job = {"id": "up", "kind": "upscale", "clean": "VODs/BB12/recordings/main.mkv", "output": "VODs/BB12/u.mp4"}
+        self.assertEqual(self.w.validate(job, self.root)["kind"], "upscale")
+
+
+class SshTests(Base):
+    def test_submit_status_cancel(self):
+        code, out = self.ssh("submit", json.dumps(self.job()))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(self.ssh("status bb12-test")[1])["state"], "queued")
+        self.assertEqual(self.ssh("submit", json.dumps(self.job()))[0], 1)  # id reuse refused
+        self.assertIn("removed", self.ssh("cancel bb12-test")[1])
+
+    def test_only_listed_commands_run(self):
+        for command in ("bash", "submit extra", "status a b", "rm -rf /", "artifact x ../../etc/passwd"):
+            self.assertNotEqual(self.ssh(command)[0], 0, command)
+
+    def test_artifact_stays_inside_the_job(self):
+        folder = self.w.JOBS / "j1"
+        folder.mkdir(parents=True)
+        (folder / "a.png").write_bytes(b"png")
+        out = io.BytesIO()
+
+        class Out:
+            buffer = out
+
+            def write(self, text):
+                out.write(text.encode())
+        self.assertEqual(self.w.ssh_main("artifact j1 a.png", io.StringIO(), Out()), 0)
+        self.assertEqual(out.getvalue(), b"png")
+        self.assertNotEqual(self.w.ssh_main("artifact j1 ../../config.json", io.StringIO(), Out()), 0)
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and (shutil.which("chromium") or shutil.which("google-chrome")),
+                     "needs ffmpeg and Chromium")
+class EndToEndTests(Base):
+    def test_a_queued_job_renders_and_lands_in_storage(self):
+        rec = self.root / "VODs" / "BB12" / "recordings"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=60000/1001",
+                        "-f", "lavfi", "-i", "sine=f=440", "-t", "2", "-c:v", "libx264", "-preset", "ultrafast",
+                        "-c:a", "aac", str(rec / "clean.mkv")], check=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=1280x720:r=30", "-t", "2",
+                        "-c:v", "libx264", "-preset", "ultrafast", str(rec / "camera.mkv")], check=True)
+        code, out = self.ssh("submit", json.dumps(self.job(encoder="x264")))
+        self.assertEqual(code, 0, out)
+        worker = self.w.Worker()
+        worker.take(next(self.w.QUEUE.glob("*.json")))
+        status = json.loads(self.ssh("status bb12-test")[1])
+        self.assertEqual(status["state"], "done", self.ssh("log bb12-test 60")[1])
+        self.assertTrue((self.root / "VODs/BB12/BB12 [1440p].mp4").is_file())
+        self.assertFalse((self.root / "VODs/BB12/BB12 [1440p].partial.mp4").exists())
+        self.assertEqual(status["decode"], "software")  # x264 has no hardware decode path
+
+
+if __name__ == "__main__":
+    unittest.main()
