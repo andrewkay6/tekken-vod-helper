@@ -55,8 +55,8 @@ class TimelineTests(unittest.TestCase):
         project = {"matches": [{"start": 10, "end": 20, "player1": "A", "player2": "B", "round_name": "WR1"}]}
         self.assertEqual(rc.patches_from_project(project),
                          [{"start": 10.0, "end": 20.0, "set": {"p1name": "A", "p2name": "B"}}])
-        with_round = rc.patches_from_project(project, fields=("p1name", "description"))
-        self.assertEqual(with_round[0]["set"], {"p1name": "A", "description": "WR1"})
+        with_round = rc.patches_from_project(project, fields=("p1name", "subtitle"))
+        self.assertEqual(with_round[0]["set"], {"p1name": "A", "subtitle": "WR1"})
 
 
 class LayoutTests(unittest.TestCase):

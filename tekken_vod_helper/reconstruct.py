@@ -167,10 +167,10 @@ def patches_from_project(project: dict, fields: Sequence[str] = ("p1name", "p2na
     ``project`` is a TVH project JSON whose ``matches`` carry ``start``/``end`` on the recording's clock
     and ``player1``/``player2``/``round_name``.
     """
-    source = {"p1name": "player1", "p2name": "player2", "description": "round_name"}
+    source = {"p1name": "player1", "p2name": "player2", "subtitle": "round_name"}
     patches = []
     for match in project.get("matches", []):
-        values = {f: match.get(source[f], "") for f in fields if match.get(source.get(f, f))}
+        values = {f: match[source[f]] for f in fields if match.get(source[f])}
         if values:
             patches.append({"start": float(match["start"]), "end": float(match["end"]), "set": values})
     return patches
