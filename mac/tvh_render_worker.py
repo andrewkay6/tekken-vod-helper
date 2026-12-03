@@ -38,6 +38,15 @@ CONFIG = HOME / "config.json"
 QUEUE, JOBS = HOME / "queue", HOME / "jobs"
 HEARTBEAT = HOME / "heartbeat.json"
 LOCK = HOME / "worker.lock"
+# Full Chrome stalls without a desktop login (it waits on the window server), so the installer fetches Google's
+# chrome-headless-shell (Chrome for Testing) here; same Blink renderer, no window server needed.
+HEADLESS_SHELL = HOME / "chrome-headless-shell" / "chrome-headless-shell-mac-arm64" / "chrome-headless-shell"
+
+
+def browser_path(cfg: dict):
+    if cfg.get("chromium"):
+        return cfg["chromium"]
+    return str(HEADLESS_SHELL) if HEADLESS_SHELL.exists() else None
 DEFAULT_ROOT = "/Volumes/SharedStorage/Videos/Tekken"
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 KINDS = ("reconstruct", "upscale", "selftest")
@@ -220,7 +229,7 @@ class Worker:
             status.update(stage="overlay")
             write_json(folder / "status.json", status)
             timeline = job["timeline"]
-            listing = rc.OverlayRenderer(folder / "overlay").render(timeline["timeline"], float(timeline["duration"]))
+            listing = rc.OverlayRenderer(folder / "overlay", chromium=browser_path(self.cfg)).render(timeline["timeline"], float(timeline["duration"]))
             overlay = str(listing)
             log.write("overlay: {}\n".format(listing))
         clean = job["_clean"]
@@ -380,7 +389,7 @@ def ssh_main(command: str, stdin, stdout) -> int:
                     "storage_root": cfg["storage_root"], "ffmpeg": _first_line([cfg["ffmpeg"], "-version"])}
             try:
                 from tekken_vod_helper import reconstruct as rc
-                info["browser"] = rc.find_chromium()
+                info["browser"] = browser_path(cfg) or rc.find_chromium()
             except Exception as exc:
                 info["browser"] = "missing: {}".format(exc)
             stdout.write(json.dumps(info, indent=1) + "\n")

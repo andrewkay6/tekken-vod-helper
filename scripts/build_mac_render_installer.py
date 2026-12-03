@@ -37,17 +37,22 @@ say "worker installed: $R/app"
 [ -x $R/venv/bin/python ] || python3 -m venv $R/venv || fail "could not create the venv"
 $R/venv/bin/python -m pip install -q --disable-pip-version-check websocket-client || fail "pip install websocket-client failed"
 [ -f $R/config.json ] || printf '{"storage_root": "%s"}\n' "$ROOT" > $R/config.json
-if ! ls ~/Library/Fonts/bahnschrift.ttf /Library/Fonts/bahnschrift.ttf >/dev/null 2>&1; then
+if [ ! -f ~/Library/Fonts/bahnschrift.ttf ] && [ ! -f /Library/Fonts/bahnschrift.ttf ]; then
   mkdir -p ~/Library/Fonts && base64 -d > ~/Library/Fonts/bahnschrift.ttf <<'FONT'
 __FONT__
 FONT
   say "font installed: ~/Library/Fonts/bahnschrift.ttf"
 fi
-if [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ] || [ -x /Applications/Chromium.app/Contents/MacOS/Chromium ]; then
-  say "browser: ok"
-else
-  say "browser: MISSING - install Google Chrome (brew install --cask google-chrome); the overlay needs it"
-fi
+# Overlay browser: Google's chrome-headless-shell (Chrome for Testing), pinned at build time. Full Chrome
+# waits on the window server when nobody is logged in to the desktop.
+HS=$R/chrome-headless-shell
+if [ "$(cat $HS/VERSION 2>/dev/null)" != "__HS_VERSION__" ]; then
+  rm -rf $HS.new && mkdir -p $HS.new && curl -fsSL -o $HS.new/hs.zip "__HS_URL__" \
+    && (cd $HS.new && unzip -q hs.zip && rm hs.zip) && echo "__HS_VERSION__" > $HS.new/VERSION \
+    && rm -rf $HS && mv $HS.new $HS && say "browser: chrome-headless-shell __HS_VERSION__ installed" \
+    || say "browser: could not download chrome-headless-shell"
+else say "browser: chrome-headless-shell __HS_VERSION__"; fi
+xattr -dr com.apple.quarantine $HS 2>/dev/null
 if ls "$ROOT/VODs" >/dev/null 2>&1; then
   T="$ROOT/VODs/.tvh-render-write-test-$$"
   if touch "$T" 2>/dev/null; then rm -f "$T"; say "storage: $ROOT readable and writable from SSH"; else say "storage: $ROOT/VODs is NOT writable by $(whoami)"; fi
@@ -64,6 +69,21 @@ launchctl bootout gui/$(id -u)/$LABEL 2>/dev/null; rm -f ~/Library/LaunchAgents/
 pkill -f "$R/app/tvh_render_worker.py run" 2>/dev/null; sleep 1
 say "worker: $(SSH_ORIGINAL_COMMAND=start $R/venv/bin/python $R/app/tvh_render_worker.py ssh)"
 sleep 6
+say "overlay test: $(cd $R && $R/venv/bin/python - 2>&1 <<'PY' | tail -1
+import sys, tempfile, time
+sys.path.insert(0, "app")
+import tvh_render_worker as w
+from tekken_vod_helper import reconstruct as rc
+out = tempfile.mkdtemp(prefix="tvh-overlay-test-")
+t = time.time()
+state = {"description": "Basement Brawl (CAF\u00c9 EDITION)", "p1name": "Test", "p2name": "Test", "p1score": 1}
+try:
+    rc.OverlayRenderer(out, chromium=w.browser_path(w.config())).render([{"t": 0, "state": state}], 1.0)
+    print("ok in %.1f s" % (time.time() - t))
+except Exception as exc:
+    print("FAILED: %s" % exc)
+PY
+)"
 if [ -f $R/heartbeat.json ]; then say "worker heartbeat: $(cat $R/heartbeat.json | tr -d '\n')"; else say "worker heartbeat: none yet (see $R/logs/agent.err.log)"; fi
 echo; echo "Done. Paste the lines above back to Claude."
 }
@@ -90,11 +110,19 @@ def main():
     ap.add_argument("--root", default="/Volumes/SharedStorage/Videos/Tekken")
     args = ap.parse_args()
     import time
+    import json, urllib.request
+    channel = json.load(urllib.request.urlopen(
+        "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json",
+        timeout=30))["channels"]["Stable"]
+    hs_version = channel["version"]
+    hs_url = next(d["url"] for d in channel["downloads"]["chrome-headless-shell"] if d["platform"] == "mac-arm64")
+    if not hs_url.startswith("https://storage.googleapis.com/chrome-for-testing-public/"):
+        raise SystemExit("unexpected chrome-headless-shell URL")
     key = Path(args.pubkey).read_text().strip()
     if "tvh-render (restricted)" not in key or "'" in key:
         raise SystemExit("unexpected public key")
     text = (TEMPLATE.replace("__BUILT__", time.strftime("%Y-%m-%d %-I:%M %p"))
-            .replace("__ROOT__", args.root).replace("__PUBKEY__", key)
+            .replace("__ROOT__", args.root).replace("__HS_VERSION__", hs_version).replace("__HS_URL__", hs_url).replace("__PUBKEY__", key)
             .replace("__BUNDLE__", bundle().strip())
             .replace("__FONT__", base64.encodebytes(Path(args.font).read_bytes()).decode().strip()))
     out = Path(args.out)
