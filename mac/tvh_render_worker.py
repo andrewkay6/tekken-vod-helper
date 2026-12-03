@@ -248,6 +248,8 @@ class Worker:
                 raise RuntimeError("ffmpeg failed; see log")
             log.write("hardware decode failed or stalled; retrying with software decode\n")
             partial.unlink(missing_ok=True)
+        else:
+            raise RuntimeError("hardware decode failed or stalled (decode=hardware has no software fallback)")
         os.replace(partial, final)
         status.update(output=str(final), output_bytes=final.stat().st_size)
 
