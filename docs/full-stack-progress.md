@@ -7611,3 +7611,217 @@ what a browser does on tab focus, so one mechanism covers both. `window.close()`
 and the result line is still kept for the tab case. The window's own file says why the two halves
 are one rule, and two tests cover it: the window with `window.opener` null still matches, closes
 and reports, and the screen re-reads on focus and on visibility.
+
+## Packet 23b — Electron desktop shell (2026-12-03)
+
+Current architecture revision:
+  docs/full-stack-plan.md's 2026-12-01 decision, unchanged by this packet: the app keeps HTML/CSS and
+  the HTTP API and is carried by a thin Electron shell. This packet turns `prototypes/electron-poc/`
+  into that shell under a new top-level `desktop/`: one main window with the File/Mode/Tools/Help menu
+  bar, one window per dialog from the packet 13b/13c table, the backend as a child process the shell
+  starts and always stops, and the preload bridge `frontend/src/windows.ts` has been calling since
+  13b. No screen, route, schema or Python file moved: the shell owns windows, menus, dialogs and a
+  process, and nothing else. `prototypes/` was read and not touched.
+
+Current runtime/library versions:
+  Node v24.22.1 (the shell's own runtime; `frontend/` keeps its pinned engines field). Electron
+  45.3.2 and electron-builder 26.18.1 are pinned in `desktop/package.json` at the proof of concept's
+  versions and are *not installed* in this snapshot: no `desktop/node_modules`, no lockfile, no
+  network, so nothing in this packet runs Electron — which is the design, not a shortcut (see the
+  test contract). `main.js` and `preload.js` are the only two files that may load Electron; every
+  other module takes its processes, its windows and its `require`s as arguments. No native or service
+  dependency is needed to run the checks. Python is untouched (no file opened for edit); the 23b owner
+  check runs no pytest. Bare `python3 -m pytest -q` cannot collect in this snapshot at all — seven
+  collection errors, all `FileNotFoundError` for `build/work/bb9/corpus-freeze-v1.json`, a corpus
+  freeze that is not in this copy — which is the environment, not this packet.
+  `dependency-report.json` is not inside this repository snapshot (packets 09, 12, 13c and 15b cite
+  the recorded environment at ../job-logs/dependency-report.json); this packet needs nothing beyond
+  it besides what 23c will download.
+
+Packet/subpacket:
+  23b, the desktop shell half of packet 23 as the 2026-12-01 decision re-splits it (the ledger's 23a
+  entry named this path at "Packet 23b if the owner wants the second half of 23 now"). It is the shell
+  only: packaging, the bundled backend and CI are 23c, and the reason they are not here is that they
+  need a network this sandbox does not have.
+
+Test-contract commit and expected red result:
+  `desktop/test/` is new with it — seven files, 91 checks (`backend` 24, `windows` 17, `ipc` 12, `menu`
+  12, `navigation` 12, `preload` 8, `diagnostics` 6) under `node:test` with no dependency and no
+  display. Red before the implementation is a resolution failure: `node --test` cannot load
+  `../src/backend` and friends, so every file fails to start rather than reporting a passing suite.
+  `test/windows.test.js` reads `frontend/src/windows.ts` **as text** and fails when the two tables
+  disagree on a name, a title, a size or the `/window/` prefix; `test/fixtures/windows-drift.ts` is a
+  deliberately wrong table that proves that check can go red. No frontend test was edited: `windows.ts`
+  needed no change, because its `TvhDesktopBridge.openWindow(name, query)` is already the shape this
+  preload exposes, so all 348 frontend checks keep their titles and none is skipped or focused.
+
+What this packet adds:
+  - desktop/package.json: `tvh-desktop`, private, `main: main.js`, `start`/`test`/`dist:linux`/
+    `dist:win`, the two devDependencies pinned to the proof of concept, and an electron-builder `build`
+    block — appId `gg.kwtekken.tvh`, productName "KWTekken VOD Helper", AppImage on Linux and nsis +
+    zip on Windows, and an `extraResources` slot that moves `desktop/backend/` to `<resources>/backend/`
+    for the backend 23c bundles. No runtime dependency, deliberately.
+  - desktop/main.js: Electron and only Electron. Builds the main window with `contextIsolation: true`,
+    `nodeIntegration: false`, `sandbox: true` and the preload; holds the single-instance lock and focuses
+    the running window on `second-instance`; signs the session in on the `open:` bootstrap URL the way
+    the proof of concept does; starts the menu from `src/menu.js`; registers the one IPC channel;
+    installs the navigation guard on every `web-contents-created`; refuses every permission request;
+    and stops the backend on `before-quit` before it lets itself exit. It also logs the first `/health`
+    answer, which is the operator's startup proof (`health ok (api v1, instance …, build …)`).
+  - desktop/preload.js: `contextBridge.exposeInMainWorld("tvhDesktop", { openWindow })`, sending one
+    message. That is the whole file — no Node, no fs, no shell. It cannot require a helper (a sandboxed
+    preload gets Electron and a handful of shims), so the channel name is a literal here and
+    `test/preload.test.js` fails if it ever disagrees with `src/channels.js`.
+  - desktop/src/backend.js: discovery in the four named places (`$TVH_BACKEND`, the bundle at
+    `<resources>/backend/tvh(.exe)` plus a development `resources/backend/` beside the shell,
+    `~/.local/bin/tvh`, then `PATH`); `--no-browser --port 0`; the `open:` line read off stdout *or*
+    stderr with a 60 s bound and every failure its own message (not installed, stopped early with its
+    code, never answered, could not be spawned); a child spawned `detached` so it leads its own process
+    group, and stopped by signalling that group — SIGTERM, then SIGKILL only for a group that ignored
+    the first — with `taskkill /PID <pid> /T /F` on Windows, where there are no groups. A start that
+    fails after spawning stops what it started; an already-exited child is never signalled again,
+    because that pid may already belong to someone else. Every line it logs goes through `hideToken`.
+  - desktop/src/windows.js: the six dialogs with their routes, titles and sizes, `windowForPath`, and a
+    manager that focuses an open window instead of opening a second one, refuses a name the table does
+    not know, parents every window to the main window so a dialog cannot outlive the app, keeps the
+    table's title when the page sets its own, and hands every window the sandboxed webPreferences and
+    the preload.
+  - desktop/src/menu.js: the template as data — File (Open Video…, Quit), Mode (the three modes as a
+    radio group over `/live`, `/editor`, `/upload` with `modeForPath` reading the window back), Tools
+    (the four dialogs), Help (Codec Support…, Toggle DevTools, About) — built from injected callbacks,
+    and a menu built from nothing at all whose every click is a no-op.
+  - desktop/src/ipc.js: what a page may ask for, checked before anything acts: a name that is short,
+    plain and in the table; a query that is a flat map of at most 8 string values with key and value
+    lengths bounded and `__proto__` refused by the same pattern that refuses a space; a sender whose URL
+    is the backend's own origin, read off the event rather than off anything the page said. Returns the
+    query it checked, so what a window gets is what this function saw.
+  - desktop/src/navigation.js: same origin in a window or nothing; an external http(s) link cancelled
+    and handed to the system browser; `file:`, `javascript:` and an unreadable address cancelled without
+    opening anything; `window.open` always denied as a free window, and routed through the table when the
+    address names one of its dialogs.
+  - desktop/src/diagnostics.js: the codec probe (the proof of concept's five containers), the version
+    block, and the About text — pure strings, so what Help shows is checked without a window.
+  - desktop/README.md: how to run it in development, the discovery order, what the menus and windows do,
+    and what 23c still owes.
+
+Targeted/affected checks and results (all re-measured after the last edit):
+  - `cd desktop && node --test --test-reporter=tap "test/*.test.js"` -> 91 passed, 0 failed, 0 skipped,
+    0 todo, in ~0.2 s. Also `node --check` on every `.js` under `desktop/` (17 files): clean.
+  - Owner check `_sandbox_checks/fullstack_packet23b_check.py` (sha256
+    73bd19b8e07b4ec13443bd489d47236585024fb85d1153574803fda2b448bca5 verified first, then exec'd) ->
+    FULLSTACK_PACKET23B_CHECK_PASSED: scope allowlist, the required files, ≥4 test files, no
+    `desktop/node_modules`, `main: main.js`, no runtime dependency, devDependencies ⊆ {electron,
+    electron-builder}, Electron loaded by `main.js` and `preload.js` only, the preload exposing exactly
+    `tvhDesktop` and mentioning `openWindow`, the four security patterns present in `main.js`, no Python
+    or Python-test change, every existing `frontend/src/**/*.test.*` title still present, no skipped or
+    focused test, the desktop suite run and not skipped, then the frontend's own gates.
+  - python3 frontend/.offline-npm/run.py ci -> exit 0 (frontend/node_modules from the vendored cache).
+  - python3 frontend/.offline-npm/run.py run test -> 10 files, 348 passed, 0 skipped: the same counts
+    packet 15b left, because no frontend file was opened for edit.
+  - python3 frontend/.offline-npm/run.py run typecheck -> clean, exit 0.
+  - python3 frontend/.offline-npm/run.py run build -> exit 0; `dist/index.html`,
+    `dist/assets/index-Bq34wXvW.css` 18.80 kB, `dist/assets/index-CfyB9VLl.js` 329.96 kB,
+    `dist/build.json` `{"build_id":"web-ec35ecd84e11"}` — byte-identical output to 15b's, which is what
+    "the shell changed nothing the browser ships" looks like.
+  - Scope, verified and not assumed: `git status --porcelain --untracked-files=all` lists exactly the 20
+    new paths under `desktop/` and this ledger. Nothing is deleted, no file outside `desktop/` was
+    edited, `frontend/package.json` and its lockfile are byte-identical to the baseline, and
+    `prototypes/` is unread-by-diff: read, not touched.
+
+Manual platform evidence:
+  None available and none claimed: this host has no display, no Electron installed and no network to
+  fetch it, so not one of the proof of concept's seven hand checks has been re-run against a real
+  window. What is proved here is every decision the shell makes, on fake processes and fake windows;
+  what is *not* proved is that a real Window Manager draws these windows, that a real `taskkill` takes a
+  real tree, and that Chromium's `canPlayType` answers as the report says it will. 23c re-runs that
+  checklist on both platforms; until then treat the AppImage/Windows smoke as an open debt, exactly as
+  13b, 18b and 15b each recorded theirs.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. `npm test` in `desktop/` is `node --test "test/*.test.js"`, not the handoff's `node --test test/`.
+     Node 24.22.1 treats a bare directory argument as a module to load ("Cannot find module
+     '/…/desktop/test'"), so the literal script fails on the runtime this repo pins; the glob form runs
+     the same 91 checks on Node 20.19+/22.12+ and is what the owner check passes explicitly. The intent —
+     one command, no dependency, no Electron — is kept; the string is not.
+  2. File → Open Video… is drawn **disabled**. The native picker is one `dialog.showOpenDialog` call
+     away, but a path it chose has no way into the page: this packet's contract is one bridge message
+     (`openWindow`), and registering a file grant from `main.js` would be the parallel business logic the
+     plan forbids the shell. So the item exists in the approved shape, is grey, and lights up the day a
+     second message carries a picked path. The frontend's own Open video… control still works, which is
+     how 13b left it and why nothing is lost meanwhile.
+  3. A Mode click navigates and does not resize. The proof of concept sized the window per mode
+     (920x800 for the overlay); the frontend owns the sizes for *dialog* windows only, and a second size
+     table in the shell is one more way for two files to disagree. The main window keeps its one size
+     until a packet sizes the modes from the frontend.
+  4. `icon.png` is referenced and absent. Copying the proof of concept's icon would edit-by-duplicate an
+     asset under `prototypes/`, which is out of scope; Electron falls back to its default icon and the
+     build block's `files` list already carries `icon.png` for 23c to fill.
+  5. `extraResources` points at `desktop/backend/`, which does not exist in this packet — that is the
+     slot 23c fills, and `electron-builder` fails until it does. Stated here rather than discovered by
+     whoever runs the first build.
+  6. `process.resourcesPath` is Node's own directory in a development checkout, so the installed-bundle
+     candidate is probed and misses there; the `resources/backend/` beside the shell is the dev-time one,
+     and the two exist so a development machine and an installed app each have a candidate that means
+     something on it.
+  7. Help → About reports `app.getVersion()`, which is `desktop/package.json`'s version (0.1.0 here).
+     23c chooses the versioning rule for a shipped app; this packet only makes the number visible.
+  8. The window table's `heading` is deliberately not copied into the shell: a heading is what the page
+     draws inside the window, and the title bar is the shell's. Only name, route, title and the two
+     sizes cross the seam, and only those four are held in parity.
+
+Decisions or blockers:
+  1. No blocker. Nothing outside the allowlist changed.
+  2. Decision a reviewer should look at first: the security settings live twice, and the tests pin both
+     — `main.js` spells them for the window it creates, and `src/windows.js` carries them for every
+     dialog. Duplicating two literals is cheaper than the alternative, a dialog opened without a preload
+     or with a sandbox off, and both places are asserted.
+  3. Decision: the bridge is a *request*, not a call. `openWindow` sends one message and returns nothing,
+     because a page that waits on the shell is a page that has to decide what a timeout means about a
+     window it cannot see. `windows.ts` already types it as `void`, so the fallback and the bridge agree.
+  4. Decision: nothing in `src/` opens a socket, a file or a process on its own — `fs`, `http`, `os`,
+     `path` and `child_process` are all reached through an argument defaulting to the real thing. That is
+     why 91 checks cover discovery, the timeout, the tree-kill and the bootstrap parse in 0.2 s.
+  5. Decision: the shell stops the backend and *then* exits (`before-quit` cancels once, `app.exit(0)`
+     follows the stop), so quitting normally cannot leave an orphaned server holding the data dir. A
+     SIGKILL aimed at the shell itself is a different story, and 23c's process-group inheritance and
+     Windows job object are where that is answered.
+
+Follow-ups:
+  1. 23c: bundle the backend, build the AppImage and the Windows artifacts, add the CI job and run the
+     smoke checklist — all five steps under "Next packet" below.
+  2. The native-picker message that turns File → Open Video… on (gap 2), with the Editor's Project card
+     retired once it is. 13b follow-up 1 and 13c follow-up 3 both name a piece of this.
+  3. Per-mode window sizes owned by the frontend (gap 3), so the menu's Mode group and the browser
+     fallback stop being two opinions about geometry.
+  4. `character-picker` still has no close affordance of its own (13c follow-up 3): it is now a real
+     window with a title bar, so the half that is missing is the page asking its own window to close —
+     which is a second bridge message, and the same decision gap 2 records.
+  5. The `--port 0` assumption that one shell owns one backend is now load-bearing for 23a's "one `tvh`
+     per data directory" rule; a second shell instance focuses the first rather than starting a second
+     server, but two *machines'* worth of launches (a browser tab and the app) are still unmanaged.
+
+Next packet and its exact read/write scope:
+  Packet 23c — packaging the shell. Its exact steps, in order:
+  1. Put a self-contained backend in `desktop/backend/` with the name `src/backend.js` looks for
+     (`tvh` on POSIX, `tvh.exe` on Windows): 23a's wheel installed into a bundled interpreter
+     (python-build-standalone or PyInstaller), with FFmpeg and ffprobe beside it and the interpreter's
+     tool discovery pointed at that directory, so the app needs no system Python, no `uv` and no `PATH`.
+     `extraResources` already copies `desktop/backend/` to `<resources>/backend/`; `electron-builder`
+     fails until the directory exists.
+  2. `npm install` in `desktop/` (network), commit `desktop/package-lock.json`, add the icon at
+     `desktop/icon.png` (the `build.files` list already carries it) and, if the owner wants the
+     proof-of-concept artwork, move it out of `prototypes/` in that packet rather than copying it here.
+  3. `npm run dist:linux` -> `desktop/dist/tvh-desktop-<version>-linux-x86_64.AppImage`; `npm run
+     dist:win` -> the nsis installer and the zip. Record which license each target obliges the app to
+     ship for Chromium and for a redistributed FFmpeg (23a's licensing note is the starting point).
+  4. A CI job that builds the frontend, stages it where `resources.web_dir()` finds it, builds the
+     bundle, runs `cd desktop && node --test "test/*.test.js"` headless (it needs no display, no
+     Electron and no network), then runs the two electron-builder targets and uploads the artifacts.
+  5. Re-run the proof of concept's manual checklist from `prototypes/electron-poc/README.md` against the
+     built app on both platforms, item by item, and add the two that this packet makes new: every dialog
+     in the Tools menu opens one window that shares the session (its title bar keeps the table's title
+     when the page sets one), and Help → About names the bundle the operator is actually running.
+     Check `pgrep -af tvh` and Task Manager after quitting; the answer must be nothing.
+  6. Read/write scope: `desktop/**` (including the generated lockfile, `icon.png` and `backend/`),
+     `docs/full-stack-progress.md`, and no frontend or Python file. It should not need to touch
+     `src/backend.js`'s discovery order: the bundle is already candidate two.

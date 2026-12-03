@@ -1,0 +1,395 @@
+"use strict";
+
+/** Finds, starts, watches and stops the Python backend this shell owns.
+
+  Everything here is one argument deep: `spawn` is how a process is made, `kill` is how a
+  process group is signalled and `delay` is how time passes, so the whole file runs under
+  `node --test` with fake processes and no Electron. The rules it implements are the
+  launcher's contract: `tvh --no-browser --port 0` prints exactly one `open: ...` line once
+  the socket is listening, and that line is the only way the shell learns the port and the
+  single-use sign-in URL.
+*/
+
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn, spawnSync } = require("node:child_process");
+
+/** The flags that make `tvh` usable as a shell's child: no browser, and an OS-chosen port. */
+const BACKEND_ARGS = ["--no-browser", "--port", "0"];
+
+const READY_TIMEOUT_MS = 60_000;
+const STOP_GRACE_MS = 5_000;
+const STOP_WAIT_MS = 5_000;
+const STOP_POLL_MS = 50;
+const HEALTH_TIMEOUT_MS = 2_000;
+
+/** What the launcher answers once, after the socket is listening. The token is single-use. */
+const BOOTSTRAP_LINE =
+  /^\s*open:\s+(http:\/\/127\.0\.0\.1:([0-9]{1,5}))(\/api\/v1\/session\/bootstrap\?token=(\S+))\s*$/;
+
+/** What an operator reads when nothing on this machine can serve the app. */
+const NOT_FOUND =
+  "Could not find the `tvh` backend. Install it (`uv tool install <wheel>`), point " +
+  "TVH_BACKEND at it, or build the bundled backend that ships inside the app.";
+
+function isWindows(platform) {
+  return (platform ?? process.platform) === "win32";
+}
+
+/** A `tvh` line with its single-use credential replaced, for anything that gets printed. */
+function hideToken(line) {
+  return String(line ?? "").replace(/token=\S+/g, "token=<hidden>");
+}
+
+/**
+ * The `open:` line, read.
+ *
+ * Answered as soon as the socket listens and on stdout only — the token never reaches the
+ * access log — so a line that does not match is backend chatter, not a failure to parse.
+ * Returns `null` for anything else.
+ */
+function parseBootstrapLine(line) {
+  const match = BOOTSTRAP_LINE.exec(typeof line === "string" ? line : "");
+  if (match === null) {
+    return null;
+  }
+  const [, base, port, bootstrapPath, token] = match;
+  return { base, port: Number(port), bootstrapUrl: base + bootstrapPath, token };
+}
+
+/**
+ * Every place `tvh` could be, in the order the shell has to try them.
+ *
+ * An explicit `TVH_BACKEND` wins because it is an operator's sentence about this machine;
+ * the bundle inside the installed app is next because a shipped app must not depend on a
+ * developer's `PATH`; `~/.local/bin` is where `uv tool install` puts `tvh` and is famously
+ * missing from a desktop session's `PATH`; `PATH` itself is last.
+ */
+function backendCandidates(options = {}) {
+  const {
+    env = process.env,
+    platform = process.platform,
+    resourcesDir = null,
+    projectRoot = null,
+    homedir = os.homedir(),
+    delimiter = path.delimiter,
+  } = options;
+  const names = isWindows(platform) ? ["tvh.exe", "tvh.cmd"] : ["tvh"];
+  const candidates = [];
+  const push = (source, command) => {
+    if (command) {
+      candidates.push({ source, command });
+    }
+  };
+  push("TVH_BACKEND", env.TVH_BACKEND);
+  for (const name of names) {
+    if (resourcesDir) {
+      push("bundle", path.join(resourcesDir, "backend", name));
+    }
+    if (projectRoot) {
+      push("bundle-dev", path.join(projectRoot, "resources", "backend", name));
+    }
+    push("uv-tool", path.join(homedir, ".local", "bin", name));
+    for (const dir of String(env.PATH ?? "").split(delimiter)) {
+      if (dir) {
+        push("PATH", path.join(dir, name));
+      }
+    }
+  }
+  return candidates;
+}
+
+/** The first candidate that is actually there, or `null` when this machine has no backend. */
+function findBackend(options = {}) {
+  const { exists = (target) => fs.existsSync(target) } = options;
+  const candidates = backendCandidates(options);
+  if (candidates.length > 0 && candidates[0].source === "TVH_BACKEND") {
+    // Named by the operator, so trusted even when this check cannot see it: it may be a
+    // wrapper, or an entry point resolvable only to the loader that starts a GUI.
+    return candidates[0];
+  }
+  return candidates.find((candidate) => exists(candidate.command)) ?? null;
+}
+
+function groupLeader(pid, platform) {
+  return isWindows(platform) ? pid : -pid;
+}
+
+function defaultKill(pid, signal) {
+  try {
+    process.kill(pid, signal);
+    return true;
+  } catch (error) {
+    // ESRCH is a process that is already gone, which is the outcome being asked for.
+    return error?.code === "ESRCH";
+  }
+}
+
+const defaultDelay = (ms) => new Promise((resolve) => setTimeout(resolve, ms).unref?.());
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function hasExited(child) {
+  return Boolean(child) && (child.exitCode !== null || child.signalCode !== null);
+}
+
+/**
+ * Asks one owned backend to stop, and waits for the whole tree to be gone.
+ *
+ * On POSIX the child is a process-group leader (`detached` in `startBackend`), so the
+ * signal goes to `-pid`: the `uv` shim, the interpreter it started and any FFmpeg still
+ * cutting are one group and one death. On Windows there is no group to signal, so
+ * `taskkill /T /F` takes the tree instead. SIGKILL only follows a group that ignored the
+ * first signal, and `stopped: false` is an honest answer rather than a retry loop.
+ */
+async function stopBackend(child, options = {}) {
+  const {
+    platform = process.platform,
+    kill = defaultKill,
+    run = (command, args) => spawnSync(command, args, { windowsHide: true }),
+    delay = defaultDelay,
+    graceMs = STOP_GRACE_MS,
+    waitMs = STOP_WAIT_MS,
+    pollMs = STOP_POLL_MS,
+  } = options;
+
+  if (!child) {
+    return { stopped: true, forced: false, pid: null };
+  }
+  const pid = child.pid ?? null;
+  const win = isWindows(platform);
+  const waitToExit = async (timeoutMs) => {
+    let waited = 0;
+    while (!hasExited(child)) {
+      if (waited >= timeoutMs) {
+        return false;
+      }
+      await delay(pollMs);
+      waited += pollMs;
+    }
+    return true;
+  };
+
+  // A child that already stopped is stopped: signalling its old process-group id could hit a
+  // pid the operating system handed to someone else.
+  if (hasExited(child)) {
+    return { stopped: true, forced: false, pid };
+  }
+  if (win) {
+    run("taskkill", ["/PID", String(pid), "/T", "/F"]);
+  } else {
+    kill(groupLeader(pid, platform), "SIGTERM");
+  }
+  let stopped = await waitToExit(graceMs);
+  let forced = false;
+  if (!stopped && !win) {
+    forced = true;
+    kill(groupLeader(pid, platform), "SIGKILL");
+    stopped = await waitToExit(waitMs);
+  }
+  return { stopped, forced, pid };
+}
+
+/** Buffers one stream and hands over whole lines; a backend log line is never split in two. */
+function watchLines(stream, onLine) {
+  if (!stream || typeof stream.on !== "function") {
+    return;
+  }
+  let buffer = "";
+  stream.on("data", (chunk) => {
+    buffer += chunk.toString();
+    let index = buffer.indexOf("\n");
+    while (index >= 0) {
+      const line = buffer.slice(0, index);
+      buffer = buffer.slice(index + 1);
+      onLine(line);
+      index = buffer.indexOf("\n");
+    }
+  });
+}
+
+/**
+ * Starts the backend and resolves once it says where it is.
+ *
+ * Three ways this can fail, each with its own message: nothing to start, a process that
+ * stopped before it was ready, and a process that never said anything. The last two kill
+ * what they can, because a shell that gives up must not leave a server behind.
+ */
+function startBackend(options = {}) {
+  const {
+    find = findBackend,
+    spawnBackend = spawn,
+    log = () => {},
+    env = process.env,
+    platform = process.platform,
+    timeoutMs = READY_TIMEOUT_MS,
+    backendArgs = BACKEND_ARGS,
+    ...stop
+  } = options;
+
+  const found = find({ ...options });
+  if (!found) {
+    // The same handle shape as a real start, so a caller that awaits `started` first never
+    // has to wonder whether it is holding a process it must stop.
+    const reason = Object.assign(new Error(NOT_FOUND), { code: "backend_not_found" });
+    return {
+      started: Promise.reject(reason),
+      exited: new Promise(() => {}),
+      child: null,
+      command: null,
+      source: null,
+      pid: null,
+      stop: async () => ({ stopped: true, forced: false, pid: null }),
+      readiness: () => Promise.reject(reason),
+    };
+  }
+
+  const child = spawnBackend(found.command, backendArgs, {
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+    // Own process group, so stopping takes the tree with it. Windows has no groups.
+    detached: !isWindows(platform),
+  });
+
+  const stopHandle = () => stopBackend(child, { ...stop, platform });
+
+  let settleStart = null;
+  const started = new Promise((resolve, reject) => {
+    settleStart = { resolve, reject };
+  });
+
+  const exited = new Promise((resolve) => {
+    child.once?.("exit", (code, signal) => resolve({ code, signal }));
+  });
+
+  let settled = false;
+  let timer = null;
+  const fail = (message, code) => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    settleStart.reject(Object.assign(new Error(message), { code }));
+    // A child that is still running behind a failed start is this shell's problem: it is
+    // already on its way out, and stopping it must not become an unhandled rejection.
+    void stopBackend(child, { ...stop, platform }).catch(() => {});
+  };
+  const succeed = (info) => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    log(`backend ready on port ${info.port}`);
+    settleStart.resolve({
+      ...info,
+      command: found.command,
+      source: found.source,
+      stop: stopHandle,
+    });
+  };
+
+  timer = setTimeout(() => {
+    fail(`The backend did not report its address within ${Math.round(timeoutMs / 1000)} s.`, "backend_timeout");
+  }, timeoutMs);
+  timer.unref?.();
+
+  const handleLine = (line) => {
+    const info = parseBootstrapLine(line);
+    if (info) {
+      succeed(info);
+      return;
+    }
+    const text = typeof line === "string" ? line.trim() : "";
+    if (text) {
+      log(hideToken(text));
+    }
+  };
+  watchLines(child.stdout, handleLine);
+  watchLines(child.stderr, handleLine);
+
+  child.once?.("error", (error) => {
+    fail(`Could not start the backend at ${found.command}: ${error?.message ?? error}`, "backend_spawn_failed");
+  });
+  child.once?.("exit", (code, signal) => {
+    fail(
+      `The backend stopped before it was ready (code ${String(code)}, signal ${String(signal)}).`,
+      "backend_exited",
+    );
+  });
+
+  return {
+    started,
+    exited,
+    child,
+    command: found.command,
+    source: found.source,
+    pid: child.pid ?? null,
+    stop: stopHandle,
+    /** The first `/health` answer this backend gives, or `null`. For an operator reading stdout. */
+    readiness: (timeoutMs2 = HEALTH_TIMEOUT_MS) =>
+      started.then((info) => readJson(`${info.base}/health`, timeoutMs2)),
+  };
+}
+
+function readJson(url, timeoutMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = (value) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+      resolve(value);
+    };
+    const request = http.get(url, (response) => {
+      let body = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => {
+        body += chunk;
+      });
+      response.on("end", () => {
+        if (response.statusCode !== 200) {
+          finish(null);
+          return;
+        }
+        try {
+          finish(JSON.parse(body));
+        } catch {
+          finish(null);
+        }
+      });
+      response.on("error", () => finish(null));
+    });
+    request.on("error", () => finish(null));
+    timer = setTimeout(() => {
+      request.destroy();
+      finish(null);
+    }, timeoutMs);
+    timer.unref?.();
+  });
+}
+
+module.exports = {
+  BACKEND_ARGS,
+  NOT_FOUND,
+  backendCandidates,
+  findBackend,
+  groupLeader,
+  hideToken,
+  isWindows,
+  parseBootstrapLine,
+  startBackend,
+  stopBackend,
+};

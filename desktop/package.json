@@ -1,0 +1,56 @@
+{
+  "name": "tvh-desktop",
+  "productName": "KWTekken VOD Helper",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Electron desktop shell for Tekken VOD Helper: windows, native menus, file dialogs and the lifetime of the Python backend.",
+  "author": "Andrew Kay",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"test/*.test.js\"",
+    "dist:linux": "electron-builder --linux AppImage",
+    "dist:win": "electron-builder --win"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "devDependencies": {
+    "electron": "45.3.2",
+    "electron-builder": "26.18.1"
+  },
+  "build": {
+    "appId": "gg.kwtekken.tvh",
+    "productName": "KWTekken VOD Helper",
+    "artifactName": "tvh-desktop-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json",
+      "src/**/*",
+      "icon.png"
+    ],
+    "extraResources": [
+      {
+        "from": "backend",
+        "to": "backend",
+        "filter": ["**/*"]
+      }
+    ],
+    "linux": {
+      "target": ["AppImage"],
+      "category": "AudioVideo",
+      "synopsis": "Desktop shell for the Tekken VOD Helper"
+    },
+    "win": {
+      "target": ["nsis", "zip"]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}
