@@ -29,8 +29,8 @@ What this contract pins:
 * Every ``BracketError`` code is answered as its own status, code and message; an exception
   the service does not name becomes the generic 500; and neither the token nor anything a
   provider said about it appears in a response body or a log record.
-* Loading a set fills the scoreboard *form* and publishes nothing: the operator's Apply
-  (``PUT /api/v1/overlay``) is what reaches the broadcast.
+* Loading a set onto the overlay fills the scoreboard and publishes it, as the legacy picker
+  did through its 120 ms overlay auto-apply. Loading a set into a match row publishes nothing.
 """
 
 import ast
@@ -720,7 +720,7 @@ def test_selection_clears_a_previous_tournaments_sets(loaded: Access, provider: 
 # ------------------------------------------------------------------ applying
 
 
-def test_apply_overlay_fills_the_scoreboard_from_the_set_and_publishes_nothing(
+def test_apply_overlay_fills_the_scoreboard_from_the_set_and_publishes_it(
     loaded: Access
 ):
     loaded_sets(loaded)
@@ -734,9 +734,12 @@ def test_apply_overlay_fills_the_scoreboard_from_the_set_and_publishes_nothing(
     assert overlay["p1score"] == 0 and overlay["p2score"] == 0
     assert (body["character1"], body["character2"]) == ("", "")
     assert body["revision"] == loaded.revision()
-    # The window's Apply (PUT /api/v1/overlay) is what reaches the broadcast, not this:
-    # a bracket listing says who is playing, and publishing it is a separate decision.
-    assert loaded.server.published == []
+    # The legacy picker's click went straight to the broadcast (the overlay auto-applies),
+    # so the OBS source sees exactly what this answer describes.
+    assert len(loaded.server.published) == 1
+    shown = loaded.server.published[0]
+    assert (shown["p1name"], shown["p2name"], shown["subtitle"]) == ("Crispy", "DeJov3", GRAND_FINAL)
+    assert (shown["p1score"], shown["p2score"]) == (0, 0)
 
 
 def test_apply_overlay_keeps_an_observed_character_over_a_remembered_default(

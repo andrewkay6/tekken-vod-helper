@@ -7838,3 +7838,20 @@ Next packet and its exact read/write scope:
   project file, an unsaved edit leaves a recovery copy, and a stale revision is still refused.
 - Untouched: Export still needs a saved project. The frontend's no-project card stays as a
   fallback but no longer appears.
+
+## Owner fix - Bracket Picker "Apply to Overlay" publishes, and Overlay Control follows (2026-12-03)
+
+- Reported by the owner: Apply to Overlay "doesn't work". Two causes. (1) The route filled the
+  scoreboard without publishing, on the belief that the legacy flow was two steps. It isn't: the
+  Tk app auto-applies the overlay 120 ms after any scoreboard field changes, so a picked set went
+  on stream at once. (2) Overlay Control is a different window with no push channel, so it kept
+  showing the old names.
+- Changed: `POST /api/v1/integrations/startgg/apply-overlay` now publishes through
+  `LiveService.apply_overlay` (`live_routes._apply_set_to_overlay`). New
+  `frontend/src/overlaySync.ts`: the picker announces a change on a same-origin BroadcastChannel
+  and Overlay Control re-reads the scoreboard. The picker's notice now says the set is on stream.
+- Tests: `test_apply_overlay_fills_the_scoreboard_from_the_set_and_publishes_it` asserts what
+  `state.json` receives. A new Live test checks a picker-published set appears in Overlay Control,
+  and it fails without the fix.
+- Still different from legacy: Overlay Control publishes only on Apply & Publish, while the Tk app
+  also auto-publishes 120 ms after typing in a scoreboard field. Left for the owner to decide.

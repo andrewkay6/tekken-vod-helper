@@ -820,12 +820,12 @@ async def _select_tournament(request: Request) -> Response:
 
 
 async def _apply_set_to_overlay(request: Request) -> Response:
-    """Load a set into the scoreboard the Overlay Control mode is showing.
+    """Load a set into the scoreboard and publish it, as the legacy picker did.
 
-    This fills the form; it does not publish it. The legacy panel was the same two steps,
-    and a route that wrote ``state.json`` here would put a bracket listing on stream
-    without the click that means the operator meant it -- ``PUT /api/v1/overlay`` is the
-    click. The characters currently beside the two names are offered because they count as
+    The legacy app auto-applies the overlay 120 ms after any scoreboard field changes, so a
+    card clicked in its picker was on stream at once. This route does the same: the bracket
+    service fills the scoreboard, then the live service publishes it to ``state.json``. The
+    characters currently beside the two names are offered because they count as
     observations: a remembered default does not overwrite what somebody already put on the
     scoreboard.
     """
@@ -841,10 +841,17 @@ async def _apply_set_to_overlay(request: Request) -> Response:
             current_character1=_clean(body.current_character1),
             current_character2=_clean(body.current_character2),
         )
+        published = _local(
+            _live(request).apply_overlay,
+            state,
+            applied.overlay,
+            character1=applied.character1,
+            character2=applied.character2,
+        )
         _accept(workspace)
         answer = StartggAppliedOverlayView(
             label=applied.label,
-            overlay=_overlay_view(applied.overlay),
+            overlay=_overlay_view(published),
             character1=applied.character1,
             character2=applied.character2,
             revision=workspace.revision,

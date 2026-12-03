@@ -25,6 +25,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent } fro
 
 import { ApiError } from "../../api/client";
 import { ErrorNotice } from "../../ErrorNotice";
+import { onOverlayChange } from "../../overlaySync";
 import { openWindow } from "../../windows";
 import {
   type LiveApi,
@@ -326,6 +327,40 @@ export function Live({ api }: LiveProps) {
 
   /** Re-reads after a refused write, which is the only way out of a conflict. */
   const reload = retryLoad;
+
+  /**
+   * Another window (the Bracket Picker) published a scoreboard: show it, as the legacy app's
+   * single shared form did. Skipped while this screen is mid-write, whose own answer wins.
+   */
+  useEffect(
+    () =>
+      onOverlayChange(() => {
+        if (busyRef.current) {
+          return;
+        }
+        void api.overlay().then(
+          (answer) => {
+            const current = boardRef.current;
+            if (current === null || busyRef.current) {
+              return;
+            }
+            const next: Board = {
+              status: answer.status,
+              overlay: answer.overlay,
+              character1: answer.character1,
+              character2: answer.character2,
+              revision: answer.revision,
+            };
+            boardRef.current = next;
+            setBoard(next);
+            setDraft(draftOf(next));
+            setConflict(false);
+          },
+          () => {},
+        );
+      }),
+    [api],
+  );
 
   /** Starts the listener. A refused start is a 200 with a code, so it is not an error path. */
   const startListener = useCallback(async () => {

@@ -41,6 +41,7 @@ import {
   type OverlayStateView,
   type OverlayStatusView,
 } from "./api";
+import { announceOverlayChange } from "../../overlaySync";
 import { Live } from "./Live";
 
 // ----------------------------------------------------------------------- the model
@@ -555,6 +556,24 @@ describe("opening Overlay Control", () => {
     // A scoreboard is still a scoreboard on a machine whose OBS is closed.
     expect(box("P1").value).toBe("googy");
     expect(button("Apply & Publish").disabled).toBe(false);
+  });
+});
+
+describe("another window changing the scoreboard", () => {
+  it("shows a set the Bracket Picker published, as the legacy app's shared form did", async () => {
+    const server = await ready(new TestLiveServer());
+    expect(box("P1").value).toBe("googy");
+
+    // The picker's apply publishes on the server, then tells every window.
+    server.overlay = { ...server.overlay, p1name: "Crispy", p2name: "DeJov3", p1score: 0, p2score: 0 };
+    server.character1 = "";
+    server.character2 = "";
+    server.revision += 2;
+    act(() => announceOverlayChange());
+
+    await waitFor(() => expect(box("P1").value).toBe("Crispy"));
+    expect(box("P2").value).toBe("DeJov3");
+    expect(box("P1 score").value).toBe("0");
   });
 });
 

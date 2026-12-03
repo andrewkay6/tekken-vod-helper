@@ -911,7 +911,7 @@ describe("applying a set", () => {
     expect(applyMatch().disabled).toBe(false);
   });
 
-  it("loads the set onto the scoreboard and says publishing is still to come", async () => {
+  it("loads the set onto the scoreboard and says it is on stream", async () => {
     const user = userEvent.setup();
     const api = new FakeApi();
     await openAndPick(api, /googy vs PWDDA/);
@@ -930,7 +930,7 @@ describe("applying a set", () => {
     ]);
     expect(
       await screen.findByText(
-        "Loaded googy vs PWDDA | Ariz (Nina / Reina) onto the scoreboard. Publish it from Overlay Control to put it on stream.",
+        "Loaded googy vs PWDDA | Ariz (Nina / Reina) onto the scoreboard. It is on stream now.",
       ),
     ).toBeTruthy();
   });

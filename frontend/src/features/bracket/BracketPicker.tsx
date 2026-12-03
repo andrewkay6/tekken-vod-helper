@@ -37,6 +37,7 @@ import {
 
 import { ApiError } from "../../api/client";
 import { ErrorNotice } from "../../ErrorNotice";
+import { announceOverlayChange } from "../../overlaySync";
 import type { ProjectEnvelope, ProjectMatch } from "../editor/api";
 import {
   type BracketApi,
@@ -459,12 +460,13 @@ export function BracketPicker({ api, matchId }: BracketPickerProps) {
       });
       overlayRef.current = { character1: answer.character1, character2: answer.character2 };
       hold(answer.revision);
+      announceOverlayChange();
       const names = namesOn(answer.overlay);
       const characters = [answer.character1, answer.character2].filter((name) => name !== "");
       setNotice(
         `Loaded ${names}${
           characters.length === 0 ? "" : ` (${characters.join(" / ")})`
-        } onto the scoreboard. Publish it from Overlay Control to put it on stream.`,
+        } onto the scoreboard. It is on stream now.`,
       );
     });
   }, [api, board, guard, hold, selectedLabel]);
