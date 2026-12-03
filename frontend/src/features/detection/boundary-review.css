@@ -1,0 +1,108 @@
+/* The Boundary review tab, drawn from theme.css.
+
+  This panel lives in the VOD Editor's right column, inside the tab panel the Matches table
+  already owns, so it inherits the editor's column height and scrolls in its own cards rather
+  than growing the window. Every colour, radius and control size is a token; nothing here
+  restates the design system, and nothing here reaches a network for a font or an image.
+*/
+
+.review {
+  gap: 10px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.review .card {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.review__alerts {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* The refused-option line sits under the server's own sentence, naming what to fix. */
+.review__refused {
+  color: var(--warn);
+  font-size: 12px;
+  margin: 0;
+}
+
+.review__failure {
+  color: var(--danger);
+  margin: 0;
+}
+
+.review__options {
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 8px 10px;
+}
+
+.review__options > summary {
+  color: var(--muted);
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.review__options[open] > summary {
+  margin-bottom: 8px;
+}
+
+.review__check {
+  display: inline-flex;
+  gap: 6px;
+}
+
+/* The job's log: the one part of this screen that grows without bound. */
+.review__log {
+  background: #0f1116;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  font-size: 11.5px;
+  list-style: none;
+  margin: 0;
+  max-height: 140px;
+  overflow: auto;
+  padding: 6px 10px;
+  white-space: pre-wrap;
+}
+
+.review__log li {
+  color: var(--muted);
+}
+
+/* A proposed boundary is aimed at, the way a row in the matches table is. */
+.review__time {
+  background: none;
+  border: 0;
+  color: var(--text);
+  cursor: pointer;
+  font-family: inherit;
+  padding: 0;
+}
+
+.review__time:hover {
+  color: var(--accent);
+}
+
+.review__table {
+  max-height: 220px;
+}
+
+.review__held ul {
+  font-size: 12px;
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.review__held li {
+  color: var(--muted);
+  margin-bottom: 3px;
+}

@@ -226,6 +226,19 @@
   min-height: 0;
 }
 
+/* The Boundary review tab holds the same box the matches table holds, and scrolls inside it. */
+.editor__review {
+  gap: 10px;
+  min-height: 0;
+}
+
+/* Both panels are mounted and one is hidden. `.col` declares `display: flex`, which an author
+   rule the user agent's `[hidden]` cannot outrank, so the hiding is said here. */
+.editor__matches[hidden],
+.editor__review[hidden] {
+  display: none;
+}
+
 .editor__side {
   width: 46px;
 }

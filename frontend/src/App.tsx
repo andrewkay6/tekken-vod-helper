@@ -4,6 +4,7 @@ import { ApiError, type Capabilities, type Health, type ProjectFeatures, type Se
 import { ErrorNotice } from "./ErrorNotice";
 import { BracketPicker } from "./features/bracket/BracketPicker";
 import type { BracketApi } from "./features/bracket/api";
+import type { DetectionApi } from "./features/detection/api";
 import { Editor } from "./features/editor/Editor";
 import type { EditorApi } from "./features/editor/api";
 import { Live } from "./features/live/Live";
@@ -39,6 +40,11 @@ export interface AppProps {
    * the placeholder packet 13b left there, so the shell can be tested with no start.gg in it.
    */
   bracketApi?: BracketApi;
+  /**
+   * The detection API the VOD Editor's Boundary review tab drives. It is built over the same
+   * client as `editorApi` in `main.tsx`, so one session and one CSRF token serve both.
+   */
+  detectionApi?: DetectionApi;
 }
 
 /** One screen of the main window. */
@@ -193,7 +199,7 @@ function unavailable(error: unknown): Startup {
   return { kind: "error", error: apiError };
 }
 
-export function App({ client, editorApi, liveApi, bracketApi }: AppProps) {
+export function App({ client, editorApi, liveApi, bracketApi, detectionApi }: AppProps) {
   const [startup, setStartup] = useState<Startup>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [path, setPath] = useState<string>(() => normalizePath(window.location.pathname));
@@ -335,7 +341,7 @@ export function App({ client, editorApi, liveApi, bracketApi }: AppProps) {
   const showPlaceholder = workspace.built && allowed;
   const editor =
     workspace.id === "editor" && editorApi !== undefined && startup.features.project
-      ? renderEditor(editorApi)
+      ? renderEditor(editorApi, detectionApi)
       : null;
   const live = workspace.id === "live" && liveApi !== undefined ? renderLive(liveApi) : null;
   const screen = editor ?? live;
@@ -427,8 +433,8 @@ function DesktopWindowPage({
 }
 
 /** The editor keeps the shell's own panel, so it adds no landmark and no second heading. */
-function renderEditor(editorApi: EditorApi): ReactNode {
-  return <Editor api={editorApi} />;
+function renderEditor(editorApi: EditorApi, detectionApi?: DetectionApi): ReactNode {
+  return <Editor api={editorApi} detectionApi={detectionApi} />;
 }
 
 /** Overlay Control keeps the shell's heading too: the window is titled, the screen is not. */

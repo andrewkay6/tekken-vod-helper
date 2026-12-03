@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { ApiClient } from "./api/client";
 import { HttpBracketApi } from "./features/bracket/api";
+import { HttpDetectionApi } from "./features/detection/api";
 import { HttpEditorApi } from "./features/editor/api";
 import { HttpLiveApi } from "./features/live/api";
 import "./theme.css";
@@ -25,6 +26,7 @@ createRoot(root).render(
       editorApi={new HttpEditorApi(client)}
       liveApi={new HttpLiveApi(client)}
       bracketApi={new HttpBracketApi(client)}
+      detectionApi={new HttpDetectionApi(client)}
     />
   </StrictMode>,
 );

@@ -6187,3 +6187,317 @@ Next packet and its exact read/write scope:
   server/live_routes.py's status answer, and writes the WebSocket route plus its tests. The
   Overlay Control mode is then the frontend packet that closes packet 18's other half; it changes
   no Python file and owns ``frontend/src/features/live/``.
+
+## Packet 22b — Boundary review tab inside the VOD Editor (2026-12-02)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. Packet 22a made "detection -> proposal ->
+  explicit Apply" a server capability; this packet puts a screen in front of it and changes no
+  request, no response and no Python file. The Boundary review tab packet 13b left disabled is
+  enabled and drives packet 22a's four detection routes and packet 10's three job routes from
+  inside the VOD Editor, so the operator reads a proposal against the project they are looking
+  at rather than against a second screen with a second idea of what is active.
+
+Current runtime/library versions:
+  Node v24.22.1 under the pinned engines field; React 19.3.1, Vite 8.3.8, @vitejs/plugin-react
+  6.3.0, Vitest 4.1.12, jsdom 27.4.0, TypeScript 5.9.3, @testing-library/react 16.3.3,
+  @testing-library/dom 10.4.2, @testing-library/user-event 14.6.10, @types/react and
+  @types/react-dom 19.3.0, @types/node 20.19.43. Python side, unmoved: CPython 3.13.5,
+  pytest 8.4.2, fastapi 0.165.0, pydantic 2.14.4. Every frontend command ran through the vendored
+  offline runner (python3 frontend/.offline-npm/run.py ci|run test|run typecheck|run build);
+  package.json, the lockfile, .npmrc, vite.config.ts, tsconfig.json, vitest.setup.ts, public/ and
+  every file under tekken_vod_helper/, tests/, prototypes/ and scripts/ were never opened for
+  edit. No dependency was added and no native or service dependency is needed: this is one
+  feature module, four lines of shell wiring and a stylesheet. dependency-report.json is not
+  inside the repository snapshot (the recorded environment at ../job-logs/dependency-report.json
+  is what packets 09, 12, 18a and 22a cite) and this packet asks for nothing beyond it. Internet
+  is disabled and nothing wants it — in particular the proposal's two artifact handles are shown
+  as facts, never fetched, because no route in 22a serves a run artifact.
+
+Packet/subpacket:
+  22b, the frontend half of packet 22 as the handoff splits it. 22a is read as the frozen
+  contract it is: the detection submission, proposal read, Apply and Reject, and the job
+  record/log/cancel trio, exactly as schemas.py defines them. The tab is the one 13b placeholder
+  this packet owns; Export Clips and Generate Metadata Only stay disabled, because their backends
+  are packet 15's and 21's and this packet invents no route for either.
+
+Prerequisites and input commits:
+  Packets 00-04, 06-14a, 16-17, 19-20, 22a and 23a at 24980ba ("Imported pinned source
+  baseline"), plus 13a, 13b and 18a as recorded above. No commit is made by this task: the owner
+  reviews and applies.
+
+Test-contract commit and expected red result:
+  frontend/src/features/detection/BoundaryReview.test.tsx (25 checks) is new, and the editor
+  gains three checks in its new "the boundary review tab" block. Red before the implementation is a
+  resolution failure rather than an assertion: ../detection/BoundaryReview does not exist, so
+  vitest exits 1 on "Failed to resolve import". The 144 checks at HEAD (18 App, 16 desktop,
+  17 client, 12 editor api, 81 editor) are not a new contract but a frozen one: each keeps its
+  title in its file, none is skipped or focused, and exactly one 13b assertion moved — the check
+  that the Boundary review tab carried the disabled attribute and the "not available" tooltip,
+  which is the placeholder this packet removes. It keeps its title ("disables the controls whose
+  screens this build does not have") and its assertions about the two export controls, and now
+  asserts the opposite of the tab: enabled, no tooltip, and still asking for nothing.
+
+Implementation commit:
+  Applied by the owner, not by this task.
+
+What this packet adds:
+  - frontend/src/features/detection/api.ts: the typed client half. JobView, JobProgress,
+    JobError, JobLogPage, DetectionProposal, ProposalMatch, ProposalBasedOn,
+    ProposalProvenance, ProposalArtifacts, ProposalDecision and DetectionOptions mirror
+    schemas.py field for field; DetectionApi is the seven methods this screen asks of
+    {POST /detection, GET /jobs/{id}, GET /jobs/{id}/log, POST /jobs/{id}/cancel,
+    GET /detection/{id}/proposal, POST /detection/{id}/apply, POST /detection/{id}/reject}, and
+    HttpDetectionApi runs them over the same RequestClient seam packet 13a uses, so a test
+    substitutes the transport rather than a socket. Optional keys are dropped, never sent as
+    undefined or null: parse_options reports a key it does not own by name, so a form field the
+    operator never touched has to leave the document rather than arrive as a stranger.
+  - frontend/src/features/detection/BoundaryReview.tsx: three cards and no fourth state.
+    The detection card offers the run (four numeric budgets and cache ceilings the schema
+    actually carries, plus the two switches, all optional) and says plainly when there is no
+    video granted to this window. The job card is the live read: the state as the lane spells it,
+    the phase and the fraction when anyone measured one, the log, and Cancel while it is still
+    cancellable. The proposal card is the review: one row per proposed boundary with its end,
+    its players, its characters and its review_flags, the run's held reasons read field by field
+    because review_items keys differ per type, the decision if the operator already answered,
+    and the two writes — Apply Proposals and Reject — that are the only reason the other six
+    routes exist.
+  - **Nothing is applied implicitly, in the component as well as on the server.** This module
+    holds no EditorApi reference: an accepted Apply hands the envelope the detection route
+    answered with up through onProjectChange, and the editor's own commit is the only thing that
+    can move a match on screen. The panel is mounted with the tab bar and hidden while Matches is
+    shown, and it asks for nothing when it mounts, so "the screen was looked at" and "the project
+    was changed" stay two different facts and a run survives a tab switch (see the review-fix entry
+    below for why hidden rather than unmounted).
+  - The polling rule, because it is the part a review cannot see in a screenshot: one status read
+    and one log page per cycle, the log cursor taken from the server's next_cursor so a line is
+    asked for once; the timer stops on a failed read and is restarted only by the operator's
+    Check status, never behind their back. A terminal state reported by any route is final:
+    `recordJob` remembers it once and the cycle refuses a `running` answer that left before it,
+    which is the ordering a Cancel and an in-flight poll genuinely produce.
+  - The proposal is read by its own effect, not by the cycle that saw the run end. The terminal
+    record flips `polling`, which runs that cycle's cleanup, which clears that cycle's `active`
+    flag — all before a real network answer can arrive — so a read awaited inside the cycle is
+    thrown away on every response slower than the render it caused. The read belongs to the job
+    (`jobRef.current.job_id === id`), so it lands whenever it lands and is dropped only when the
+    operator has moved to a different run.
+  - 409s are answered by code, not by status: revision_conflict reads
+    details.current_revision back and offers to re-read the project rather than resend;
+    invalid_request reads details.fields back and names each refused option beside the server's
+    own sentence; job_conflict, proposal_rejected, proposal_not_ready and proposal_stale are
+    shown as the server put them. ErrorNotice keeps its rule that details never reach the screen,
+    so the two fields this client can act on are lifted by name in this module and nowhere else.
+  - frontend/src/features/editor/Editor.tsx: the tab is a tab. aria-selected follows the state,
+    the disabled attribute and its tooltip are gone, the panel keeps the tabpanel id and
+    labelpairing the placeholder had, and the left column — video element, adapter, playhead — is
+    outside the swap, so crossing between Matches and Boundary review moves nothing but the
+    right column. The screen wires project=envelope, source=media, onSeek=seekPlayhead,
+    onProjectChange=commit and onProjectReload to the re-read 13b already used for a conflict;
+    a proposed timestamp seeks the video exactly as a row's own start button does, and with no
+    callback wired it is drawn as text instead of as a button that does nothing.
+  - frontend/src/features/detection/boundary-review.css and one .editor__review rule: tokens
+    only, dark only, no colour and no radius restated. The log box is the one part of the panel
+    that grows without bound and it scrolls in place; the panel itself scrolls before the window
+    does, so the window never does.
+  - Four lines of wiring (App.tsx, main.tsx, EditorProps, AppProps) thread an optional
+    DetectionApi to the editor, built in main.tsx over the application's one ApiClient, so the
+    detection writes repeat the same CSRF token the project writes do. A bare <Editor api={...}>
+    still builds its own client, which is what lets 13b's 16 checks go on rendering the editor
+    with no knowledge of this tab. /detection keeps 13b's contract and its heading: the tab is
+    where boundary review lives, and an address the desktop app no longer offers is not a reason
+    to render a second proposal screen with no project open and no video granted.
+  - Not added, on purpose: no confidence column (the schema has no confidence), no per-row
+    accept (the request has no matches field), no run-artifact fetch (no route serves one), and
+    no path, no source location and no token anywhere — three of those are 22a's rules and the
+    fourth is packet 13a's, and this packet inherits both rather than restating them.
+
+Targeted/affected checks and results (all re-measured after the last edit):
+  - python3 _sandbox_checks/fullstack_packet22b_check.py -> FULLSTACK_PACKET22B_CHECK_PASSED.
+    Offline npm ci (116 packages), 172 vitest checks (the 144 at HEAD, three new editor checks and
+    25 new Boundary review checks; one 13b assertion edited in place with its title kept, none
+    skipped), tsc --noEmit clean, vite build emitting dist/index.html with the local tab icon and
+    dist/build.json.
+  - The Python fixed set with the new build served: 2317 passed, 1 skipped in 89.89s — the same
+    counts packets 22a and 23a recorded for the same frozen corpora, none of them this packet's.
+  - tests/server/test_frontend_build.py: 7 passed, 0 skipped.
+    tests/server/test_editor_contract.py: 3 passed, 0 skipped — 13a's fixture replay still answers
+    the same bodies through the same route table after the editor gained a prop, a memo and a tab.
+  - git status --porcelain --untracked-files=all lists exactly: App.tsx, main.tsx, Editor.tsx,
+    Editor.test.tsx and editor.css modified, and the four new files under
+    frontend/src/features/detection/. Nothing else.
+
+Manual platform evidence:
+  None available in this environment and none claimed. The tab was exercised against the fake
+  model only; an operator with a real recording should run one detection end to end (queue,
+  watch the log, cancel one mid-run, apply one and save) before believing the timings this screen
+  reports about a run that takes minutes.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. The handoff names "confidence" among the things a proposal row shows. ProposalMatch carries
+     no confidence field and the service builds rows from the run's predictions with
+     start/end/players/characters/round/notes/has_recovery/has_review/review_flags, so the screen
+     shows the row's review_flags and the run's review_items and does not invent a number the
+     frozen schema does not answer. Gap reported rather than filled: adding one is 22a's to make.
+  2. DetectionOptions mirrors the ten names parse_options accepts; the form offers four of them
+     (interval, max_frames, max_requests, max_cache_frames) and two switches (cache_fine,
+     temporal). The other four are the pipeline's own refinements with rules between them
+     (adjudication_requests needs temporal; max_requests has to leave room for the allowance), and
+     a form that could state an illegal pair is worse than one that cannot ask for it. A bad
+     number still reaches the server, because the server owns what an option means and reports a
+     refused one by name — which is the check that pins this reading.
+  3. A rejected or failed run is still a job the operator can read, so the job card and the
+     proposal card render from one document rather than two screens: 22a answers a running and a
+     finished job from GET /proposal with status doing the distinguishing, and this screen reads
+     the proposal exactly once, at the transition, rather than polling two endpoints for the same
+     fact. Apply is offered only for status "complete" with rows to apply, because
+     proposal_not_ready is the answer for anything else and a button that only buys a 409 is a
+     defect with a tooltip.
+  4. The handoff's "held reasons if any" maps to review_items, whose keys differ per entry
+     (timestamp, start/end, window_start/window_end, stage, reason, match). They are read field by
+     field and a nested value is dropped rather than stringified, because run.json holds a path
+     per frame and this screen has no business printing what it cannot type.
+  5. The submission has no project argument, because the server owns which project is active and
+     packet 09's workspace is the answer. The consequence is stated rather than hidden: a proposal
+     made while project A was active belongs to A (based_on carries its id) and applying it after
+     opening B is refused as proposal_stale. This screen does not switch projects and cannot
+     re-open the one a run looked at; it reports the refusal.
+  6. The video a run reads has to be granted by this window. A project remembers a source path the
+     browser is never told about, so there is nothing to name in a grant_id until the operator
+     opens the recording here. That is 13a's design and 22a's contract, and the tab says "No video
+     is open." rather than guessing at a file it cannot see.
+  7. Two timestamps on one row are one boundary and the seek uses the start, which is what a row's
+     own button in the matches table does; an end is not a position to watch from.
+
+Decisions or blockers:
+  1. No blocker. Nothing outside the allowlist changed, the frozen contract was read rather than
+     widened, and the one existing assertion that had to move was 13b's placeholder check, moved
+     in place with its title kept.
+  2. Decision worth a reviewer's attention: BoundaryReview owns its polling. The alternative —
+     lifting job state into the editor — would put a second long-lived async loop in the screen
+     that already owns a revision, a draft, a picker and a conflict, and would make the tab's
+     lifetime a question about the editor rather than about the tab. The prop seam (pollMs) is the
+     same kind of test seam createVideoAdapter is.
+
+Follow-ups:
+  1. Export Clips and Generate Metadata Only, once packets 15 and 21 give them a route: they are
+     the last two controls in this window that promise nothing on purpose.
+  2. A run's artifacts (run.json, review.json, predictions.json, the proposed project) are named
+     by ProposalArtifacts and served by nothing; the packet that serves one owns the path rule
+     22a states and this screen will want to open what it already knows exists.
+  3. A detection that reads a recording this window has never played needs no playback
+     preparation today and none is offered; packet 12's preparation job is the thing that would
+     make a long recording kind to review, and its UI is still 13b's named gap.
+  4. The Overlay Control mode and the Bracket Picker window (packet 18a's follow-ups) are
+     unchanged by this packet and still the two mockups with an API and no screen.
+
+Next packet and its exact read/write scope:
+  Packet 15b or 21b, whichever the owner wants first: export clips and metadata generation inside
+  this window. It reads services/export.py's plan document, packet 10's lane as this packet used
+  it, and the two disabled controls at the foot of frontend/src/features/editor/Editor.tsx, and
+  writes frontend/src/features/editor/ (its two buttons) plus an export feature module beside
+  detection/. It changes no Python file, no schema and no test title, and it is the last packet
+  that can enable something in the VOD Editor without inventing an endpoint.
+
+## Packet 22b — review fixes R1–R5 (2026-12-02, round 1)
+
+Reviewed against the packet 22b entry above. Five findings: one blocking, one important, three
+minor. The first two were reproduced against the round-1 source and neither is caught by the owner
+check — the gate proves the schemas the screen speaks and the titles it keeps, not the order its
+answers arrive in. No frozen file moved: tekken_vod_helper/, every requirements file,
+frontend/package.json, the lockfile, .npmrc, index.html, vite.config.ts, tsconfig*.json,
+vitest.setup.ts and frontend/public/ stay byte-identical, and no existing test lost its title.
+
+### R1 — BLOCKER: after a poll, the proposal never reached the screen
+
+Finding (reviewer-reported):
+- The poll cycle awaited `api.proposal(jobId)` *after* `setJob(terminal)`. That record flips
+  `polling`, which runs the cycle's own cleanup, which clears the `active` flag the await's
+  continuation is gated on — so any proposal slower than the render it caused was discarded with
+  no state written and no error set. The operator was left on a job card reading "Waiting for a
+  worker." with no proposal, no Apply, no Reject and no Check status. The suite missed it because
+  the model answered every route in a microtask.
+- Red regression, measured against the round-1 shape and green after the fix: "shows the proposal
+  even when its answer lands after the poll that asked for it" (the model now answers a proposal
+  read on a 60ms timer, `proposalDelayMs`).
+
+Changes:
+- The proposal read left the cycle entirely. It is its own effect, fired when the job this screen
+  holds stops being live and taken once per job id; its guard is the job (`jobRef.current.job_id
+  === id`) and never the cycle's flag, so it lands whenever it lands and is dropped only when the
+  operator has moved to a different run — which is also what makes it survive a dev-runtime
+  remount. A failed read clears the "asked once" marker, so `Check status` retries it.
+- `submit` and `cancel` no longer fetch the proposal themselves. One route into that document
+  replaces three, and the terminal-at-submission case the two explicit calls existed for is now
+  the ordinary case the effect handles.
+
+### R2 — IMPORTANT: switching to Matches destroyed the run
+
+Finding (reviewer-reported):
+- `<BoundaryReview>` was mounted only while `tab === "review"`. A switch to Matches unmounted it
+  and dropped the job, the log cursor and the proposal: a running job could no longer be watched
+  or cancelled, a finished proposal could no longer be applied or rejected, and coming back to the
+  tab with the lane still busy answered the next submission with `job_conflict`. Packet 22b's own
+  contract says switching tabs preserves editor state.
+- Red regression, green after the fix: "keeps a detection this window started when the tab is
+  switched and back" (a run survives the round trip and `submit` is asked exactly once).
+
+Changes:
+- Both panels are mounted and the inactive one carries `hidden`; the matches panel is first in the
+  DOM, which is where `tableRows()` and `cells()` look. Each panel got its own id and each tab its
+  own `aria-controls` — they had been sharing one id, harmless only while one of them existed.
+- editor.css says the hiding: `.col` declares `display: flex`, an author declaration the user
+  agent's `[hidden]` rule cannot outrank, so without `[hidden] { display: none }` the "hidden"
+  panel would have been plainly visible in the browser.
+- The choice of `hidden` over unmount-and-restore is a fact about this test environment worth
+  recording: role queries skip hidden subtrees, so the review panel's Cancel and Apply Proposals
+  cannot collide with the marking card's Cancel and Apply — but text queries do not, which is why
+  the panel holds no "Not available in this build yet." string anywhere and why the two panels'
+  status sentences differ.
+
+### R3–R5 — the three minors
+
+- R3: `progressLine` answered "Waiting for a worker." for a job whose phase was null, terminal
+  included, so a finished run claimed to still be waiting. A terminal job now reports
+  Finished./Stopped./Cancelled. from its own state, and "Waiting for a worker." is reserved for
+  queued and running. Asserted in "cancels a running job".
+- R4: `terminalRef` was declared and read but never written — dead code whose comment described a
+  guard that did not exist. It is now set in `recordJob`, the single place a job record is adopted,
+  and the cycle refuses a `running` answer that left before it. Pinned by "keeps a cancelled job
+  cancelled when an older status answer arrives late", which the model can now express because a
+  cancelled job stays cancelled and a status read can be slowed (`jobDelayMs`).
+- R5, reported and not reproduced: the reviewer read the editor's fallback
+  `new HttpDetectionApi(new ApiClient())` as a client that never calls `session()`, so every POST
+  would go without the CSRF header. Checked against `api/client.ts`: `request()` awaits
+  `csrfToken()` for every mutating method and `csrfToken()` reads `GET /session` whenever its token
+  is null, so a fallback write is authorised and what it costs is one session read of its own. The
+  code stays — `main.tsx` hands the shared client down, so the shipped window never uses the
+  fallback, and deleting it would leave every bare `<Editor api={…}>` mount, 13b's sixteen
+  included, with a dead tab. The comment that called it "one client per editor, one CSRF token for
+  the whole run" was the misleading part and is replaced by what the client actually does.
+
+Targeted checks and results (all re-measured after the last edit, against the fixed source):
+  - python3 _sandbox_checks/fullstack_packet22b_check.py -> FULLSTACK_PACKET22B_CHECK_PASSED.
+    172 vitest checks (the 144 at HEAD, three new editor checks, 25 review checks), tsc --noEmit
+    clean, vite build clean, the Python fixed set at 2317 passed and 1 skipped,
+    test_frontend_build.py at 7 passed and test_editor_contract.py at 3 passed, both run.
+  - The two models the new checks needed: a proposal read and a status read that answer on a
+    timer, and a cancelled job that stays cancelled. Both are honest shapes of packet 10's lane;
+    neither was needed a round ago because nothing was late.
+  - git status --porcelain --untracked-files=all is unchanged in shape from the entry above: five
+    modified frontend files, one modified docs file, four new files under
+    frontend/src/features/detection/. No Python file, no frozen config.
+
+Decisions or blockers:
+  1. No blocker. R1 and R2 were real defects in behaviour the owner check cannot see; both are now
+     covered by a check that is red against the round-1 source by construction (a delayed answer, a
+     tab round trip).
+  2. Worth the owner's attention as a pattern rather than a defect: three of the five findings are
+     the cost of an effect that awaits on a flag a state update of its own clears. A later packet
+     that polls (packet 15's export jobs will) should read this screen's split — cycle for state,
+     separate read for the result — rather than rediscovering it.
+
+Next packet and its exact read/write scope:
+  Unchanged from the entry above: packet 15b or 21b (export clips, metadata generation) reads
+  services/export.py's plan and packet 10's lane as this packet used it, and writes the two
+  disabled controls in Editor.tsx plus a feature module beside detection/. Packet 15b should take
+  the polling split of this entry's R1 with it.

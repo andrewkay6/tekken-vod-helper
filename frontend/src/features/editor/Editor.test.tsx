@@ -23,6 +23,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, type AppApiClient } from "../../App";
 import { ApiError, API_PREFIX, type Capabilities, type Health, type Session } from "../../api/client";
 import {
+  type DetectionApi,
+  type DetectionProposal,
+  type JobView,
+  type ProposalMatch,
+} from "../detection/api";
+import {
   HttpEditorApi,
   type CommandFields,
   type EditorApi,
@@ -576,14 +582,16 @@ class FakeVideo implements VideoAdapter {
 }
 
 /** Mounts the screen over one API, with the fake clock attached to its video element. */
-function mount(api: EditorApi, video = new FakeVideo()) {
+function mount(api: EditorApi, video = new FakeVideo(), detectionApi?: DetectionApi) {
   const factory: VideoAdapterFactory = () => video;
-  const view = render(<Editor api={api} createVideoAdapter={factory} />);
+  const view = render(
+    <Editor api={api} createVideoAdapter={factory} detectionApi={detectionApi} />,
+  );
   return { video, ...view };
 }
 
-function mountServer(server: TestServer, video = new FakeVideo()) {
-  return mount(server.api, video);
+function mountServer(server: TestServer, video = new FakeVideo(), detectionApi?: DetectionApi) {
+  return mount(server.api, video, detectionApi);
 }
 
 /**
@@ -593,8 +601,8 @@ function mountServer(server: TestServer, video = new FakeVideo()) {
  * has to arrive after that: a clock published before the screen owns a video is a clock
  * nothing heard, which is what the playhead would say and what the tests must not rely on.
  */
-async function ready(server: TestServer) {
-  const view = mountServer(server);
+async function ready(server: TestServer, detectionApi?: DetectionApi) {
+  const view = mountServer(server, new FakeVideo(), detectionApi);
   await screen.findByRole("table");
   view.video.publish({ kind: "metadata", duration: view.video.length });
   return view;
@@ -2265,17 +2273,21 @@ describe("the desktop window", () => {
 
     const exportClips = screen.getByRole("button", { name: "Export Clips" });
     const metadata = screen.getByRole("button", { name: "Generate Metadata Only" });
-    const review = screen.getByRole("tab", { name: "Boundary review" });
-    for (const control of [exportClips, metadata, review]) {
+    for (const control of [exportClips, metadata]) {
       expect(control.hasAttribute("disabled")).toBe(true);
       expect(control.getAttribute("title")).toBe("Not available in this build yet.");
     }
     expect(screen.getByRole("tab", { name: "Matches" }).getAttribute("aria-selected")).toBe("true");
 
-    // Nothing is reached for: no export route and no review route exists yet.
+    // Packet 22b is the third control on that list gaining a screen: the tab now carries neither
+    // the disabled attribute nor the "not available" tooltip, and it still asks for nothing.
+    const review = screen.getByRole("tab", { name: "Boundary review" });
+    expect(review.hasAttribute("disabled")).toBe(false);
+    expect(review.getAttribute("title")).toBeNull();
+
+    // Nothing is reached for: no export route exists and review sends nothing until it is opened.
     await user.click(exportClips);
     await user.click(metadata);
-    await user.click(review);
     expect(server.requests).toHaveLength(1);
     expect(screen.queryByText("Not available in this build yet.")).toBeNull();
   });
@@ -2311,5 +2323,191 @@ describe("the desktop window", () => {
     expect(openWindow).toHaveBeenCalledWith("bracket-picker", undefined);
     expect(open).not.toHaveBeenCalled();
     expect(server.requests).toHaveLength(1);
+  });
+});
+
+// --------------------------------------------------------- the boundary review tab
+
+const REVIEW_JOB = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+
+function reviewJob(state: JobView["state"]): JobView {
+  return {
+    job_id: REVIEW_JOB,
+    kind: "detection",
+    state,
+    snapshot_digest: "d".repeat(64),
+    snapshot_revision: 1,
+    progress: { phase: null, fraction: null },
+    created_at: 1,
+    started_at: 2,
+    finished_at: state === "queued" || state === "running" ? null : 3,
+    cancel_requested: false,
+    error: null,
+    artifacts: ["detection:run.json"],
+    log_count: 0,
+    log_truncated: false,
+  };
+}
+
+function proposedRow(overrides: Partial<ProposalMatch>): ProposalMatch {
+  return {
+    start: 0,
+    end: null,
+    player1: "",
+    player2: "",
+    character1: "",
+    character2: "",
+    round_name: "",
+    notes: "",
+    has_recovery: false,
+    has_review: false,
+    review_flags: [],
+    ...overrides,
+  };
+}
+
+function reviewProposal(matches: ProposalMatch[]): DetectionProposal {
+  return {
+    job_id: REVIEW_JOB,
+    state: "succeeded",
+    status: "complete",
+    based_on: { project_id: "p-loaded", project_revision: 1 },
+    matches,
+    review_items: [],
+    provenance: {
+      policy_hash: null,
+      model: "a model",
+      proposal_algorithm: null,
+      counts: { sets: 1 },
+      model_calls: 1,
+      refinement_status: null,
+      source_name: "fightnight.mkv",
+      created_at: 1,
+      finished_at: 2,
+    },
+    artifacts: { run: true, review: true, predictions: true, project: false },
+    decision: null,
+    error: null,
+  };
+}
+
+describe("the boundary review tab", () => {
+  it("keeps a detection this window started when the tab is switched and back", async () => {
+    const submissions: unknown[] = [];
+    const detection: DetectionApi = {
+      submit: async (grantId, options) => {
+        submissions.push({ grantId, options });
+        return reviewJob("queued");
+      },
+      job: async () => reviewJob("queued"),
+      log: async () => ({ lines: [], next_cursor: 0, truncated: false }),
+      cancel: async () => reviewJob("cancelled"),
+      proposal: async () => reviewProposal([]),
+      apply: async () => {
+        throw new Error("nothing is applied without the operator");
+      },
+      reject: async () => reviewProposal([]),
+    };
+    const user = userEvent.setup();
+    const server = new TestServer();
+    await ready(server, detection);
+
+    // A detection reads a recording this window has granted, so open one first.
+    await user.click(screen.getByRole("button", { name: "Open video…" }));
+    await user.type(await screen.findByLabelText("Path to the video file"), "fightnight.mkv");
+    await user.click(screen.getByRole("button", { name: "Play file" }));
+    await waitFor(() => expect(sent(server, "/files/grants")).toHaveLength(1));
+
+    await user.click(screen.getByRole("tab", { name: "Boundary review" }));
+    await user.click(await screen.findByRole("button", { name: "Start detection" }));
+    expect(await screen.findByText("queued")).toBeTruthy();
+    expect(submissions).toHaveLength(1);
+
+    await user.click(screen.getByRole("tab", { name: "Matches" }));
+    await user.click(screen.getByRole("tab", { name: "Boundary review" }));
+
+    // The very same run is still on screen: its state and its Cancel, and not a second submission
+    // the single-active lane would refuse with `job_conflict`.
+    expect(screen.getByText("queued")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(submissions).toHaveLength(1);
+  });
+
+  it("keeps the video, the playhead and the selection while review is open", async () => {
+    const user = userEvent.setup();
+    const server = new TestServer();
+    const { video } = await ready(server);
+
+    await user.click(tableRows()[1]);
+    video.tick(500);
+    expect(readout()).toBe("0:08:20.000 / 0:16:40.000");
+
+    await user.click(screen.getByRole("tab", { name: "Boundary review" }));
+    // The tab has a screen behind it now, and that screen asks for nothing until it is used.
+    expect(screen.getByRole("tabpanel").textContent).toContain("No video is open.");
+    expect(document.querySelector(".editor__video")).toBeTruthy();
+    expect(server.requests).toHaveLength(1);
+
+    await user.click(screen.getByRole("tab", { name: "Matches" }));
+    expect(tableRows()[1].getAttribute("aria-selected")).toBe("true");
+    expect(readout()).toBe("0:08:20.000 / 0:16:40.000");
+  });
+
+  it("applies a proposal through the project state the editor holds", async () => {
+    // What the apply route answers with is packet 09's whole envelope, which is the only reason
+    // the editor's table moves: this screen never sends a project command.
+    const applied: ProjectEnvelope = {
+      ...new TestServer().envelope(),
+      revision: 2,
+      matches: [
+        ...fixtureRows(),
+        match({
+          match_id: "m_0004",
+          start: 610,
+          end: 720,
+          player1: "Ag",
+          player2: "SPL",
+          character1: "Claudio",
+          character2: "Lee",
+          round_name: "Grand Final",
+        }),
+      ],
+    };
+    const submit = vi.fn(async () => reviewJob("succeeded"));
+    const apply = vi.fn(async () => applied);
+    const detection: DetectionApi = {
+      submit,
+      job: async () => reviewJob("succeeded"),
+      log: async () => ({ lines: [], next_cursor: 0, truncated: false }),
+      cancel: async () => reviewJob("cancelled"),
+      proposal: async () => reviewProposal([proposedRow({ start: 610, end: 720 })]),
+      apply,
+      reject: async () => reviewProposal([]),
+    };
+    const user = userEvent.setup();
+    const server = new TestServer();
+    await ready(server, detection);
+
+    // Detection runs on the recording this window opened, so the video has to be granted first.
+    await user.click(screen.getByRole("button", { name: "Open video…" }));
+    await user.type(await screen.findByLabelText("Path to the video file"), "fightnight.mkv");
+    await user.click(screen.getByRole("button", { name: "Play file" }));
+    await waitFor(() => expect(sent(server, "/files/grants")).toHaveLength(1));
+
+    await user.click(screen.getByRole("tab", { name: "Boundary review" }));
+    await user.click(await screen.findByRole("button", { name: "Start detection" }));
+    expect(submit).toHaveBeenCalledWith("g-1", undefined);
+
+    expect(await screen.findByText("1 matches proposed.")).toBeTruthy();
+    expect(sent(server, "/project/commands")).toHaveLength(0);
+
+    await user.click(screen.getByRole("button", { name: "Apply Proposals" }));
+    expect(apply).toHaveBeenCalledWith(REVIEW_JOB, 1);
+
+    await user.click(screen.getByRole("tab", { name: "Matches" }));
+    expect(tableRows()).toHaveLength(4);
+    expect(cells(3)).toEqual(["4", "10:10", "12:00", "Ag vs SPL", "Claudio / Lee"]);
+    expect(sent(server, "/project/commands")).toHaveLength(0);
+    expect(server.revision).toBe(1);
   });
 });

@@ -29,15 +29,18 @@ import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
 } from "react";
 
-import { ApiError } from "../../api/client";
+import { ApiClient, ApiError } from "../../api/client";
 import { ErrorNotice } from "../../ErrorNotice";
 import { openWindow } from "../../windows";
+import { BoundaryReview } from "../detection/BoundaryReview";
+import { type DetectionApi, HttpDetectionApi } from "../detection/api";
 import {
   type EditorApi,
   type EditorCommand,
@@ -146,6 +149,15 @@ export interface EditorProps {
   api: EditorApi;
   /** Replaced in tests so that no timeline command depends on JSDOM playback. */
   createVideoAdapter?: VideoAdapterFactory;
+  /**
+   * The API the Boundary review tab drives.
+   *
+   * The shell hands one over in `main.tsx`, built on the application's own client, so the tab
+   * repeats the session's CSRF token like every other write. Without it this screen builds one
+   * for itself, and `ApiClient` reads `GET /session` on the way to its first mutation, so a bare
+   * `<Editor api={...}>` still posts authorised — it just pays for a session of its own.
+   */
+  detectionApi?: DetectionApi;
 }
 
 /** Elapsed media time as `M:SS` under an hour and `H:MM:SS` past one.
@@ -244,7 +256,11 @@ function writeSavedRevision(projectId: string, revision: number): void {
   }
 }
 
-export function Editor({ api, createVideoAdapter }: EditorProps) {
+export function Editor({ api, createVideoAdapter, detectionApi }: EditorProps) {
+  const detection = useMemo(
+    () => detectionApi ?? new HttpDetectionApi(new ApiClient()),
+    [detectionApi],
+  );
   const [envelope, setEnvelope] = useState<ProjectEnvelope | null>(null);
   const [startup, setStartup] = useState<"loading" | "done">("loading");
   const [startupError, setStartupError] = useState<ApiError | null>(null);
@@ -1439,7 +1455,7 @@ export function Editor({ api, createVideoAdapter }: EditorProps) {
               type="button"
               role="tab"
               id={`${tabIds}-matches`}
-              aria-controls={`${tabIds}-panel`}
+              aria-controls={`${tabIds}-matches-panel`}
               aria-selected={tab === "matches"}
               onClick={() => setTab("matches")}
             >
@@ -1449,26 +1465,29 @@ export function Editor({ api, createVideoAdapter }: EditorProps) {
               type="button"
               role="tab"
               id={`${tabIds}-review`}
-              aria-controls={`${tabIds}-panel`}
-              aria-selected={false}
-              disabled
-              title={NOT_AVAILABLE}
+              aria-controls={`${tabIds}-review-panel`}
+              aria-selected={tab === "review"}
               onClick={() => setTab("review")}
             >
               Boundary review
             </button>
           </div>
 
-          {tab === "review" ? (
-            <p className="status" id={`${tabIds}-panel`} role="tabpanel">
-              {NOT_AVAILABLE}
-            </p>
-          ) : (
+          {/**
+   * Both panels are mounted and one is hidden, because a detection outlives a tab click.
+   *
+   * Unmounting the review screen on a switch to Matches would drop the job, its log cursor and
+   * its proposal, leaving a live run nobody is watching and a lane that answers the next
+   * submission with `job_conflict`. The matches panel is also first in the DOM, which is where
+   * the table queries look.
+  */}
+          <>
             <div
               className="col grow editor__matches"
-              id={`${tabIds}-panel`}
+              id={`${tabIds}-matches-panel`}
               role="tabpanel"
               aria-labelledby={`${tabIds}-matches`}
+              hidden={tab !== "matches"}
             >
               <div className="row">
                 <span className="l">Event</span>
@@ -1621,7 +1640,24 @@ export function Editor({ api, createVideoAdapter }: EditorProps) {
                 </button>
               </div>
             </div>
-          )}
+
+            <div
+              className="col grow editor__review"
+              id={`${tabIds}-review-panel`}
+              role="tabpanel"
+              aria-labelledby={`${tabIds}-review`}
+              hidden={tab !== "review"}
+            >
+              <BoundaryReview
+                api={detection}
+                project={envelope}
+                source={media}
+                onSeek={seekPlayhead}
+                onProjectChange={(next) => commit(next)}
+                onProjectReload={() => void reloadAfterConflict()}
+              />
+            </div>
+          </>
         </div>
       </div>
     </div>
