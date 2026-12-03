@@ -262,7 +262,7 @@ class Worker:
                       main=job.get("_main"), main_offset=job.get("main_offset", 0.083),
                       mic_track=job.get("mic_track", 1), mic_gain_db=job.get("mic_gain_db"),
                       encoder=encoder, quality=job.get("quality"), scaler=job.get("scaler", "lanczos"),
-                      prio_speed=job.get("prio_speed", False))
+                      prio_speed=job.get("prio_speed", True))  # +12% speed, same quality (2026-12-03)
         segments = job.get("segments", 1)
         if segments > 1:
             self.render_segments(job, common, segments, start, duration, final, partial, folder, status, log,
