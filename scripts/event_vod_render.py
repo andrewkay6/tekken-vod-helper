@@ -70,11 +70,20 @@ def nearest(name: str, candidates, suffix: str):
     return best
 
 
+FEED_SUFFIXES = (" clean-game.mkv", " camera.mkv")
+
+
 def build_plan(event: str, day: date, combined, clean, history) -> dict:
-    """Pair each combined recording with its clean-game and camera files; choose archive names."""
+    """Pair each combined recording with its clean-game and camera files; choose archive names.
+
+    Since 2026-12-03 6:20 PM OBS writes all three into Videos itself; earlier recordings put the
+    clean feeds in Videos\\clean. `combined` is the Videos listing (feeds in it are skipped), `clean`
+    holds feed paths relative to Videos from either place."""
     folder = PurePosixPath("VODs") / event / "recordings"
     parts, warnings = [], []
-    for name in sorted(n for n in combined if event_day(n, day) and n.lower().endswith(".mkv")):
+    clean = list(clean) + [n for n in combined if n.endswith(FEED_SUFFIXES)]
+    for name in sorted(n for n in combined if event_day(n, day) and n.lower().endswith(".mkv")
+                       and not n.endswith(FEED_SUFFIXES)):
         stamp = STAMP.search(name).group(0)
         game = nearest(name, clean, " clean-game.mkv")
         camera = nearest(name, clean, " camera.mkv")
@@ -83,7 +92,7 @@ def build_plan(event: str, day: date, combined, clean, history) -> dict:
         for key, found in (("clean_game", game), ("camera", camera)):
             if found:
                 own = STAMP.search(found).group(0)
-                part[key] = {"source": "clean\\" + found,
+                part[key] = {"source": found,
                              "dest": str(folder / "{} [{}].mkv".format(own, key.replace("_", "-")))}
             else:
                 warnings.append("{}: no {} file within {} s".format(name, key.replace("_", " "), PAIR_SECONDS))
@@ -210,7 +219,7 @@ def save_plan(plan: dict, path: Path) -> None:
 def cmd_discover(args) -> int:
     day = date.fromisoformat(args.date)
     base = "C:\\Users\\KWTekken\\Videos\\"
-    plan = build_plan(args.event, day, pc_list(base + "*.mkv"), pc_list(base + "clean\\*.mkv"),
+    plan = build_plan(args.event, day, pc_list(base + "*.mkv"), ["clean\\" + n for n in pc_list(base + "clean\\*.mkv")],
                       pc_list(base + "tvh-overlay-history\\overlay-*.jsonl"))
     out = Path(args.out_dir or REPO / "build" / "work" / plan["slug"]) / "plan.json"
     out.parent.mkdir(parents=True, exist_ok=True)

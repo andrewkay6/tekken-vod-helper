@@ -15,8 +15,8 @@ class PlanTests(unittest.TestCase):
     def test_pairs_by_nearest_stamp_and_names_the_archive_copies(self):
         plan = ev.build_plan(EVENT, date(2026, 12, 10),
                              ["2026-12-10 19-30-00.mkv", "2026-12-09 19-00-00.mkv"],
-                             ["2026-12-10 19-30-01 clean-game.mkv", "2026-12-10 19-30-00 camera.mkv",
-                              "2026-12-10 19-40-00 clean-game.mkv"],
+                             ["clean\\2026-12-10 19-30-01 clean-game.mkv", "clean\\2026-12-10 19-30-00 camera.mkv",
+                              "clean\\2026-12-10 19-40-00 clean-game.mkv"],
                              ["overlay-2026-12-10.jsonl", "overlay-2026-12-11.jsonl", "overlay-2026-11-20.jsonl"])
         self.assertEqual(len(plan["parts"]), 1)
         part = plan["parts"][0]
@@ -28,6 +28,16 @@ class PlanTests(unittest.TestCase):
                          ["tvh-overlay-history\\overlay-2026-12-10.jsonl", "tvh-overlay-history\\overlay-2026-12-11.jsonl"])
         self.assertEqual(plan["warnings"], [])
         self.assertEqual(plan["slug"], "2026-12-10-basement-brawl-12")
+
+    def test_feeds_beside_the_combined_file_are_paired_not_treated_as_parts(self):
+        plan = ev.build_plan(EVENT, date(2026, 12, 10),
+                             ["2026-12-10 19-30-00.mkv", "2026-12-10 19-30-01 clean-game.mkv",
+                              "2026-12-10 19-30-00 camera.mkv"], [], ["overlay-2026-12-10.jsonl"])
+        self.assertEqual(len(plan["parts"]), 1)
+        part = plan["parts"][0]
+        self.assertEqual(part["clean_game"]["source"], "2026-12-10 19-30-01 clean-game.mkv")
+        self.assertEqual(part["camera"]["dest"], "VODs/{}/recordings/2026-12-10 19-30-00 [camera].mkv".format(EVENT))
+        self.assertEqual(plan["warnings"], [])
 
     def test_after_midnight_restart_is_a_second_part_and_missing_files_warn(self):
         plan = ev.build_plan(EVENT, date(2026, 12, 10), ["2026-12-10 19-30-00.mkv", "2026-12-11 00-10-00.mkv"],
