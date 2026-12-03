@@ -42,7 +42,7 @@ from starlette.websockets import WebSocketClose
 from ..models import ObsSettings
 from ..obs_client import ObsClient
 from ..overlay_server import OverlayServer
-from ..runtime.jobs import JobService, JobStore
+from ..runtime.jobs import JobContext, JobService, JobStore
 from ..services.brackets import BracketService
 from ..services.credentials import CredentialProvider, CredentialStore
 from ..services.detection import DetectionService
@@ -52,6 +52,7 @@ from ..services.projects import ProjectRepository
 from ..services.youtube_auth import YouTubeAuthorizer
 from ..startgg_client import fetch_bracket_sets, fetch_owned_tournaments
 from .detection_routes import add_detection_routes
+from .export_routes import ExportMedia, ExportService, add_export_routes
 from .integration_routes import add_integration_routes
 from .job_routes import add_job_routes
 from .live_routes import add_live_routes
@@ -134,19 +135,20 @@ class ServerSettings:
     """The injected runtime paths and identity of one application instance.
 
     ``credential_provider`` is an ``InitVar`` pseudo-field rather than a sixth field, and
-    so are the four live-integration factories below: each is accepted by the constructor
-    and readable on the instance like any other setting, but ``dataclasses.fields()``
-    keeps naming exactly the five fields packets 02 and 03 froze, which is what
+    so are the six wiring seams below it: each is accepted by the constructor and readable
+    on the instance like any other setting, but ``dataclasses.fields()`` keeps naming
+    exactly the five fields packets 02 and 03 froze, which is what
     :mod:`tekken_vod_helper.server.integration_routes` and the two route inventories depend
     on. They are wiring, not identity: two settings that differ only in a factory describe
     the same application, and none of their values is a credential (``None`` means the real
     one, and a factory object is not serialisable into a response).
 
-    The four exist for one reason: the overlay listener binds a real socket on a real port
-    and start.gg is a real network call, and a test suite that drives those routes must not
-    bind the port every OBS scene on the machine is pointed at or reach the provider. Each
-    seam defaults to the production class or function, so an application built with no
-    injection behaves exactly as the desktop app always did.
+    They exist for one reason: the overlay listener binds a real socket on a real port,
+    start.gg is a real network call, and an export is FFmpeg over the operator's own
+    recording. A test suite that drives those routes must not bind the port every OBS scene
+    on the machine is pointed at, reach the provider, or cut a clip. Each seam defaults to
+    the production class or function, so an application built with no injection behaves
+    exactly as the desktop app always did.
     """
 
     data_dir: Path
@@ -159,6 +161,8 @@ class ServerSettings:
     obs_client_factory: InitVar[Callable[[ObsSettings], ObsClient] | None] = None
     startgg_tournaments_fetcher: InitVar[Callable[[str], list[Any]] | None] = None
     startgg_sets_fetcher: InitVar[Callable[[str, str], list[Any]] | None] = None
+    export_media: InitVar[ExportMedia | None] = None
+    export_executor: InitVar[Callable[[JobContext], None] | None] = None
 
     def __post_init__(
         self,
@@ -167,6 +171,8 @@ class ServerSettings:
         obs_client_factory: Callable[[ObsSettings], ObsClient] | None,
         startgg_tournaments_fetcher: Callable[[str], list[Any]] | None,
         startgg_sets_fetcher: Callable[[str, str], list[Any]] | None,
+        export_media: ExportMedia | None,
+        export_executor: Callable[[JobContext], None] | None,
     ) -> None:
         # Frozen, so the assignment has to bypass ``__setattr__``; this is the documented
         # way an InitVar keeps a value the application reads back off the settings.
@@ -177,6 +183,8 @@ class ServerSettings:
             self, "startgg_tournaments_fetcher", startgg_tournaments_fetcher
         )
         object.__setattr__(self, "startgg_sets_fetcher", startgg_sets_fetcher)
+        object.__setattr__(self, "export_media", export_media)
+        object.__setattr__(self, "export_executor", export_executor)
 
 
 class _CleanupRegistry:
@@ -582,6 +590,23 @@ def create_app(settings: ServerSettings) -> FastAPI:
     detection.register()
     app.state.detection = detection
 
+    # Packet 15a: the export lane, over the same data directory, the same grant policy and
+    # the same job lane, so an export's progress, log, cancellation and restart recovery all
+    # answer on packet 10's routes rather than on a second set. Its media seam arrives on the
+    # settings because a cut is FFmpeg: an application built with no injection behaves exactly
+    # as the desktop app did, and one built by a test never spawns it. The executor is
+    # registered here for the reason packet 22a states -- a route must not be the only way a
+    # job can ever run.
+    export = ExportService(
+        jobs,
+        app.state.file_grants,
+        data_dir,
+        media=settings.export_media,
+        executor=settings.export_executor,
+    )
+    export.register()
+    app.state.export = export
+
     # Packet 20: the credentials. One store over the injected provider - ``None`` being
     # the legacy one, which is the Windows Credential Manager on Windows and the mode-600
     # JSON file elsewhere, so a token saved by the desktop app is read here and vice
@@ -633,6 +658,7 @@ def create_app(settings: ServerSettings) -> FastAPI:
     add_media_routes(app)
     add_project_routes(app)
     add_detection_routes(app)
+    add_export_routes(app)
     add_integration_routes(app)
     add_live_routes(app)
 

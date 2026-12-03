@@ -621,6 +621,10 @@ def test_the_only_routes_are_health_and_the_static_build(data_dir, static_dir):
         "/api/v1/detection/{job_id}/apply",
         "/api/v1/detection/{job_id}/proposal",
         "/api/v1/detection/{job_id}/reject",
+        # Packet 15a: the export family - a dry run, a submission, and one job's outcome.
+        "/api/v1/export",
+        "/api/v1/export/plan",
+        "/api/v1/export/{job_id}/result",
         "/api/v1/files/grants",
         "/api/v1/files/grants/{grant_id}",
         "/api/v1/files/roots",

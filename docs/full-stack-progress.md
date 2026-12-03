@@ -5509,3 +5509,270 @@ Next packet and its exact read/write scope:
   and writes the WebSocket route plus its tests. The frontend Overlay Control mode and
   Bracket Picker window can start now against the routes as frozen here; they change no
   Python file.
+
+## Packet 15a - export job HTTP routes and wiring (2026-12-02)
+
+Current architecture revision:
+  docs/full-stack-plan.md and docs/full-stack-packets.md, unchanged by this packet. Packet 14's
+  ``services/exports.py`` and packet 10's job lane now have an HTTP door: an operator's "Export
+  Clips" and "Generate Metadata Only" actions are a dry run, a queued job of kind ``export``, and
+  one outcome read. Export progress, logs, cancellation and restart recovery are packet 10's
+  routes over the same record; this packet adds no second lane, no second watcher and no second
+  way to stop a job. What is still not implemented is everything in front of it: no screen calls
+  these three routes yet (that is 15b), and no test here runs FFmpeg.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux), pytest 8.4.2, fastapi 0.165.0, starlette 1.10.0, pydantic 2.14.4 -
+  the same set packet 22a recorded. ``server/export_routes.py`` imports stdlib (contextlib,
+  json, math, dataclasses, pathlib, typing), the models, runtime.jobs, runtime.processes,
+  services.exports, services.detection (for ``redact_text`` only), services.files, thumbnails
+  and ffmpeg_tools, plus the server layer it translates. ``server/app.py`` and
+  ``server/schemas.py`` gain wiring and models; nothing else moved. No requirements file was
+  touched and no new dependency is needed. ``dependency-report.json`` is not inside this
+  repository snapshot (packets 09, 12 and 22a cite the recorded environment at
+  ../job-logs/dependency-report.json); this packet asks for nothing packets 10, 11 and 14 did
+  not already need. Internet is disabled and nothing wants it. **FFmpeg is not needed for any
+  test in this packet**: the clip cut, the thumbnail render and the process-runner factory are
+  injected before the application is built. A real-FFmpeg smoke export is listed under
+  follow-ups because it needs a binary and a tiny source file, not because it needs a decision.
+
+Packet/subpacket:
+  15a, the backend half of packet 15 as the handoff splits it. 15b (the VOD Editor's export
+  screen, ``frontend/src/features/export/``) is not started and no frontend file was touched.
+
+Prerequisites and input commits:
+  Packets 02, 03, 06, 07, 08, 09, 10, 11, 12, 13a/13b, 14, 16, 17, 18a, 19, 20 and 22a at
+  748f53d ("Imported pinned source baseline"). No commit is made by this task: the owner
+  reviews and applies.
+
+Test-contract commit and expected red result:
+  tests/server/test_export_routes.py - 76 checks, all running, none skipped. Red before
+  implementation was ``ModuleNotFoundError: No module named
+  'tekken_vod_helper.server.export_routes'``. The two route inventories were already red from
+  the first registered route (their exact-route-set assertions enumerate every path), which is
+  the inventory change this packet is allowed to make and nothing else is.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - server/export_routes.py: ``ExportService`` (plan_view, snapshot_document, submit, execute,
+    result_view, record_path, read_record, register), ``ExportMedia`` (the slicer, thumbnail
+    maker and runner factory one job may reach outside itself), ``ExportApiError`` (the refusals
+    this packet owns), ``_Record`` (the outcome document, written before the first clip and
+    rewritten after every one), ``_media_call`` (the one error translation shared by the cut and
+    the render), ``redact_text``-based ``_logging`` (the export service's logger, redacted on the
+    way *into* the job log), and the three routes.
+  - Routes and their answers:
+    ``POST /api/v1/export/plan`` -> 200 ``ExportPlanView``, 409 ``revision_conflict``,
+    422 ``save_path_required``, 422 ``invalid_request``;
+    ``POST /api/v1/export`` -> 202 ``JobView`` (packet 10's shape, via ``job_routes.job_view``),
+    409 ``job_conflict`` with ``details.active_job_id``, 422 ``export_source_missing``,
+    422 ``export_output_dir_missing``, 422 ``export_output_dir_invalid``, 422
+    ``save_path_required``, 404 ``grant_not_found``, 413 ``export_snapshot_too_large``;
+    ``GET /api/v1/export/{job_id}/result`` -> 200 ``ExportResultView`` for a job of this kind in
+    any state, 404 ``job_not_found`` for a malformed id, an unknown id or a job of another kind.
+    All three carry ``require_session``, so the two POSTs also demand the CSRF header.
+  - server/schemas.py (purely additive, and the field sets are pinned by a test):
+    ``ExportPlanRequest`` {expected_revision, metadata_only=False};
+    ``ExportSubmitRequest`` {expected_revision, metadata_only=False, output_dir_grant_id=None};
+    ``ExportOutputView`` {has_output_dir, output_name, upload_directory};
+    ``ExportPlannedClip`` {match_index, upload_id, folder_name, clip_name, thumbnail_name,
+    metadata_name, title_name, description_name, youtube_metadata_name, start, end, duration};
+    ``ExportWrittenClip`` = ``ExportPlannedClip`` + {cut, metadata_written};
+    ``ExportHeldClip`` {match_index, start, end, reasons, severity, review_kind};
+    ``ExportSkippedClip`` {match_index, start, end, reason};
+    ``ExportUnplacedInterval`` {start, end, seconds};
+    ``ExportCounts`` {segments, clips_planned, clips_written, metadata_written, held, skipped,
+    clip_seconds, unplaced_intervals, unplaced_seconds};
+    ``ExportPlanView`` {project_id, revision, metadata_only, output, counts, planned, held,
+    skipped, unplaced_play, held_report};
+    ``ExportBasedOn`` {project_id, project_revision};
+    ``ExportManifestView`` {written, name, entries, held, unplaced_intervals};
+    ``ExportIncompleteView`` {incomplete, reason=cancelled|failed|interrupted|None, detail,
+    clips_not_started};
+    ``ExportResultView`` {job_id, state, status=running|complete|failed|cancelled|interrupted,
+    metadata_only, based_on, output, counts, clips, held, skipped, manifest, incomplete, error}.
+  - server/app.py: two ``InitVar`` seams on ``ServerSettings`` - ``export_media`` and
+    ``export_executor``, the sixth and seventh of the wiring pseudo-fields for packet 20's
+    reason, so ``dataclasses.fields()`` still names exactly the five frozen ones - and the
+    service itself: built over the same data directory, grant policy and lane as everything
+    else, registered on the lane in the factory rather than from a route, and attached as
+    ``app.state.export``.
+  - The job's own vocabulary: kind ``export``; phases ``planning``, ``cutting``, ``metadata``,
+    ``manifest``; artifact handles ``export:manifest.json`` and ``export:result.json``; failure
+    codes ``export_failed``, ``export_source_missing``, ``export_source_unavailable``,
+    ``export_output_dir_missing``; and the outcome record at ``<data_dir>/export/<job_id>/result.json``.
+
+Route inventories:
+  tests/server/test_boot.py and tests/server/test_access.py were changed only where they
+  enumerate registered routes: the sorted list and the exact-route set gained the three
+  ``/api/v1/export`` paths, and the set gained the three method asserts (POST on the dry run and
+  the submission, GET on the result). No line was removed, no assertion was relaxed, and
+  ``test_no_feature_route_or_path_addressed_reader_is_registered`` and
+  ``test_no_feature_routes_or_docs_endpoints_are_registered`` pass untouched. This is the same
+  inventory-only change packets 06, 09, 18a and 22a recorded.
+
+Verification:
+  - python3 -m pytest -q -p no:cacheprovider tests/server/test_export_routes.py -> 76 passed,
+    none skipped (``-rs`` shows no skip line).
+  - python3 -m pytest -q -p no:cacheprovider tests/server/test_access.py
+    tests/server/test_boot.py tests/server/test_export_routes.py -> 544 passed.
+  - The owner check's fixed set -> 2386 passed, 8 skipped, no error, in 93s. The same command
+    with ``tests/server/test_export_routes.py`` excluded is 2310 passed, 8 skipped, so this
+    packet's own file is the whole 76-test difference and it changed no existing test's count.
+    The 8 skips are pre-existing and environmental: 1 in ``tests/runtime/test_processes.py``
+    (packet 11's Windows job-object tests, skipped on Linux) and 7 in
+    ``tests/server/test_frontend_build.py`` (skipped because ``TVH_FRONTEND_DIST`` is not set).
+  - The owner check argv, with the sha256 of
+    ``_sandbox_checks/fullstack_packet15a_check.py`` verified first (bd3bf1772eb973ea78e36c3a3d
+    aa117d8a5d5c9759461efb3baff1a9a9ab4e1c, as the brief records). Its scope, no-deletions,
+    frozen-file and route-inventory assertions pass, both of its pytest steps pass, and it prints
+    ``FULLSTACK_PACKET15A_CHECK_PASSED`` and exits 0. The pytest step round 1 could not finish is
+    the environment entry under Baseline exceptions.
+  - Scope, verified and not assumed: ``git status --porcelain --untracked-files=all`` lists
+    exactly ``tekken_vod_helper/server/{app,schemas,export_routes}.py``,
+    ``tests/server/{test_export_routes,test_access,test_boot}.py`` and this ledger - the whole
+    allowlist and nothing outside it. services/, runtime/, models.py, the legacy app and every
+    other existing test are untouched, and nothing was deleted.
+  - No test sleeps, waits on a socket, reaches FFmpeg, a model or the network. The two
+    cancellation checks park inside a clip on ``threading.Event`` pairs and wait on a lane
+    thread that is expected to return, which is the only deliberate thread in the file (the same
+    exception packet 22a recorded for the same reason).
+
+Manual check still required of the owner:
+  1. A real-FFmpeg smoke export of a tiny source: submit with the defaults, then inspect
+     ``ffprobe`` output for each clip and the actual sidecars and cut receipts on disk. The
+     seam makes every test here fake the cut, so nothing in this packet proves a stream copy
+     still lands where the plan said it would - packet 15 named that smoke as its own evidence.
+  2. A cancellation of a real export during a long re-encode, to confirm packet 11's process
+     group teardown takes the FFmpeg tree with it rather than only the job flag.
+
+Baseline exceptions (unchanged/new):
+  - Resolved by this snapshot, and recorded because round 1 of this packet failed on it and only
+    on it: ``tests/server/test_editor_contract.py`` pins packet 13a's
+    ``frontend/src/features/editor/__fixtures__/timeline-session.json``, and the round-1 copy
+    carried no ``frontend/`` tree at all, so that module's ``pytest.param`` list called
+    ``pytest.fail`` at *collection*. The check runs its fixed set without
+    ``--continue-on-collection-errors``, so that one error aborted the pytest step before the
+    export tests were reached and the round-1 ledger wrote the check off as unprintable in that
+    copy. This snapshot tracks the fixture - ``git ls-tree -r HEAD -- frontend`` names it - the
+    file collects, its 3 checks pass, and the check runs end to end: 2386 passed and 8 skipped,
+    then the route file's own 76 passed, then ``FULLSTACK_PACKET15A_CHECK_PASSED``. No file in
+    the allowlist changed to get there: it is the same round-1 diff on a snapshot carrying its
+    prerequisite. The 2383 of round 1 and the 2386 here differ by exactly those 3 checks.
+  - Unchanged: the tkinter availability rule for the legacy app tests, packet 11's Windows-only
+    job-object skips, and the boundary-suite collection errors packet 04 and packet 22a recorded
+    for the frozen corpora this snapshot does not carry (the owner check does not run them).
+  - New: none. No skip, xfail or changed expectation was introduced anywhere.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. "No project is loaded" reuses packet 09's answer rather than naming a rival:
+    ``422 save_path_required`` with packet 09's sentence, raised when the workspace holds no
+    opened project file - exactly packet 18a's precedent and its follow-up 6. The consequence
+    packet 18a recorded therefore also applies to exports: an operator who marks matches in the
+    browser without ever opening or saving a project file is refused. 15b should present the
+    export buttons only for an open project, or the owner should settle what "project loaded"
+    means once, for both families.
+  2. The source-video and output-directory refusals are this packet's own codes
+    (``export_source_missing``, ``export_output_dir_missing``, ``export_output_dir_invalid``)
+    because no existing answer means "this project names no recording" or "nowhere to write".
+    The plan route does *not* require a source: a dry run is arithmetic over the rows, and an
+    operator choosing where to put the clips is exactly the moment they want the held list.
+  3. The lane is single-active across *all* kinds, so a running detection answers an export with
+    ``409 job_conflict`` naming the detection, and vice versa. That is packet 10's admission rule
+    (one unique ``active`` index, not one per kind) and the handoff asked for "matching job lane
+    conflict semantics", so it is honoured rather than widened here. If an export should be
+    allowed beside a detection, that is a lane change with its own packet.
+  4. The snapshot is ``ProjectState.to_dict()`` in full - review journal, sequence rows and
+    machine evidence included - because the plan the job obeys is built from those rows and a
+    snapshot that dropped them would make the running job plan a *different* export from the one
+    the dry run showed, which is the disagreement ``services/exports.py`` exists to prevent. The
+    lane caps a snapshot at 256 KiB, so an unusually large project is refused with
+    ``413 export_snapshot_too_large`` (naming ``snapshot_bytes`` and ``limit_bytes``) and no job
+    queued, rather than silently planned on less evidence or answered with a 500 out of the
+    store. The way out, when a real operator hits it, is content-addressed snapshots or
+    ``sequence_source`` instead of inline rows; both are above this packet.
+  5. The export service object lives in ``server/export_routes.py``, not in
+    ``services/exports_api.py``. Packet 22a put the same shape one layer down, and this packet's
+    limits freeze ``services/``: routes, schemas and app wiring are the whole write scope. The
+    split is otherwise the same one - the service knows the lane and the seam, the routes know
+    the checks and the shapes. A later packet that may open ``services/`` should consider moving
+    it down beside ``services/exports.py``; nothing in this layout depends on the current home.
+  6. Progress is one tick per clip, read off the thumbnail call, because ``execute_export``
+    takes no progress callback of its own and one thumbnail is rendered per clip in both modes.
+    ``cutting`` is therefore the phase of a full export and ``metadata`` that of a metadata-only
+    one, ``planning`` precedes the first clip and ``manifest`` (fraction 1.0) follows the last.
+    Fractions are never invented: the planning tick is 0.0 because planning has not measured
+    anything, and the per-clip fraction is clips-through-the-heartbeat over clips planned.
+  7. Cancellation gates differ by mode on purpose. A full export is gated before each *cut*, so
+    a clip whose footage is already written is finished with its sidecars rather than abandoned
+    half a folder; a metadata-only run has no cut to gate, so it is gated before each row's
+    artifacts. Either way the record lists what exists on disk (read back with ``is_file()``, not
+    counted off callbacks), the manifest's absence is reported, and
+    ``incomplete.clips_not_started`` counts rows that were never touched at all - a row that lost
+    its sidecars is reported by its two flags, not as untouched work.
+  8. The job log is redacted on the way *in*. ``services/exports.py`` logs full sidecar paths
+    because that is what the desktop progress line has always shown, and packet 10's
+    ``GET /api/v1/jobs/{job_id}/log`` answers stored lines verbatim - so the logger this executor
+    hands the service runs every line through ``redact_text`` with the job's own literals
+    (source, export root, portrait/thumbnail/ffmpeg paths, the record directory). A test asserts
+    ``Metadata written: [path]`` reaches the log and that no line names the tree.
+  9. A job of another kind, and a malformed id, both answer ``job_not_found`` on the result
+    path - packet 22a's convention, and the same reason: the lane has the job, this resource
+    does not.
+  10. ``skipped`` is a *difference* (rows the plan offered, not held, with no ``ExportJob``
+    behind them) rather than a second copy of the planner's rules. Today the planner *holds*
+    every unusable row, so the list is empty on every reachable input and its reporting half is
+    pinned by a worked example instead. Reporting it at all is the point: a clip that vanished
+    without a hold and without a job is the bug the module docstring names.
+  11. ``GET .../result`` answers a queued or running job too, in the same shape, so 15b polls
+    one route; ``status`` is this packet's reading of the lane's ``state`` and never a second
+    state machine.
+  12. Capabilities gained no flag, as instructed. ``ProjectFeatures`` still has exactly four
+    keys and ``test_project_routes.py`` still asserts them with ``==``.
+  13. The export never consults the playback lane: the cut input is ``ProjectState.video_path``
+    from the snapshot, the same string the desktop app cut from. A test plants a preview proxy
+    beside the source and asserts neither the slicer nor the thumbnail maker was handed it.
+
+Decisions or blockers:
+  1. No blocker, in the code or around it. The owner check runs end to end in this copy, which is
+     all round 1's environment stood between this packet and a green run.
+  2. The seam is one injected value (``ExportMedia``) rather than three arguments, because the
+     three calls belong to one job's outside world and a test that fakes the cut must also fake
+     the render or it will spawn FFmpeg making a thumbnail.
+  3. ``export_executor`` replaces the whole run and is registered in ``create_app``, not in the
+     route module: a route must not be the only way a job can ever run (packet 22a's rule), and a
+     host that exports somewhere else can hand the lane a callable under the same kind.
+  4. ``ExportService`` holds ``media`` as a public attribute read when a job is claimed, so a
+     test drives one application rather than building a second to avoid FFmpeg - packet 22a's
+     reason for the same choice.
+  5. Nothing outside the allowlist moved: no service, runtime, model, legacy module, frontend
+     file or requirements file changed, nothing was deleted, and the only existing tests touched
+     are the two route inventories, additively.
+
+Follow-ups:
+  1. Packet 15b - the VOD Editor's export screen: the plan read behind the two buttons, the
+     submission with ``expected_revision``, the job progress and log from packet 10's routes, the
+     cancel button, the outcome list with its incomplete notice and retry, and the held-boundary
+     report a reviewer has to see before exporting.
+  2. The real-FFmpeg smoke export packet 15 asked for (tiny source, ffprobe over the result,
+     actual sidecars and cut receipts), and the owned-process cancellation against a live child.
+  3. An output-directory picker for 15b: ``output_dir_grant_id`` is wired and tested, and a
+     directory grant under an approved root is the only way to name a root the project does not
+     already hold.
+  4. If an export and a detection should be able to run beside each other, that is a lane
+     decision for packet 10's owner (one active row per kind, or a queue), not something to
+     paper over in a route.
+  5. Moving the export lane object down into ``services/`` once that layer is in scope (gap 5).
+  6. The owner decision on gap 1: one no-project answer for both families, or a meaning that
+     does not require a saved file.
+
+Next packet and its exact read/write scope:
+  Packet 15b - the export screen in the VOD Editor. Reads this entry, the three routes and their
+  codes, ``ExportPlanView``/``ExportResultView`` and their field names, packet 10's job, log,
+  cancel and list routes over a job of kind ``export``, packet 13b's VOD Editor frame and packet
+  04's shell and pending-work rules. Writes ``frontend/src/features/export/`` with its test, the
+  export placeholder in packet 04's shell, and its own feature flag if 15b needs one (it can
+  read the routes instead). It must not change ``server/export_routes.py``'s check order, its
+  snapshot shape, or ``services/exports.py``.

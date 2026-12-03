@@ -955,3 +955,232 @@ class StartggAppliedMatchView(BaseModel):
     kept_observed_players: list[str]
     match: CapturedMatchView
     revision: int
+
+
+# ------------------------------------------------------------------ packet 15a: export
+
+
+class ExportPlanRequest(BaseModel):
+    """A dry run of the export the active project would write.
+
+    ``expected_revision`` is here because a plan is a statement about one view of the
+    project: a plan built against revision 3 and shown beside revision 9's rows is a lie
+    about clips that may no longer exist. ``metadata_only`` changes what the same plan
+    would leave on disk -- the folders, thumbnail and every sidecar either way, the clips
+    only when it is false -- so the screen that offers both buttons asks one question.
+    """
+
+    expected_revision: int
+    metadata_only: bool = False
+
+
+class ExportSubmitRequest(BaseModel):
+    """The export to queue, at the revision the caller was looking at.
+
+    ``output_dir_grant_id`` is the only way to name a directory that is not the project's
+    own, and it is a grant rather than a path for packet 03's reason: a browser-side
+    string is not a location this server agreed it may write into. Omitted, the project's
+    ``output_dir`` is the export root, which is what the desktop app has always done.
+    """
+
+    expected_revision: int
+    metadata_only: bool = False
+    output_dir_grant_id: str | None = Field(default=None, min_length=1)
+
+
+class ExportOutputView(BaseModel):
+    """Where an export writes, as a response is allowed to say.
+
+    ``output_name`` is the base name of the export root and never its path: an operator's
+    recording share is a fact about the machine the server runs on, in the same way a
+    project's media path is, and packet 09 answers those as presence flags.
+    ``upload_directory`` is the fixed folder inside that root that holds the clips and the
+    manifest -- a layout constant from the export service, not a location.
+    """
+
+    has_output_dir: bool
+    output_name: str | None
+    upload_directory: str
+
+
+class ExportPlannedClip(BaseModel):
+    """One clip an export would write, by name and by bounds.
+
+    Every name is a base name relative to the export root, so a screen can show what the
+    manifest will list without learning where the operator keeps it. ``match_index`` is
+    the 1-based ordinal the manifest and the sidecars use, not the session's ``match_id``:
+    an export is addressed by the row it came from, and a runtime id is a fact about the
+    workspace that no longer owns the job once it is submitted.
+    """
+
+    match_index: int
+    upload_id: str
+    folder_name: str
+    clip_name: str
+    thumbnail_name: str
+    metadata_name: str
+    title_name: str
+    description_name: str
+    youtube_metadata_name: str
+    start: float
+    end: float
+    duration: float
+
+
+class ExportWrittenClip(ExportPlannedClip):
+    """A planned clip plus what the job actually left behind.
+
+    The two flags are read off the export root after the job stopped rather than counted
+    while it ran, so they say what is on disk -- which is the only thing a cancelled
+    export's operator can act on.
+    """
+
+    cut: bool
+    metadata_written: bool
+
+
+class ExportHeldClip(BaseModel):
+    """A clip the plan refuses to cut, with the reasons the plan gives.
+
+    A held clip is reported and never silently dropped: ``services/exports.py`` carries the
+    same rule into the manifest, and this is the answer that lets a screen say *why* before
+    anybody exports.
+    """
+
+    match_index: int
+    start: float | None
+    end: float | None
+    reasons: list[str]
+    severity: str | None
+    review_kind: str | None
+
+
+class ExportSkippedClip(BaseModel):
+    """A clip the plan could not give a usable end for.
+
+    Distinct from a hold on purpose: a hold is a reviewer's decision that has to be
+    answered, and this is arithmetic that failed -- an end that is missing or sits at or
+    before the start. The legacy export logs one line per skip; this is the same fact with
+    a place to put it.
+    """
+
+    match_index: int
+    start: float | None
+    end: float | None
+    reason: str
+
+
+class ExportUnplacedInterval(BaseModel):
+    """A stretch of the recording no clip claims."""
+
+    start: float
+    end: float
+    seconds: float
+
+
+class ExportCounts(BaseModel):
+    """The one arithmetic both the plan and the result answer with.
+
+    ``clips_written`` and ``metadata_written`` are the two a dry run can only answer 0 for,
+    which is why they live in the same model rather than in a second one a client would
+    have to keep in step field by field.
+    """
+
+    segments: int
+    clips_planned: int
+    clips_written: int
+    metadata_written: int
+    held: int
+    skipped: int
+    clip_seconds: float
+    unplaced_intervals: int
+    unplaced_seconds: float
+
+
+class ExportPlanView(BaseModel):
+    """What an export would write, and what it would leave out.
+
+    Nothing was created to answer this: the plan is the same ``boundary_review.export_plan``
+    result the export itself obeys, so the confirmation and the export cannot disagree about
+    which clips exist. ``held_report`` is the service's own human text, redacted like every
+    other string here.
+    """
+
+    project_id: str
+    revision: int
+    metadata_only: bool
+    output: ExportOutputView
+    counts: ExportCounts
+    planned: list[ExportPlannedClip]
+    held: list[ExportHeldClip]
+    skipped: list[ExportSkippedClip]
+    unplaced_play: list[ExportUnplacedInterval]
+    held_report: str
+
+
+class ExportBasedOn(BaseModel):
+    """Which project, at which revision, this export was submitted against.
+
+    The snapshot is the answer to "what did this job read?"; these two fields are the
+    answer to "was that the project I was looking at?", because the job never re-reads the
+    workspace and an edit made while it ran is deliberately not in it.
+    """
+
+    project_id: str
+    project_revision: int | None
+
+
+class ExportManifestView(BaseModel):
+    """Summary of ``_youtube_uploads/manifest.json``, without its paths.
+
+    ``entries`` is the upload queue's length and ``held`` the block the manifest carries
+    beside it: a folder that quietly omits a held match is the failure this whole family
+    reports instead of hiding.
+    """
+
+    written: bool
+    name: str
+    entries: int
+    held: int
+    unplaced_intervals: int
+
+
+class ExportIncompleteView(BaseModel):
+    """The notice that an export stopped before it was through.
+
+    A cancelled or failed export leaves real files behind -- a clip, its sidecars, no
+    manifest -- and "it stopped" is not the same answer as "it wrote nothing".
+    ``clips_not_started`` is what the operator has left to do before retrying.
+    """
+
+    incomplete: bool
+    reason: Literal["cancelled", "failed", "interrupted"] | None
+    detail: str | None
+    clips_not_started: int
+
+
+class ExportResultView(BaseModel):
+    """One export job's outcome, answered the same way whatever it did.
+
+    ``state`` is the lane's own record and ``status`` this packet's reading of it, so a
+    client polling this route sees one shape from the first response to the last:
+    ``running`` until the job is terminal, then ``complete``, ``failed``, ``cancelled`` or
+    ``interrupted``. The counts and per-clip flags come from the export root, the holds and
+    skips from the plan the job was built from, and no field here is a filesystem location.
+    """
+
+    job_id: str
+    state: Literal[
+        "queued", "running", "succeeded", "failed", "cancelled", "interrupted"
+    ]
+    status: Literal["running", "complete", "failed", "cancelled", "interrupted"]
+    metadata_only: bool
+    based_on: ExportBasedOn
+    output: ExportOutputView
+    counts: ExportCounts
+    clips: list[ExportWrittenClip]
+    held: list[ExportHeldClip]
+    skipped: list[ExportSkippedClip]
+    manifest: ExportManifestView
+    incomplete: ExportIncompleteView
+    error: JobError | None

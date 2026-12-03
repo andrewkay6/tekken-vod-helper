@@ -488,6 +488,10 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
         "/api/v1/detection/{job_id}/proposal",
         "/api/v1/detection/{job_id}/apply",
         "/api/v1/detection/{job_id}/reject",
+        # Packet 15a: the export dry run, the export job, and its outcome.
+        "/api/v1/export",
+        "/api/v1/export/plan",
+        "/api/v1/export/{job_id}/result",
         "/api/v1/integrations/credentials",
         # Packet 18a: the OBS settings, their check, and the start.gg bracket picker.
         "/api/v1/integrations/obs/check",
@@ -529,6 +533,10 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
     assert routes["/api/v1/detection/{job_id}/proposal"] == ["GET"]
     assert routes["/api/v1/detection/{job_id}/apply"] == ["POST"]
     assert routes["/api/v1/detection/{job_id}/reject"] == ["POST"]
+    # Packet 15a: an export is planned and submitted as a POST, and its outcome is read.
+    assert routes["/api/v1/export/plan"] == ["POST"]
+    assert routes["/api/v1/export"] == ["POST"]
+    assert routes["/api/v1/export/{job_id}/result"] == ["GET"]
     # Packet 20: the credentials status is a read, its writes are PUT/DELETE, and the
     # YouTube family has two completion doors - the browser callback and the paste.
     assert routes["/api/v1/integrations/credentials"] == ["GET"]
