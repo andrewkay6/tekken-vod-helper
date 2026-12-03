@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Devbox client for the Mac render worker, over the restricted ``tvh-render`` SSH key.
 
+  mac_render.py start                         # start the worker if it isn't running (submit does this too)
   mac_render.py health
   mac_render.py status [ID]
   mac_render.py log ID [LINES]
@@ -38,6 +39,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("health")
+    sub.add_parser("start")
     s = sub.add_parser("status"); s.add_argument("id", nargs="?")
     s = sub.add_parser("log"); s.add_argument("id"); s.add_argument("lines", nargs="?", default="40")
     s = sub.add_parser("cancel"); s.add_argument("id")
@@ -53,6 +55,10 @@ def main(argv=None):
     s.add_argument("--quality", type=int)
     args = ap.parse_args(argv)
 
+    if args.cmd == "start":
+        return ssh("start").returncode
+    if args.cmd in ("selftest", "submit", "reconstruct"):
+        ssh("start")
     if args.cmd == "health":
         return ssh("health").returncode
     if args.cmd == "status":

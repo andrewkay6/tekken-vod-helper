@@ -7,8 +7,14 @@ Two roles in one file:
          hardware decoder to a GUI session; from SSH it stalls). Takes one queued job at a time, draws the
          overlay with Chrome, renders with ffmpeg at low priority, and reports progress in status.json.
 ``ssh``  The only thing the devbox's SSH key may run (authorized_keys ``command=``). Reads
-         SSH_ORIGINAL_COMMAND: ``submit`` (job JSON on stdin), ``status [id]``, ``log ID [lines]``,
+         SSH_ORIGINAL_COMMAND: ``start``, ``submit`` (job JSON on stdin), ``status [id]``, ``log ID [lines]``,
          ``cancel ID``, ``artifact ID NAME``, ``health``. Nothing else; no shell.
+
+How it runs (2026-12-03): macOS privacy (TCC) blocks a LaunchAgent from the storage drive unless the
+interpreter is granted Full Disk Access in System Settings, and there is no screen access to the Mac. A process
+started over SSH inherits sshd's access, so ``start`` launches ``run`` detached from the SSH session instead.
+VideoToolbox's hardware *decoder* stalls outside a desktop session, so that worker decodes in software
+(benchmark: 4.86x realtime with HEVC q65); the hardware *encoder* works either way.
 
 Jobs only name files under the Tekken storage root, never write outside ``VODs/`` and never overwrite. The
 output is written as ``NAME.partial.mp4`` and renamed when complete.
@@ -31,6 +37,7 @@ HOME = Path(os.environ.get("TVH_RENDER_HOME", Path.home() / "tvh-render"))
 CONFIG = HOME / "config.json"
 QUEUE, JOBS = HOME / "queue", HOME / "jobs"
 HEARTBEAT = HOME / "heartbeat.json"
+LOCK = HOME / "worker.lock"
 DEFAULT_ROOT = "/Volumes/SharedStorage/Videos/Tekken"
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 KINDS = ("reconstruct", "upscale", "selftest")
@@ -52,6 +59,8 @@ def config() -> dict:
             "ffprobe": shutil.which("ffprobe", path=TOOL_PATH) or "ffprobe"}
     if CONFIG.exists():
         data.update(json.loads(CONFIG.read_text()))
+    # Hardware decode only inside a desktop session (a LaunchAgent sets TVH_RENDER_GUI); it stalls over SSH.
+    data.setdefault("hwaccel", bool(os.environ.get("TVH_RENDER_GUI")))
     return data
 
 
@@ -87,7 +96,7 @@ def validate(job: dict, root: Path, check_files=True) -> dict:
     if not isinstance(job, dict):
         raise JobError("job must be a JSON object")
     allowed = {"id", "kind", "clean", "camera", "main", "timeline", "output", "encoder", "quality", "mic_gain_db",
-               "mic_track", "camera_offset", "main_offset", "start", "duration", "camera_size", "note"}
+               "mic_track", "camera_offset", "main_offset", "start", "duration", "camera_size", "note", "decode"}
     unknown = set(job) - allowed
     if unknown:
         raise JobError("unknown fields: {}".format(", ".join(sorted(unknown))))
@@ -100,6 +109,8 @@ def validate(job: dict, root: Path, check_files=True) -> dict:
     out.setdefault("encoder", "videotoolbox_hevc")
     if out["encoder"] not in ENCODERS:
         raise JobError("encoder must be one of {}".format(", ".join(ENCODERS)))
+    if out.get("decode", "auto") not in ("auto", "hardware", "software"):
+        raise JobError("decode must be auto, hardware or software")
     if "quality" in out and not (isinstance(out["quality"], int) and 1 <= out["quality"] <= 100):
         raise JobError("quality must be an integer 1-100")
     for key in ("mic_gain_db", "camera_offset", "main_offset", "start", "duration"):
@@ -159,6 +170,13 @@ class Worker:
                                "storage": storage, "gui_session": bool(os.environ.get("TVH_RENDER_GUI"))})
 
     def loop(self) -> None:
+        import fcntl
+
+        self.lock = LOCK.open("w")
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return  # another worker is already running
         try:
             os.nice(10)
         except OSError:
@@ -212,7 +230,10 @@ class Worker:
         final = Path(job["_output"])
         partial = final.with_name(final.stem + ".partial.mp4")
         encoder = job["encoder"]
-        for hw in ((True, False) if rc.HWACCEL[encoder] else (False,)):
+        decode = job.get("decode", "auto")
+        want_hw = rc.HWACCEL[encoder] and (decode == "hardware" or (decode == "auto" and self.cfg["hwaccel"]))
+        passes = (True,) if decode == "hardware" else ((True, False) if want_hw else (False,))
+        for hw in passes:
             render = rc.RenderJob(clean_game=clean, camera=job.get("_camera"), overlay=overlay, output=str(partial),
                                   camera_size=camera_size, camera_offset=job.get("camera_offset", 0.05),
                                   main=job.get("_main"), main_offset=job.get("main_offset", 0.083),
@@ -298,11 +319,13 @@ def _progress_seconds(path: Path) -> float:
 def ssh_main(command: str, stdin, stdout) -> int:
     args = shlex.split(command or "")
     if not args:
-        stdout.write("commands: submit | status [ID] | log ID [LINES] | cancel ID | artifact ID NAME | health\n")
+        stdout.write("commands: start | submit | status [ID] | log ID [LINES] | cancel ID | artifact ID NAME | health\n")
         return 2
     verb, rest = args[0], args[1:]
     try:
-        if verb == "submit" and not rest:
+        if verb == "start" and not rest:
+            stdout.write(start_worker() + "\n")
+        elif verb == "submit" and not rest:
             raw = stdin.read(MAX_JOB_BYTES + 1)
             if len(raw) > MAX_JOB_BYTES:
                 raise JobError("job too large")
@@ -349,7 +372,8 @@ def ssh_main(command: str, stdin, stdout) -> int:
         elif verb == "health" and not rest:
             cfg = config()
             beat = json.loads(HEARTBEAT.read_text()) if HEARTBEAT.exists() else None
-            info = {"heartbeat_age_s": round(time.time() - beat["epoch"], 1) if beat else None, "worker": beat,
+            info = {"running": worker_running(),
+                    "heartbeat_age_s": round(time.time() - beat["epoch"], 1) if beat else None, "worker": beat,
                     "queued": len(list(QUEUE.glob("*.json"))) if QUEUE.exists() else 0,
                     "storage_root": cfg["storage_root"], "ffmpeg": _first_line([cfg["ffmpeg"], "-version"])}
             try:
@@ -365,6 +389,31 @@ def ssh_main(command: str, stdin, stdout) -> int:
         stdout.write("error: {}\n".format(exc))
         return 1
     return 0
+
+
+def worker_running() -> bool:
+    import fcntl
+
+    HOME.mkdir(parents=True, exist_ok=True)
+    with LOCK.open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        return False
+
+
+def start_worker() -> str:
+    if worker_running():
+        return "already running"
+    (HOME / "logs").mkdir(parents=True, exist_ok=True)
+    log = (HOME / "logs" / "worker.log").open("a")
+    env = dict(os.environ, PATH=TOOL_PATH)
+    env.pop("TVH_RENDER_GUI", None)
+    proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run"], stdin=subprocess.DEVNULL,
+                            stdout=log, stderr=log, start_new_session=True, close_fds=True, env=env)
+    return "started pid {}".format(proc.pid)
 
 
 def _job_id(value: str) -> str:

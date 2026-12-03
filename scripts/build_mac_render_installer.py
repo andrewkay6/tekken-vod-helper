@@ -16,10 +16,10 @@ TEMPLATE = r'''#!/bin/bash
 # TVH Mac render worker installer, built __BUILT__. Installs into ~/tvh-render for the current user (ak-llm):
 #   - the worker + renderer, a Python venv with websocket-client
 #   - the overlay font (Bahnschrift) into ~/Library/Fonts if missing
-#   - a LaunchAgent (gg.kwtekken.tvh-render) that runs the worker inside the logged-in desktop session
+#   - starts the worker in the background (the devbox restarts it over its key when needed)
 #   - ONE authorized_keys line: the devbox key, restricted to the worker's ssh commands (no shell, no forwarding)
-# Re-running it upgrades in place. To remove: launchctl bootout gui/$(id -u)/gg.kwtekken.tvh-render;
-# rm ~/Library/LaunchAgents/gg.kwtekken.tvh-render.plist; delete the "tvh-render" line in ~/.ssh/authorized_keys.
+# Re-running it upgrades in place. To remove: pkill -f tvh_render_worker.py; rm -rf ~/tvh-render;
+# delete the "tvh-render (restricted)" line in ~/.ssh/authorized_keys.
 main() {
 set -u
 export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
@@ -60,31 +60,12 @@ LINE="restrict,command=\"$R/venv/bin/python $R/app/tvh_render_worker.py ssh\" $K
 grep -v "tvh-render (restricted)" ~/.ssh/authorized_keys > ~/.ssh/authorized_keys.new; echo "$LINE" >> ~/.ssh/authorized_keys.new
 mv ~/.ssh/authorized_keys.new ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys
 say "devbox key: restricted to the worker's commands"
-mkdir -p ~/Library/LaunchAgents; P=~/Library/LaunchAgents/$LABEL.plist
-cat > $P <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
- <key>Label</key><string>$LABEL</string>
- <key>ProgramArguments</key><array><string>$R/venv/bin/python</string><string>$R/app/tvh_render_worker.py</string><string>run</string></array>
- <key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string><key>TVH_RENDER_GUI</key><string>1</string></dict>
- <key>RunAtLoad</key><true/>
- <key>KeepAlive</key><true/>
- <key>ProcessType</key><string>Standard</string>
- <key>Nice</key><integer>10</integer>
- <key>StandardOutPath</key><string>$R/logs/agent.out.log</string>
- <key>StandardErrorPath</key><string>$R/logs/agent.err.log</string>
-</dict></plist>
-PLIST
-launchctl bootout gui/$(id -u)/$LABEL 2>/dev/null
-if launchctl bootstrap gui/$(id -u) $P 2>$R/logs/bootstrap.err; then
-  say "LaunchAgent: started in the desktop session"
-else
-  say "LaunchAgent: NOT started ($(cat $R/logs/bootstrap.err)). $(whoami) must be logged in on the Mac's desktop (Screen Sharing is fine); then re-run this installer."
-fi
+# No LaunchAgent: macOS privacy blocks agents from the storage drive without a Full Disk Access grant, which
+# needs the Mac's screen. The devbox starts the worker over its restricted key instead ("start").
+launchctl bootout gui/$(id -u)/$LABEL 2>/dev/null; rm -f ~/Library/LaunchAgents/$LABEL.plist
+pkill -f "$R/app/tvh_render_worker.py run" 2>/dev/null; sleep 1
+say "worker: $(SSH_ORIGINAL_COMMAND=start $R/venv/bin/python $R/app/tvh_render_worker.py ssh)"
 sleep 6
-PYBIN=$(cd $R/venv/bin && pwd -P)/$(basename $(readlink -f $R/venv/bin/python 2>/dev/null || echo python))
-say "worker interpreter (grant this Full Disk Access if storage is blocked): $PYBIN"
 if [ -f $R/heartbeat.json ]; then say "worker heartbeat: $(cat $R/heartbeat.json | tr -d '\n')"; else say "worker heartbeat: none yet (see $R/logs/agent.err.log)"; fi
 echo; echo "Done. Paste the lines above back to Claude."
 }

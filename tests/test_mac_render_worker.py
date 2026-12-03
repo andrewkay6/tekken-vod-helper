@@ -47,6 +47,36 @@ class Base(unittest.TestCase):
         return code, out.getvalue()
 
 
+class StartTests(Base):
+    def test_start_launches_one_detached_worker(self):
+        calls = []
+
+        class FakePopen:
+            def __init__(self, args, **kwargs):
+                calls.append((args, kwargs))
+                self.pid = 4242
+        real = self.w.subprocess.Popen
+        self.w.subprocess.Popen = FakePopen
+        try:
+            self.assertEqual(self.ssh("start"), (0, "started pid 4242\n"))
+        finally:
+            self.w.subprocess.Popen = real
+        args, kwargs = calls[0]
+        self.assertEqual(args[-1], "run")
+        self.assertTrue(kwargs["start_new_session"])
+        self.assertNotIn("TVH_RENDER_GUI", kwargs["env"])
+
+    def test_running_worker_is_not_started_twice(self):
+        import fcntl
+        with self.w.LOCK.open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(self.ssh("start"), (0, "already running\n"))
+
+    def test_software_decode_outside_a_desktop_session(self):
+        os.environ.pop("TVH_RENDER_GUI", None)
+        self.assertFalse(self.w.config()["hwaccel"])
+
+
 class ValidateTests(Base):
     def test_good_job_gets_defaults_and_absolute_paths(self):
         job = self.w.validate(self.job(), self.root)
