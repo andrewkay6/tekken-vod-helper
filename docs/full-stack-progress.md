@@ -6501,3 +6501,327 @@ Next packet and its exact read/write scope:
   services/export.py's plan and packet 10's lane as this packet used it, and writes the two
   disabled controls in Editor.tsx plus a feature module beside detection/. Packet 15b should take
   the polling split of this entry's R1 with it.
+
+## Packet 13c — secondary desktop windows (2026-12-02)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet, read against its 2026-12-01 owner decision and
+  the approved windows in prototypes/desktop-mockups/mockups.html. Packet 13b registered six
+  `/window/<name>` routes and left all six showing "Not available in this build yet.". This packet
+  fills in the four utility windows whose backends already ship — Settings (`#settings`), the
+  character picker (`#character`), Match JSON (`#matchjson`) and Recover Project (`#recover`) — and
+  changes no API, no schema and no Python file. `bracket-picker` (packet 18c) and
+  `match-youtube-video` (packet 21b) are left exactly as 13b drew them, placeholder and assertions
+  alike, so the three packets do not collide on one route.
+
+Current runtime/library versions:
+  Node v24.22.1 under the pinned engines field; React 19.3.1, Vite 8.3.8, @vitejs/plugin-react
+  6.3.0, Vitest 4.1.12, jsdom 27.4.0, TypeScript 5.9.3, @testing-library/react 16.3.3,
+  @testing-library/dom 10.4.2, @testing-library/user-event 14.6.10, @types/react and
+  @types/react-dom 19.3.0, @types/node 20.19.43. Python side, unmoved: CPython 3.13.5,
+  pytest 8.4.2, uvicorn 0.54.0. Every frontend command ran through the vendored offline runner
+  (python3 frontend/.offline-npm/run.py ci|run test|run typecheck|run build); package.json, the
+  lockfile, .npmrc, vite.config.ts, tsconfig.json, vitest.setup.ts and public/ were never opened
+  for edit. No dependency was added, removed or upgraded — including no jest-dom, which is why the
+  new file reads `disabled` and `value` off the DOM instead of matching on it. Internet is
+  disabled and nothing wanted it: the character grid draws initials, not the mockup's
+  `portraits/*.webp`, because an image would be an asset this build may not add.
+
+Packet/subpacket:
+  13c, the secondary-window half of the split packet 13 and the last frontend packet that owns a
+  `/window/<name>` route not already claimed by 18c or 21b. It is a consumer of packets 09
+  (project envelope, commands, recovery), 18a (overlay, OBS endpoint and check) and 20
+  (credentials, YouTube authorization) and adds no route of its own.
+
+Prerequisites and input commits:
+  Packets 00-04, 06-12, 13a-13b, 14, 16-17, 18a, 19-20, 22a and 23a at 9b9e325 ("Imported pinned
+  source baseline"). No commit is made by this task: the owner reviews and applies. Nothing under
+  tekken_vod_helper/, tests/, prototypes/ or scripts/ changed, docs/full-stack-packets.md was not
+  touched, and the only edited existing frontend files are App.tsx (one prop, one route table) and
+  main.tsx (one wiring line).
+
+Test-contract commit and expected red result:
+  frontend/src/features/windows/SecondaryWindows.test.tsx (54 checks) is new. Red before the
+  implementation is a resolution failure rather than an assertion: `./api` and the four window
+  modules do not exist, so vitest exits 1 on "Failed to resolve import". The 144 checks at HEAD
+  (18 App, 17 client, 12 editor api, 81 editor, 16 desktop) are a frozen contract, not a new one:
+  every title still runs under its own name, none is skipped or focused, and desktop.test.tsx was
+  not edited at all — the four routes it draws with no window api still answer the placeholder
+  13b put there (see gap 1), which is what lets its six-window loop and its two-window assertions
+  survive untouched. The owner check enforces that by diffing the `it(...)` titles against HEAD.
+
+Implementation commit:
+  Applied by the owner, not by this task.
+
+What this packet adds:
+  - frontend/src/features/windows/api.ts: `WindowsApi`, which is the editor's own
+    `project`/`command`/`recovery` taken from `EditorApi` by `Pick` — so an import command or a
+    recovery action cannot mean two things in one application — over the ten integration calls
+    these windows make: credentials, the start.gg token write and delete, the YouTube client
+    write, the three authorization calls, and the OBS read/write/check trio. `HttpWindowsApi`
+    puts every one of them on the path the frozen routes answer on; a body is sent only with the
+    fields that were offered, which is what lets an OBS password be kept, replaced or cleared by
+    three different requests, and is packet 18a's rule rather than a new one.
+  - SettingsWindow.tsx: the mockup's section list over the three questions the API can actually
+    answer. General writes and clears the start.gg token; Stream Visual Settings holds the OBS
+    endpoint with a three-state password and the `POST .../obs/check` test that reports what OBS
+    said, `connected: false` included; YouTube saves one client shape at a time, starts a local
+    consent and shows the link it hands back, completes it from the address the operator pastes,
+    and revokes it. Every secret is a password box that starts empty and is blanked on the way out
+    — the server never answers with a value, so `Saved`/`Not set` pills are the whole story the
+    screen can tell, and the only text an operator can read about a stored credential.
+  - CharacterPickerWindow.tsx: `#character` — the caret in the search box, the `N of M` count, the
+    five-column grid with the chosen tile in the mockup's accent ring. The roster comes from
+    `GET /api/v1/project` → `state.characters`, falling back to `roster.ts` (see gap 9) when a
+    project has learned no names. Opened with `?match_id=…&slot=1|2` it writes that half of that
+    row through `update_details`, at the revision it read the roster at, so a row another window
+    moved answers `409` instead of being overwritten; opened from another window it posts a
+    `tvh:character` message to `window.opener`. It never calls `window.close()`: 13b settled that
+    closing is the shell's title bar.
+  - MatchJsonWindow.tsx: `#matchjson` as the raw-JSON editor the legacy application has always
+    had. The document is the project's matches in the eight fields a project file holds — sorted
+    by nothing, indented by two, with no `match_id` and no evidence flags, because those are how
+    this session addresses a row and no file ever carried them — over a read-only table of the
+    same rows so the document has a source to check against. Copy uses the clipboard when the
+    browser offers one and leaves the text selected when it does not. Apply is
+    `import_matches_json` at the revision read; the field is checked locally only for being JSON
+    at all and being a list, and every refusal past that is packet 08's own message shown
+    unchanged. A `409` is a "The project moved" card with a reload that keeps what was typed.
+  - RecoverProjectWindow.tsx: `#recover`, all 520x210 of it. `recovery.available` decides whether
+    the window asks or says "No pending recovery"; the three answers are the route's three
+    actions — `Load` accepts, `Skip` dismisses, `Delete` deletes — and each carries the revision
+    the prompt was drawn at. The envelope the write answers with becomes the screen's state, so an
+    accepted copy leaves the window describing the project it just loaded.
+  - roster.ts, windows.css, SecondaryWindows.test.tsx: the fallback roster, the four windows'
+    layout built from nothing but theme.css tokens (the mockup's character grid, its
+    label-and-field rows, the pinned action bar, and the settings split), and the contract.
+  - App.tsx and main.tsx: the routes. `AppProps.windowsApi` is the optional seam 13a and 13b
+    already use for `editorApi`, and `renderWindow` names the four windows this packet built and
+    returns null for the two it does not own, so a built window draws its screen under the frame's
+    heading while an unbuilt one keeps saying "Not available in this build yet.". Each still takes
+    its `document.title` from `windows.ts` and draws no mode switch, no banner and no second
+    level-one heading: the components use `h2` for their own sections.
+
+Targeted/affected checks and results (all re-measured after the last edit):
+  - python3 frontend/.offline-npm/run.py run test -> 198 passed (6 files: 18 App, 17 client,
+    12 editor api, 81 editor, 16 desktop, 54 windows). All 144 checks that existed at HEAD still
+    run under their own titles; the 54 new ones are this packet's, and none is skipped or focused.
+  - python3 frontend/.offline-npm/run.py run typecheck -> clean, exit 0.
+  - python3 frontend/.offline-npm/run.py run build -> exit 0; dist/index.html 0.52 kB,
+    dist/assets/index-BjmJQ4_v.css 12.89 kB, dist/assets/index-CJJvRoxH.js 275.03 kB, and
+    dist/build.json {"build_id":"web-ab7103d95d11"}. The built index.html keeps the local
+    /assets/kwtekken-icon-32.png tab icon and names no remote URL.
+  - The owner check's Python set (tests/services, tests/runtime, tests/server,
+    test_project_recovery, test_migration_fixtures, test_headless_imports, test_cut_receipt,
+    test_util, test_app_export_jobs, test_overlay_integration, test_overlay_history,
+    test_thumbnail_dual_character) with the real build exported -> 2317 passed, 1 skipped in
+    88.56s. No Python file changed in this packet, so that count is the tree's own; the one skip is
+    packet 09's recorded Windows-only job-object skip.
+  - ... tests/server/test_frontend_build.py -> 7 passed, no skip line.
+  - ... tests/server/test_editor_contract.py -> 3 passed, no skip line.
+  - Owner check _sandbox_checks/fullstack_packet13c_check.py (sha256
+    35cf4f408f2af0675b2931bee51c7791225c6b4d61cfab94b5677f9a2a427269 verified first, then exec'd)
+    -> FULLSTACK_PACKET13C_CHECK_PASSED.
+  - Scope, verified and not assumed: git status lists eleven paths — the eight new files under
+    frontend/src/features/windows/ (api.ts, roster.ts, windows.css, the four windows and their
+    test), the two edited paths (App.tsx, main.tsx), and this ledger. Nothing is deleted, no Python
+    file is touched, and package.json and the lockfile are byte-identical to the baseline.
+
+Manual platform evidence:
+  None claimed. The four screens are verified against the mockups' markup and the DOM the tests
+  read, not against a running Electron window: this host has no display, the preload bridge is a
+  later packet's, and "Settings fills 880x680 without a page scroll" is an assertion about the CSS
+  height chain rather than a screenshot. The owner check builds the bundle and hands it to the real
+  server, which is as far as the artifact is exercised here. One thing no browser test can grade
+  is named under follow-up 2.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. The window screens are drawn only where this packet's api is wired, and desktop.test.tsx is
+     unchanged because of it. `AppProps.windowsApi` follows the `editorApi` seam 13a left: with no
+     window api the four routes answer the placeholder exactly as the other two still do, which is
+     why 13b's "draws each window's heading and title with no mode switch" loop and its
+     decorative-furniture sweep keep passing without an edit. main.tsx always wires one, so no
+     operator ever sees the placeholder on these four. The alternative — building the api inside
+     App from a `client` prop typed `AppApiClient` — would have made every shell test's fake carry
+     a `request` method it does not need.
+  2. The mockup's General pane is mostly file-system settings, and this build has no route for
+     them. Output folder, Portrait folder, Thumbnail background, ffmpeg and ffprobe are answered
+     by packet 09 as presence flags inside `state.paths` and are written through the file-grant
+     routes, not through an integration endpoint; there is no "Browse…" and no defaults route, so
+     `Use Defaults` is out too. Those five rows and that button are left off the screen rather than
+     drawn as controls that could not save.
+  3. `Description boilerplate` and `Re-encode for more exact cuts` are readable — they are in
+     `state` — but not writable: `update_project_meta` accepts `event_name` and `duration` and
+     nothing else, so the two fields have no command that would take them. Reported rather than
+     solved by inventing a command name the server refuses with `invalid_command`.
+  4. OBS is drawn under `Stream Visual Settings` and the start.gg token under `General`, which is
+     where the mockup puts the token. The pane names are the mockup's; the grouping is this
+     packet's reading, and it is the only one that leaves every pane with something to answer.
+  5. "Upload" for the YouTube client is a paste of the document Google Cloud downloads, plus the
+     id-and-secret pair the same route takes. `PUT .../youtube/client` reads the file as text and
+     refuses a body carrying both shapes, so the screen sends exactly one and says so when neither
+     is complete. There is no upload route and none is implied.
+  6. The consent link is shown so the operator can open it, and `open_system_browser` stays false:
+     the server may be running where no desktop answers, and 18a's own note is that a UI rendering
+     the link has already done what opening a browser would have done. The paste-back half is the
+     flow this window exists for, because the browser that link reaches may not be able to reach
+     this server back.
+  7. The sign-in link carries the authorization `state`, which packet 20 says is the one place that
+     value may appear. It is a short-lived single-use consent, not a stored credential, and the
+     "never displays saved secrets" rule is about the token, the client and the password — all
+     three of which this window cannot read back even if it wanted to.
+  8. `#matchjson` is drawn as the mockup's rows over the contract's editor, not as the mockup's
+     per-row form. The window's job in this packet is the raw document — Copy and Import/Apply —
+     and Delete and Apply Details already live in the VOD Editor's Selected Match card; drawing
+     them twice would be two screens writing one row. The read-only table above the field is the
+     mockup's own `#`/Start/End/Players/Characters table, and `—` is its own open-end mark.
+  9. `roster.ts` is a compiled copy of tekken_vod_helper/characters.txt — 43 names, the file's own
+     order, the count the mockup prints. It is a second source of truth and is used only when
+     `state.characters` is empty, because a browser cannot read a file out of the Python package
+     and this build may fetch nothing. The alternative, an empty picker for a project with no
+     matches, would have made the window useless exactly when an operator first opens it.
+ 10. Import replaces the whole list and retires every runtime id — packet 08's rule — so Apply is
+     disabled until the document is touched, and an accepted import leaves the field holding what
+     the server answered rather than what was sent. What this window cannot preserve is a row's
+     `recovery` and `review` blocks: the envelope answers them as booleans, so a paste written
+     here carries neither, exactly as a hand-typed paste in the legacy editor would.
+ 11. The recovery prompt cannot name the copy. The mockup's line is a file name, a match count and
+     an autosave time; the envelope answers `available`, `dismissed_copy` and nothing else, and
+     packet 09 never sends a path. What is shown instead is the open project's own match count and
+     revision — the comparison an operator can actually act on — plus a note when this project has
+     already been shown the copy.
+ 12. The mockup's `Delete`/`Skip`/`Load` are kept as the button words, and they are the contract's
+     Discard/Dismiss/Recover: `delete`, `dismiss` and `accept`. The words are the owner's picture;
+     the three actions are the frozen route's.
+ 13. Every OBS route in Settings answers `422 save_path_required` when the workspace holds no
+     saved project, because that is packet 09's existing answer for "no project" and 18a
+     deliberately took it up as its own (its follow-up 6 leaves the owner decision open). The
+     screen shows that refusal in the OBS section and keeps the credentials half usable, which is
+     the honest rendering of a window whose two halves have different prerequisites.
+ 14. No eyebrow, subtitle, tagline or caption was added: the four windows carry no class with any
+     of those names and no `caption` element, and the new file asserts it for all four routes the
+     same way 13b asserts it for the six.
+
+Decisions or blockers:
+  1. No blocker.
+  2. One api module for the four windows, with the project half borrowed from `EditorApi` rather
+     than restated. The alternative — a second set of `/project*` calls — would have let a recovery
+     action or an import command mean two things in one application, which is the drift packet 09
+     exists to prevent.
+  3. Each window fetches its own data on mount and re-reads after a write, adopting the envelope
+     the server answers with. No window state is computed into disagreement with the project, and
+     no window holds a revision of its own.
+  4. A window's heading and title belong to the frame, not to the screen: the components own an
+     `h2` per section, `App.tsx` owns the `h1`, and `windows.ts` owns the title. One level-one
+     heading is what makes the shell's title the first thing a reader reaches.
+  5. A disabled control is still the honest rendering of an unbuilt action: `Clear` waits for a
+     saved token, `Revoke` for an authorized account, `Apply JSON` for a touched document, and all
+     three recovery answers for a copy that exists.
+
+Follow-ups:
+  1. The five file-system rows and the two unwritable fields of `#settings` (gaps 2 and 3): each
+     needs a route that does not exist yet, and the description boilerplate and the re-encode flag
+     need a command the frozen API does not have.
+  2. A display-backed check that the four windows fill 880x680, 640x560, 880x620 and 520x210 with
+     no page scroll, and that the mockups' own screenshots and the built pages agree. No test in
+     this repo can grade a window manager's title bar, and the sizes are asserted only as data.
+  3. The Electron shell's half: a preload exposing `window.tvhDesktop.openWindow`, real
+     `BrowserWindow` creation per entry of `windows.ts`, and the close button that would let the
+     picker end its own window. Follow-up 2 of 13b, unchanged by this packet.
+  4. The Overlay Control mode (/live) is now the last main-window screen with no content, and its
+     OBS group is the same endpoint trio this packet draws in Settings: the two screens should
+     share a component rather than discover the three-state password twice.
+  5. `bracket-picker` (packet 18c) and `match-youtube-video` (packet 21b) keep their placeholder
+     and their assertions here; each owns one case of 13b's six-window loop.
+  6. The character grid takes initials because this build ships no portraits. If the portrait
+     folder ever becomes a granted, served asset, `#character`'s avatars are the screen to move it
+     to — and the route has to answer a path before a window can draw one.
+
+Next packet and its exact read/write scope:
+  Packet 18c, the start.gg Bracket Picker window (mockup `#bracket`, route `/window/bracket-picker`):
+  it reads prototypes/desktop-mockups/mockups.html#bracket, the frozen
+  `GET .../integrations/startgg/tournaments`, `POST .../select`, `GET .../sets`,
+  `POST .../apply-overlay` and `POST .../apply-match` routes as packet 18a left them, and this
+  packet's `features/windows/api.ts`, `windows.css` and window route table. It writes
+  features/bracket/** with its own test file, replaces that one route's placeholder and that one
+  case of desktop.test.tsx's loop, and should not change the tokens, the window table, the other
+  five windows or any Python file. Packet 21b owns `match-youtube-video` and packet 18b owns the
+  overlay `/api/ws` change event; neither is in this packet's way.
+
+## Packet 13c — review fixes R1–R2 (2026-12-02, round 1)
+
+Current architecture revision:
+  the round-1 review of the packet 13c candidate above. Two required fixes and two of its three
+  non-blocking notes; no API, schema, route or Python change, no new dependency, and nothing
+  outside `frontend/src/features/windows/` was opened except this ledger.
+
+R1 — correctness: the picker wrote its own second Apply at a retired revision.
+  What the review found is real: `apply()` awaited `api.command(revision, "update_details", …)`
+  and threw the returned envelope away, so the window kept the number it opened on.
+  `ProjectWorkspace.accept_command` raises that number on every accepted command, so a second
+  Apply from this same window — a corrected misclick, or the double click that applies on the
+  spot — was answered with `409 revision_conflict`, worded as though another view had moved the
+  row when this window had moved it.
+  The fix: the revision is now state this window moves. A successful write adopts
+  `next.revision` and reads its roster back from the same envelope (writing a character is also
+  how a project learns one), and a conflict retires the number rather than reusing it: `Apply`
+  goes dark, the notice gains a Retry for that one code, and the re-read produces a usable
+  number. Two checks cover it — two Applies in a row send 7 then 8, and a retired number stays
+  retired until a re-read.
+
+R2 — docs accuracy: the ledger promised a conflict reload that keeps what was typed; the code
+  discarded it.
+  The code moved to the doc rather than the doc to the code, because a raw JSON editor whose
+  price for seeing the new revision is a thrown-away document has only offered one of the two
+  things packet 09 refuses a stale view for. `load(keepDraft)` splits the two paths the screen
+  offers: the conflict card's **Reload** takes the project's rows and revision and leaves the
+  document where the operator left it, so the next Apply is a deliberate write at the current
+  number, and **Refresh** stays the explicit "show me the project again", which does take the
+  rows into the field. The card's own sentence was rewritten to say which is which — that copy is
+  what made the contradiction visible — and one check per button pins the difference.
+
+R3–R4 — the two non-blocking notes taken.
+  - `testObs` clears the notice before it shows a check result, so "The OBS endpoint is saved."
+    cannot sit beside the answer that supersedes it.
+  - `WindowSection` no longer sets `aria-label` and `aria-labelledby` on the same section. The
+    labelledby won, so the pane name the operator chose in the section list was never announced;
+    one attribute now names the region with that pane name.
+
+R5 — the third non-blocking note, left alone on purpose.
+  The mockup fades the non-matching tiles and this grid drops them out of the DOM, which the
+  review agreed is a fair reading of "filter". The `N of M` count and the "No character matches
+  that search." line are the two things that make the drop legible, and fading 43 tiles to 28%
+  opacity inside a 640x560 window is the kind of grading no test here could check.
+
+Corrections to the entry above (superseded by R1 and R2, left in place as the round-1 record):
+  its CharacterPickerWindow phrase "at the revision it read the roster at, so a row another
+  window has since moved answers `409`" describes round-1 behaviour; the picker now carries the
+  revision it is at, so a `409` from it is only ever another window's. The Recover window already
+  adopted the envelope each action answered with, so its wording stands. The claim that no stored
+  value is painted is unchanged, and the Match JSON bullet's "a reload that keeps what was typed"
+  is now true rather than merely intended.
+
+Dependency report:
+  `dependency-report.json` is not in this working tree — nothing in the repo or the handoff
+  produced it — so the environment is the one measured here rather than one read from a file:
+  Node v24.22.1 under the pinned `engines` field, Python 3.13.5 with pytest 8.4.2, and the 116
+  packages of `package-lock.json` installed offline from the vendored cache via
+  `python3 frontend/.offline-npm/run.py ci`. No additional native or service dependency is
+  needed by this packet: it is TS, CSS and one route table, it binds no port, and it reads no
+  file outside the module it is in.
+
+Targeted/affected checks and results (all re-measured after the last edit):
+  - python3 frontend/.offline-npm/run.py run test -> 200 passed (6 files: 18 App, 17 client,
+    12 editor api, 81 editor, 16 desktop, 56 windows). The 54 window checks of round 1 are 56
+    with R1's two new cases; R2's two buttons each keep a check of their own. The 144 checks at
+    HEAD still run under their own titles, none skipped or focused, and `desktop.test.tsx` is
+    still unedited.
+  - python3 frontend/.offline-npm/run.py run typecheck -> clean, exit 0.
+  - python3 frontend/.offline-npm/run.py run build -> exit 0; dist/assets/index-BjmJQ4_v.css
+    12.89 kB, dist/assets/index-DaJOthxz.js 275.03 kB, dist/build.json
+    {"build_id":"web-0c6a9eee236f"}.
+  - Owner check _sandbox_checks/fullstack_packet13c_check.py (sha256
+    35cf4f408f2af0675b2931bee51c7791225c6b4d61cfab94b5677f9a2a427269 verified first, then exec'd)
+    -> FULLSTACK_PACKET13C_CHECK_PASSED: the Python fixed set at 2317 passed, 1 skipped, and
+    tests/server/test_frontend_build.py (7) and tests/server/test_editor_contract.py (3) both
+    run rather than skipped.

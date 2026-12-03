@@ -9,6 +9,11 @@ import { Editor } from "./features/editor/Editor";
 import type { EditorApi } from "./features/editor/api";
 import { Live } from "./features/live/Live";
 import type { LiveApi } from "./features/live/api";
+import { CharacterPickerWindow } from "./features/windows/CharacterPickerWindow";
+import { MatchJsonWindow } from "./features/windows/MatchJsonWindow";
+import { RecoverProjectWindow } from "./features/windows/RecoverProjectWindow";
+import { SettingsWindow } from "./features/windows/SettingsWindow";
+import type { WindowsApi } from "./features/windows/api";
 import { type DesktopWindow, windowForPath } from "./windows";
 
 /** Every screen the main window can be, including its startup states. */
@@ -45,6 +50,13 @@ export interface AppProps {
    * client as `editorApi` in `main.tsx`, so one session and one CSRF token serve both.
    */
   detectionApi?: DetectionApi;
+  /**
+   * The API the four utility windows read and write. Without it those routes stay the
+   * placeholder packet 13b left on them, for the same reason the editor does: a shell test
+   * that wires no integrations is not a test of the integration screens, and it should not
+   * have to invent an API to render a title.
+   */
+  windowsApi?: WindowsApi;
 }
 
 /** One screen of the main window. */
@@ -199,7 +211,7 @@ function unavailable(error: unknown): Startup {
   return { kind: "error", error: apiError };
 }
 
-export function App({ client, editorApi, liveApi, bracketApi, detectionApi }: AppProps) {
+export function App({ client, editorApi, liveApi, bracketApi, detectionApi, windowsApi }: AppProps) {
   const [startup, setStartup] = useState<Startup>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [path, setPath] = useState<string>(() => normalizePath(window.location.pathname));
@@ -282,7 +294,7 @@ export function App({ client, editorApi, liveApi, bracketApi, detectionApi }: Ap
 
   const desktop = windowForPath(path);
   if (desktop !== undefined) {
-    return <DesktopWindowPage entry={desktop} bracketApi={bracketApi} />;
+    return <DesktopWindowPage entry={desktop} bracketApi={bracketApi} windowsApi={windowsApi} />;
   }
 
   if (startup.kind === "loading") {
@@ -401,23 +413,28 @@ export function App({ client, editorApi, liveApi, bracketApi, detectionApi }: Ap
  *
  * It leaves out the mode switch because the window *is* the mode the shell opened it from,
  * and it owns its heading so the same focus rule that serves the main window lands somewhere
- * sensible when a traversal brings one up.
+ * sensible when a traversal brings one up. The heading is the frame's, never the screen's:
+ * `windows.ts` names the window and one level-one heading is what makes that name the first
+ * thing a reader or a screen reader reaches.
  *
- * The Bracket Picker is the one dialog with a screen of its own in this build, and it arrives
- * on the editor's seam: with no bracket API the window keeps the placeholder packet 13b left
- * there, which is what lets a shell test say nothing about start.gg.
+ * The Bracket Picker and the four utility windows arrive on the editor's seam: with no API
+ * for them a window keeps the placeholder packet 13b left there, which is what lets a shell
+ * test say nothing about start.gg or the integration screens.
  */
 function DesktopWindowPage({
   entry,
   bracketApi,
+  windowsApi,
 }: {
   entry: DesktopWindow;
   bracketApi?: BracketApi;
+  windowsApi?: WindowsApi;
 }) {
   const picker =
     entry.name === "bracket-picker" && bracketApi !== undefined ? (
       <BracketPicker api={bracketApi} />
     ) : null;
+  const screen = picker ?? (windowsApi === undefined ? null : renderWindow(entry.name, windowsApi));
   return (
     <main
       className={picker === null ? "window" : "window window--picker"}
@@ -427,9 +444,31 @@ function DesktopWindowPage({
       <h1 className="window__heading" tabIndex={-1}>
         {entry.heading}
       </h1>
-      {picker ?? <p className="window__body">{NOT_AVAILABLE}</p>}
+      {screen ?? <p className="window__body">{NOT_AVAILABLE}</p>}
     </main>
   );
+}
+
+/**
+ * The window's own screen, for the four the shell has built.
+ *
+ * `bracket-picker` and `match-youtube-video` answer null on purpose: they are packets 18c and
+ * 21b's routes, and a window that has no screen yet says so in the one sentence the frame
+ * already owns rather than half-drawing a form whose API belongs to somebody else.
+ */
+function renderWindow(name: string, api: WindowsApi): ReactNode {
+  switch (name) {
+    case "settings":
+      return <SettingsWindow api={api} />;
+    case "character-picker":
+      return <CharacterPickerWindow api={api} />;
+    case "match-json":
+      return <MatchJsonWindow api={api} />;
+    case "recover-project":
+      return <RecoverProjectWindow api={api} />;
+    default:
+      return null;
+  }
 }
 
 /** The editor keeps the shell's own panel, so it adds no landmark and no second heading. */

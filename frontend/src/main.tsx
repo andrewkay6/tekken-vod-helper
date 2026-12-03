@@ -7,6 +7,7 @@ import { HttpBracketApi } from "./features/bracket/api";
 import { HttpDetectionApi } from "./features/detection/api";
 import { HttpEditorApi } from "./features/editor/api";
 import { HttpLiveApi } from "./features/live/api";
+import { HttpWindowsApi } from "./features/windows/api";
 import "./theme.css";
 import "./styles.css";
 
@@ -27,6 +28,7 @@ createRoot(root).render(
       liveApi={new HttpLiveApi(client)}
       bracketApi={new HttpBracketApi(client)}
       detectionApi={new HttpDetectionApi(client)}
+      windowsApi={new HttpWindowsApi(client)}
     />
   </StrictMode>,
 );
