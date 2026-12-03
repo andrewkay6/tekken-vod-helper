@@ -455,3 +455,56 @@ def recover_games(rows, *, tracker=None, rounds_per_game=None, games_per_set=Non
     reads["budget_left_after"] = max(0, reads["allowed"] - reads["used"])
     return {"tracked": tracked, "reads": reads, "evidence_base": base.get("evidence_base"),
             "rows": base.get("rows"), "observations": len(observations)}
+
+
+# ------------------------------------------------------------------------------------ start.gg deduction
+
+
+def apply_final_scores(project: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    """Fill the winners that a set's reported score *forces*, given the games the analysis found.
+
+    Pure (returns a copy) and deductive only (Andy, 2026-12-03): with ``final_score`` "a-b" from start.gg and
+    exactly a+b games found, the set's last game went to the set winner, and when one side has no games left
+    to place every open game is the other side's (a 2-0 or 3-0 is fully known). Which of the earlier games the
+    loser took is *not* forced, so those stay ``None`` / ``needs_review`` with the count in ``basis``. A game
+    count that disagrees with the score, or an analysed winner that contradicts it, is reported and nothing
+    is filled for that set.
+    """
+    out = copy.deepcopy(project)
+    notes = []  # type: List[str]
+    for index, match in enumerate(out.get("matches") or [], 1):
+        score, games = match.get("final_score"), match.get(GAMES_KEY)
+        if not score or not isinstance(games, list) or not games:
+            continue
+        try:
+            a, b = (int(x) for x in str(score).split("-"))
+        except ValueError:
+            continue
+        label = "set {} ({} vs {})".format(index, match.get("player1", "?"), match.get("player2", "?"))
+        if a == b or len(games) != a + b:
+            notes.append("{}: {} games found but start.gg says {}; nothing deduced".format(label, len(games), score))
+            continue
+        target = {1: a, 2: b}
+        known = {side: sum(1 for g in games if g.get("winner") == side) for side in (1, 2)}
+        set_winner = 1 if a > b else 2
+        last = games[-1]
+        if known[1] > a or known[2] > b or last.get("winner") not in (None, set_winner):
+            notes.append("{}: the analysed winners contradict start.gg {}; nothing deduced".format(label, score))
+            continue
+        reason = "implied by start.gg {}".format(score)
+        if last.get("winner") is None:
+            last.update(winner=set_winner, needs_review=False,
+                        basis="{} (a set ends on the winner's game)".format(reason))
+            known[set_winner] += 1
+        open_games = [g for g in games if g.get("winner") is None]
+        left = {side: target[side] - known[side] for side in (1, 2)}
+        for side, other in ((1, 2), (2, 1)):
+            if open_games and left[other] == 0:
+                for game in open_games:
+                    game.update(winner=side, needs_review=False, basis="{} (player{} has no games left)".format(
+                        reason, other))
+                open_games = []
+        for game in open_games:
+            game["basis"] = "{}; {} of these {} games went to player1 and {} to player2 -- which ones is open".format(
+                game.get("basis") or "no analysed winner", left[1], len(open_games), left[2])
+    return out, notes

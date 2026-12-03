@@ -246,6 +246,10 @@ def cmd_check(args) -> int:
         bracket_notes = scores_from_bracket(project, json.loads(Path(args.bracket).read_text(encoding="utf-8")))
         for note in bracket_notes:
             print("note:", note)
+    from tekken_vod_helper import set_games
+    project, deduced = set_games.apply_final_scores(project)
+    for note in deduced:
+        print("note:", note)
     history_paths = [RO_MOUNT.joinpath(*PurePosixPath(h["dest"]).parts[1:]) for h in plan["history"]]
     history = rc.read_history([p for p in history_paths if p.exists()])
     overlay = project.get("overlay") or {}

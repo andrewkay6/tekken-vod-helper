@@ -7,6 +7,7 @@ import copy
 import importlib.util
 import json
 import sys
+import unittest
 from pathlib import Path
 
 import pytest
@@ -619,3 +620,40 @@ def test_the_apply_mode_runs_from_the_command_line(tmp_path):
     assert written["matches"][0]["games"][0]["winner"] == 2
     assert written["matches"][0]["games"][0]["needs_review"] is False
     assert reconstruct.project_games_problems(written) == []      # a verified set unblocks the render
+
+
+class ApplyFinalScoresTests(unittest.TestCase):
+    @staticmethod
+    def project(score, winners):
+        return {"matches": [{"player1": "A", "player2": "B", "final_score": score,
+                             "games": [{"end": 100.0 * (i + 1), "winner": w, "needs_review": w is None, "basis": ""}
+                                       for i, w in enumerate(winners)]}]}
+
+    def winners(self, out):
+        return [g["winner"] for g in out["matches"][0]["games"]]
+
+    def test_sweep_is_fully_known(self):
+        from tekken_vod_helper import set_games
+        out, notes = set_games.apply_final_scores(self.project("0-3", [None, None, None]))
+        self.assertEqual((self.winners(out), notes), ([2, 2, 2], []))
+
+    def test_last_game_goes_to_the_set_winner_and_the_rest_stays_open(self):
+        from tekken_vod_helper import set_games
+        src = self.project("3-1", [None, None, None, None])
+        out, _ = set_games.apply_final_scores(src)
+        self.assertEqual(self.winners(out), [None, None, None, 1])
+        self.assertIn("2 of these 3 games went to player1 and 1 to player2", out["matches"][0]["games"][0]["basis"])
+        self.assertEqual(self.winners(src), [None, None, None, None])  # input untouched
+
+    def test_known_winners_complete_the_rest(self):
+        from tekken_vod_helper import set_games
+        out, _ = set_games.apply_final_scores(self.project("2-1", [2, None, None]))
+        self.assertEqual(self.winners(out), [2, 1, 1])
+
+    def test_disagreement_fills_nothing(self):
+        from tekken_vod_helper import set_games
+        out, notes = set_games.apply_final_scores(self.project("2-0", [None, None, None]))
+        self.assertEqual(self.winners(out), [None, None, None])
+        self.assertIn("3 games found", notes[0])
+        out, notes = set_games.apply_final_scores(self.project("2-1", [None, None, 2]))
+        self.assertIn("contradict", notes[0])
