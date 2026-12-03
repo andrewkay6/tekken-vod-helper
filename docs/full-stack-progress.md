@@ -6825,3 +6825,233 @@ Targeted/affected checks and results (all re-measured after the last edit):
     -> FULLSTACK_PACKET13C_CHECK_PASSED: the Python fixed set at 2317 passed, 1 skipped, and
     tests/server/test_frontend_build.py (7) and tests/server/test_editor_contract.py (3) both
     run rather than skipped.
+
+## Packet 15b — Export UI in the VOD Editor (2026-12-03)
+
+Current architecture revision:
+  docs/full-stack-plan.md and docs/full-stack-packets.md, unchanged by this packet. Packet 15a put
+  an HTTP door on packet 14's export service and packet 10's job lane; this packet puts a screen in
+  front of it and changes no request, no response and no Python file. The two controls packet 13b
+  left disabled at the foot of the VOD Editor now drive `POST /api/v1/export/plan`,
+  `POST /api/v1/export` and `GET /api/v1/export/{job_id}/result`, plus packet 10's record, log and
+  cancel routes over a job of kind `export`, so an operator confirms a cut in the browser with the
+  same held-boundary report in front of them that the legacy Tk app put in a messagebox.
+
+Current runtime/library versions:
+  Node v24.22.1 under the pinned engines field; React 19.3.1, Vite 8.3.8, @vitejs/plugin-react
+  6.3.0, Vitest 4.1.12, jsdom 27.4.0, TypeScript 5.9.3, @testing-library/react 16.3.3,
+  @testing-library/dom 10.4.2, @testing-library/user-event 14.6.10, @types/react and
+  @types/react-dom 19.3.0, @types/node 20.19.43. Python side, unmoved: CPython 3.13.5, pytest 8.4.2,
+  fastapi 0.165.0, pydantic 2.14.4. Every frontend command ran through the vendored offline runner
+  (`python3 frontend/.offline-npm/run.py ci|run test|run typecheck|run build`). `package.json`, the
+  lockfile, `.npmrc`, `index.html`, `vite.config.ts`, `tsconfig.json`, `vitest.setup.ts`,
+  `public/`, `prototypes/` and every file under `tekken_vod_helper/`, `tests/` and `scripts/` were
+  never opened for edit. No dependency was added and no native or service dependency is needed: this
+  is one feature module, the editor's two buttons and four lines of shell wiring.
+  `dependency-report.json` is not inside this repository snapshot (packets 09, 12, 13c, 18a and 22a
+  cite the recorded environment at ../job-logs/dependency-report.json) and this packet asks for
+  nothing beyond it. Internet is disabled and nothing wants it — and in particular the two artifact
+  handles a finished export job names (`export:manifest.json`, `export:result.json`) are reported as
+  facts and never fetched, because no route in 15a serves a run artifact. **FFmpeg is not needed for
+  any check here**: the screen only speaks HTTP, and 15a's own seam keeps its tests out of a cut.
+
+Packet/subpacket:
+  15b, the frontend half of packet 15 as the handoff splits it, and 15a's follow-up 1. 15a is read
+  as the frozen contract it is: the three routes, their check order, their codes and their view
+  models. Nothing in this packet changes `server/export_routes.py`'s behaviour, its snapshot shape or
+  `services/exports.py`.
+
+Prerequisites and input commits:
+  Packets 00-04, 06-14a, 16-17, 19-20, 22a/22b and 23a at ae24c85 ("Imported pinned source
+  baseline"). No commit is made by this task: the owner reviews and applies.
+
+Test-contract commit and expected red result:
+  frontend/src/features/export/Export.test.tsx (36 checks) is new, and the editor gains five checks
+  in its new "the export controls" block. Red before the implementation is a resolution failure
+  rather than an assertion: ../export/Export does not exist, so vitest exits 1 on "Failed to resolve
+  import". The 307 checks at HEAD are a frozen contract, not a suggestion: each keeps its title in
+  its file, none is skipped or focused, and the one 13b check that had to be read again —
+  "disables the controls whose screens this build does not have" — keeps its title and its
+  assertions, because it mounts an `<Editor>` with no export API and that is exactly the build in
+  which the two controls still promise nothing.
+
+What this packet adds:
+  - frontend/src/features/export/api.ts: the typed client half. ExportPlanView, ExportResultView and
+    their clip / held / skipped / unplaced / counts / output / manifest / incomplete members mirror
+    schemas.py field for field; ExportApi is the six methods this screen asks of
+    {POST /export/plan, POST /export, GET /export/{id}/result, GET /jobs/{id}, GET /jobs/{id}/log,
+    POST /jobs/{id}/cancel}, and HttpExportApi runs them over the same RequestClient seam packets 13a
+    and 22b use, so a test substitutes the transport rather than a socket. Neither POST sends
+    `output_dir_grant_id`: omitted, the export root is the project's own output folder, which is what
+    the desktop app has always cut into, and this packet offers no picker (15a follow-up 3).
+  - frontend/src/features/export/Export.tsx: one panel, three blocks, no fourth state. The plan block
+    is the confirmation — the counts, the planned clips by base name and bounds, the held rows with
+    their reasons, the skipped rows, the unplaced-play intervals and the service's own `held_report`
+    verbatim — and it is the only thing that can be read before a clip exists. The job block is the
+    live read: the state as the lane spells it, `progressLine` and `pillClass` imported from packet
+    22b rather than restated, a progress bar whose fraction is 15a's one-tick-per-clip heartbeat, the
+    log, and Cancel while it is still cancellable. The result block is the outcome: clips cut and
+    sidecars written per row, the manifest summary, and the incomplete notice for `cancelled`,
+    `failed` and `interrupted` with `clips_not_started` and a Retry that re-plans from the project as
+    it is now.
+  - **The confirm button carries the hold count in its own name** — `Export 3 clips (1 held)` —
+    because the thing a reviewer has to be weighing at the instant of the click is whether they are
+    about to ship a folder with holes in it, and a line of prose above the button is a line they may
+    have scrolled past. Nothing is queued by opening the panel: the dry run is the only request, and
+    it writes nothing (15a's own rule).
+  - **One click, one job, three ways.** A ref turns over synchronously with the first confirm, so the
+    second click of a double click cannot reach the lane even before React re-renders; the confirm
+    and the dismiss controls are disabled while a submit is in flight and while a job is live; and
+    packet 10's single-active lane answers anything that still gets through with `409 job_conflict`,
+    which this screen reports with the id of the job that owns the lane. The editor's two controls are
+    disabled for as long as the panel is open, so one panel is one run and there is no second
+    confirmation to disagree with the first.
+  - The plan is asked when the panel opens and re-asked when the project moves under it, and never
+    while a job is live. A queued export runs the snapshot it was given (15a's rule), so re-planning
+    mid-run would show counts for a cut that is already decided; a confirmation the operator has not
+    yet approved is a statement about the rows on screen and has to follow them.
+  - The outcome is read once, at the transition, by its own effect and guarded by the job rather than
+    by the cycle's flag — 22b's R1 shape, for the reason it recorded there: the terminal record ends
+    the poll that saw it, so a read awaited inside that cycle is thrown away on every response slower
+    than the render it caused. A failed read clears the marker so **Check status** retries it, and the
+    same control now also restarts a timer a lost status read killed mid-run, which 22b left reachable
+    only after a terminal answer.
+  - Errors are answered by code and not by status, each as an inline message with the server's own
+    sentence (`ErrorNotice`) plus the one detail a client can act on: `revision_conflict` reads
+    `current_revision` back, says nothing was exported, and offers **Reload project**; `job_conflict`
+    names the `active_job_id` it was refused by; `save_path_required`, `export_source_missing`,
+    `export_output_dir_missing`, `export_output_dir_invalid` and `export_snapshot_too_large` each add
+    the next step in this screen's words (and the too-large one prints the lane's KiB ceiling); a
+    generic 5xx is shown as reported. `ErrorNotice` keeps its rule that `details` never reach the
+    screen, so every lifted field is named in this module and nowhere else. Nothing in any of those
+    paths blanks the panel: the heading and the controls stay drawn around the alert.
+  - frontend/src/features/export/export.css: tokens only, dark only, no colour and no radius
+    restated, no remote URL. The log box, the report block and the two tables are the parts that grow
+    without bound and each scrolls in place.
+  - frontend/src/features/editor/Editor.tsx: the two controls are enabled only for an open project
+    the server could save — `envelope !== null && envelope.has_source_path`, which is the client's
+    copy of 15a's gap 1 condition — and otherwise stay disabled with the short reason a reviewer needs
+    ("Open a project to export." / "Save this project to export."). The panel opens under that row
+    inside the Matches column, so the video, the transport and the table stay mounted across an
+    export and the crossing to Boundary review moves nothing.
+  - frontend/src/features/detection/api.ts and BoundaryReview.tsx changed only to make the reuse real
+    rather than a copy: `jobPath`, `jobLogPath` and `jobCancelPath` are exported (packet 10's three
+    routes spell the same for an export as for a detection), and `progressLine` and `pillClass` are
+    exported so two job screens cannot drift on what `queued` means. Same behaviour, same strings; all
+    25 of 22b's Boundary review checks still pass.
+  - Six lines of wiring (App.tsx, main.tsx, EditorProps, AppProps) thread an optional ExportApi to the
+    editor, built in main.tsx over the application's one ApiClient, so an export's plan and
+    submission repeat the same CSRF token the project writes do. Unlike `detectionApi` the prop is not
+    replaced by a client the screen builds for itself: with none, the two controls stay exactly as
+    packet 13b left them, which is what lets 04's shell tests go on rendering the editor with no
+    export screen in it. `/export` keeps 13b's contract and its heading; export lives in this window.
+  - Not added, on purpose: no output-directory picker (15a follow-up 3), no live "N of M clips
+    written" during a run (that count comes from the result route and this panel polls the job record
+    for progress, per 15a follow-up 1), no path, source location or token anywhere (13a's rule and
+    15a's), and no project command or recovery write of any kind — an export writes clips, not the
+    project, and the editor's check asserts both routes stay silent across a whole run.
+
+Targeted/affected checks and results (all re-measured after the last edit):
+  - python3 _sandbox_checks/fullstack_packet15b_check.py (sha256
+    b67063f7b0919aed2ab7e213b0e7c4c8b06dd75787b1c2f685bfd21f9e8af1a0 verified first) ->
+    FULLSTACK_PACKET15B_CHECK_PASSED.
+  - python3 frontend/.offline-npm/run.py run test -> 348 passed (10 files: 18 App, 17 client,
+    16 desktop, 12 editor api, 89 editor, 42 bracket, 25 Boundary review, 36 export, 37 live,
+    56 windows). The 36 new export checks cover: the dry run asked before anything is queued; the
+    counts, clip rows and the output root; the held list and `held_report` in front of the reviewer;
+    the held count in the confirm button's name and its absence when nothing is held; skipped rows and
+    unplaced intervals; the metadata flag on both requests; no confirm for an empty plan; the two
+    no-project refusals; one submission at the plan's revision; a double click queueing one job; no
+    `output_dir_grant_id` on the wire; phase, fraction and the progress bar; log pagination by the
+    server's cursor; cancel through packet 10 and the stopped run's own outcome; the outcome read once;
+    a lost poll read stopped and restarted only on request; and the complete, cancelled, failed and
+    interrupted outcomes each with their retry. The five new editor checks cover the enabled controls,
+    the two disabled reasons, the panel holding the controls shut, and a whole export that sends no
+    project command and no recovery write.
+  - python3 frontend/.offline-npm/run.py run typecheck -> clean, exit 0.
+  - python3 frontend/.offline-npm/run.py run build -> exit 0; dist/index.html with the local tab icon,
+    dist/assets/index-Bq34wXvW.css 18.80 kB, dist/assets/index-CfyB9VLl.js 329.96 kB,
+    dist/build.json {"build_id":"web-ec35ecd84e11"}.
+  - The owner check's Python fixed set with the new build served: 2393 passed, 1 skipped in 93.70s —
+    packet 22b's 2317 plus the 76 checks packet 15a added in `tests/server/test_export_routes.py`, so
+    none of the difference is this packet's and no Python file moved. The one skip is 22b's and 23a's
+    unchanged Windows-only job-object case. tests/server/test_frontend_build.py: 7 passed, 0 skipped.
+    tests/server/test_editor_contract.py: 3 passed, 0 skipped — 13a's fixture replay still answers the
+    same bodies through the same route table after the editor gained a prop, a panel and a fifth param
+    on its test mount helper.
+  - Scope, verified and not assumed: `git status --porcelain --untracked-files=all` lists exactly
+    App.tsx, main.tsx, Editor.tsx, Editor.test.tsx, detection/api.ts, detection/BoundaryReview.tsx
+    and the four new files under frontend/src/features/export/, plus this ledger. Nothing else, no
+    Python file, no frozen file, nothing deleted.
+
+Manual platform evidence:
+  None available in this environment and none claimed. The panel was exercised against the fake model
+  only; an operator with a real recording should run one export end to end (plan, read the held
+  report, confirm, watch the log, cancel one mid-cut, retry it, and open the folder and the manifest
+  it left) before believing the progress this screen reports about a run that takes minutes. 15a's own
+  real-FFmpeg smoke and its owned-process cancellation check are unchanged follow-ups of that packet.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. "Saved project" is `has_source_path`, and the panel would not ask even if it were wrong. 15a
+     gap 1 answers `422 save_path_required` for a workspace holding no project file; the envelope
+     carries that same flag, so the editor refuses the click rather than spending it on a refusal.
+     The owner decision 15a asked for — one no-project meaning for both families — is still open, and
+     this packet does not pre-empt it: if "project open" is ever widened to a never-saved workspace,
+     this gate is one expression in Editor.tsx.
+  2. The lane is single-active across all kinds (15a gap 3), so a running detection answers an export
+     with `409 job_conflict` and vice versa. This screen reports that honestly, with the id; it owns
+     no route to a job it did not start, so it says "stop it, or wait for it" rather than offering a
+     cancel button for someone else's run. A job list that could stop a detection from here is 10's
+     and 13b's named gap, not this packet's.
+  3. Progress is the job record's fraction, which 15a gap 6 defines as one tick per clip, and the bar
+     says exactly that. The per-row written/not-written truth lives on the result route and is shown
+     at the end rather than during the run; 15a's gap 11 makes polling it possible, and this packet
+     deliberately does not, because a screen that polls two routes for the same job is a screen that
+     has to decide which one to believe when they disagree mid-run.
+  4. A cancelled full export finishes the clip it was inside (15a gap 7), so `clips_not_started` is
+     "rows never touched" and not "planned minus cut". The panel prints the server's number beside its
+     own headline instead of computing a second one, which is the only way the two can't disagree.
+  5. The confirm button stays live when the plan reports no output folder, even though the submission
+     will be refused with `export_output_dir_missing`. 15a gap 2 says a dry run is arithmetic and does
+     not require a source or a root, and the refusal is where the operator learns which of the two is
+     missing from their project; disabling a button on an inference the server has not confirmed is
+     the worse of the two, and the inline next step says what to fix.
+  6. `held_report` is printed verbatim in a `pre`, beside the structured held rows, because it is the
+     text the legacy app put in its messagebox and the text 15a redacts and logs. The two are the same
+     facts in two shapes and the panel does not choose between them; the structured list is what a
+     test can assert and the report is what a reviewer recognises.
+  7. Skipped rows are reported because 15a reports them, and today they are empty on every reachable
+     input (its gap 10). The shape is wired, the reason string is printed as answered, and a check
+     pins the block so the day the planner widens its skip rule the screen is already speaking it.
+
+Decisions or blockers:
+  1. No blocker. Nothing outside the allowlist changed and the frozen contract was read, not widened.
+  2. Decision worth a reviewer's attention: the panel is mounted only while it is open, and the
+     dismiss control is withheld while a job is live. The alternative — keep it mounted and hide it,
+     as 22b does for a tab — would let an operator hide a run they can no longer reach, because this
+     screen has no job list to come back through. Withholding Close costs one button and buys the
+     guarantee that a run in this window is a run on screen.
+  3. Decision: the editor keeps ownership of the project and of which control opened the panel; the
+     panel holds the plan, the job, the log cursor and the outcome and holds no EditorApi. Nothing in
+     features/export/ can move a match, a revision or a recovery copy, which the editor's own check
+     asserts from the other side.
+
+Follow-ups:
+  1. An output-directory picker (15a follow-up 3): `output_dir_grant_id` is wired and tested
+     server-side, and the editor's folder grant picker already mints directory grants, so the missing
+     half is the choice and one more field on this submission.
+  2. Live written-clip counts during a run, which need either the result route polled mid-run
+     (gap 3 above) or a progress shape on the lane that carries a per-clip counter.
+  3. A job list screen that can stop a job this window did not start, which would turn this panel's
+     `job_conflict` report into an action. Packets 10's routes already answer it.
+  4. 15a's real-FFmpeg smoke export and its owned-process cancellation against a live child — both
+     still owed by that packet, and both are the evidence this screen's numbers are honest.
+
+Next packet and its exact read/write scope:
+  Packet 21b or the upload lane, whichever the owner wants next: this window's last disabled promise
+  is the Upload Manager mode in packet 04's shell. It reads 15b's outcome shapes (a manifest written
+  is the queue's input), packet 10's lane as 22b and this packet used it, and writes an upload feature
+  module beside features/export/ plus the mode's placeholder in App.tsx. Packets 15 and 22 are
+  complete on both halves: the VOD Editor now starts, watches and stops every job its own screen can
+  ask for, and the only controls left in it that promise nothing are the ones with no route behind
+  them.

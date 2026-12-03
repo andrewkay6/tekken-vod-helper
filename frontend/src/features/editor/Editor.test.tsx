@@ -28,6 +28,7 @@ import {
   type JobView,
   type ProposalMatch,
 } from "../detection/api";
+import type { ExportApi, ExportPlanView, ExportResultView } from "../export/api";
 import {
   HttpEditorApi,
   type CommandFields,
@@ -582,16 +583,31 @@ class FakeVideo implements VideoAdapter {
 }
 
 /** Mounts the screen over one API, with the fake clock attached to its video element. */
-function mount(api: EditorApi, video = new FakeVideo(), detectionApi?: DetectionApi) {
+function mount(
+  api: EditorApi,
+  video = new FakeVideo(),
+  detectionApi?: DetectionApi,
+  exportApi?: ExportApi,
+) {
   const factory: VideoAdapterFactory = () => video;
   const view = render(
-    <Editor api={api} createVideoAdapter={factory} detectionApi={detectionApi} />,
+    <Editor
+      api={api}
+      createVideoAdapter={factory}
+      detectionApi={detectionApi}
+      exportApi={exportApi}
+    />,
   );
   return { video, ...view };
 }
 
-function mountServer(server: TestServer, video = new FakeVideo(), detectionApi?: DetectionApi) {
-  return mount(server.api, video, detectionApi);
+function mountServer(
+  server: TestServer,
+  video = new FakeVideo(),
+  detectionApi?: DetectionApi,
+  exportApi?: ExportApi,
+) {
+  return mount(server.api, video, detectionApi, exportApi);
 }
 
 /**
@@ -601,8 +617,8 @@ function mountServer(server: TestServer, video = new FakeVideo(), detectionApi?:
  * has to arrive after that: a clock published before the screen owns a video is a clock
  * nothing heard, which is what the playhead would say and what the tests must not rely on.
  */
-async function ready(server: TestServer, detectionApi?: DetectionApi) {
-  const view = mountServer(server, new FakeVideo(), detectionApi);
+async function ready(server: TestServer, detectionApi?: DetectionApi, exportApi?: ExportApi) {
+  const view = mountServer(server, new FakeVideo(), detectionApi, exportApi);
   await screen.findByRole("table");
   view.video.publish({ kind: "metadata", duration: view.video.length });
   return view;
@@ -2269,6 +2285,9 @@ describe("the desktop window", () => {
   it("disables the controls whose screens this build does not have", async () => {
     const user = userEvent.setup();
     const server = new TestServer();
+    // This is the shell seam packet 13b froze and packet 15b kept: an Editor mounted with no
+    // export API is a build with no export screen, and its two controls stay exactly as that packet
+    // left them. The enabled behaviour is the block below this file's "export controls" block.
     await ready(server);
 
     const exportClips = screen.getByRole("button", { name: "Export Clips" });
@@ -2285,7 +2304,7 @@ describe("the desktop window", () => {
     expect(review.hasAttribute("disabled")).toBe(false);
     expect(review.getAttribute("title")).toBeNull();
 
-    // Nothing is reached for: no export route exists and review sends nothing until it is opened.
+    // Nothing is reached for: an unwired export sends nothing and review asks for nothing by itself.
     await user.click(exportClips);
     await user.click(metadata);
     expect(server.requests).toHaveLength(1);
@@ -2509,5 +2528,206 @@ describe("the boundary review tab", () => {
     expect(cells(3)).toEqual(["4", "10:10", "12:00", "Ag vs SPL", "Claudio / Lee"]);
     expect(sent(server, "/project/commands")).toHaveLength(0);
     expect(server.revision).toBe(1);
+  });
+});
+
+// --------------------------------------------------------------- the export controls
+
+const EXPORT_JOB = "9f8e7d6c5b4a39281706f5e4d3c2b1a0";
+
+/** The plan document packet 15a answers, shaped for this screen: three clips, one held. */
+function exportPlan(revision: number, metadataOnly: boolean): ExportPlanView {
+  return {
+    project_id: "p-loaded",
+    revision,
+    metadata_only: metadataOnly,
+    output: { has_output_dir: true, output_name: "exports", upload_directory: "_youtube_uploads" },
+    counts: {
+      segments: 3,
+      clips_planned: 3,
+      clips_written: 0,
+      metadata_written: 0,
+      held: 1,
+      skipped: 0,
+      clip_seconds: 305.5,
+      unplaced_intervals: 1,
+      unplaced_seconds: 42,
+    },
+    planned: [
+      {
+        match_index: 1,
+        upload_id: "basement-brawl-9-m1",
+        folder_name: "1 - Ag vs CrispyBacon",
+        clip_name: "1 - Ag vs CrispyBacon - 10.000 - 120.500 - Claudio - Alisa.mp4",
+        thumbnail_name: "1 - thumbnail.jpg",
+        metadata_name: "match.json",
+        title_name: "title.txt",
+        description_name: "description.txt",
+        youtube_metadata_name: "youtube_metadata.json",
+        start: 10,
+        end: 120.5,
+        duration: 110.5,
+      },
+    ],
+    held: [
+      {
+        match_index: 3,
+        start: 240,
+        end: null,
+        reasons: ["The end is still open."],
+        severity: "blocking",
+        review_kind: "boundary",
+      },
+    ],
+    skipped: [],
+    unplaced_play: [{ start: 300, end: 342, seconds: 42 }],
+    held_report: "Held clips will not be exported:\n  3. The end is still open. (blocking)",
+  };
+}
+
+function exportJob(state: JobView["state"]): JobView {
+  const live = state === "queued" || state === "running";
+  return {
+    job_id: EXPORT_JOB,
+    kind: "export",
+    state,
+    snapshot_digest: "d".repeat(64),
+    snapshot_revision: 1,
+    progress: { phase: live ? "cutting" : null, fraction: live ? 0.5 : null },
+    created_at: 1,
+    started_at: 2,
+    finished_at: live ? null : 3,
+    cancel_requested: false,
+    error: null,
+    artifacts: ["export:manifest.json", "export:result.json"],
+    log_count: 0,
+    log_truncated: false,
+  };
+}
+
+/** An `ExportApi` that records what the screen asked and answers 15a's shapes. */
+function fakeExport(state: JobView["state"] = "succeeded") {
+  const plans: { revision: number; metadataOnly: boolean }[] = [];
+  const submits: { revision: number; metadataOnly: boolean }[] = [];
+  const api: ExportApi = {
+    plan: async (revision, metadataOnly) => {
+      plans.push({ revision, metadataOnly });
+      return exportPlan(revision, metadataOnly);
+    },
+    submit: async (revision, metadataOnly) => {
+      submits.push({ revision, metadataOnly });
+      return exportJob("queued");
+    },
+    result: async (): Promise<ExportResultView> => ({
+      job_id: EXPORT_JOB,
+      state,
+      status: "complete",
+      metadata_only: false,
+      based_on: { project_id: "p-loaded", project_revision: 1 },
+      output: { has_output_dir: true, output_name: "exports", upload_directory: "_youtube_uploads" },
+      counts: exportPlan(1, false).counts,
+      clips: [],
+      held: [],
+      skipped: [],
+      manifest: { written: true, name: "manifest.json", entries: 1, held: 1, unplaced_intervals: 1 },
+      incomplete: { incomplete: false, reason: null, detail: null, clips_not_started: 0 },
+      error: null,
+    }),
+    job: async () => exportJob(state),
+    log: async () => ({ lines: [], next_cursor: 0, truncated: false }),
+    cancel: async () => exportJob("cancelled"),
+  };
+  return { api, plans, submits };
+}
+
+describe("the export controls", () => {
+  it("enables both export controls for a saved project", async () => {
+    const user = userEvent.setup();
+    const server = new TestServer();
+    const { api, plans } = fakeExport();
+    await ready(server, undefined, api);
+
+    const exportClips = screen.getByRole("button", { name: "Export Clips" });
+    const metadata = screen.getByRole("button", { name: "Generate Metadata Only" });
+    for (const control of [exportClips, metadata]) {
+      expect(control.hasAttribute("disabled")).toBe(false);
+      expect(control.getAttribute("title")).toBeNull();
+    }
+
+    await user.click(exportClips);
+    await screen.findByRole("heading", { name: "Planned clips" });
+
+    // The panel is 15a's dry run over the revision this screen is holding, and the editor itself
+    // still asked the project API for nothing.
+    expect(plans).toEqual([{ revision: 1, metadataOnly: false }]);
+    expect(server.requests).toHaveLength(1);
+  });
+
+  it("keeps the controls shut while the export panel is open", async () => {
+    const user = userEvent.setup();
+    const server = new TestServer();
+    const { api, plans } = fakeExport();
+    await ready(server, undefined, api);
+
+    await user.click(screen.getByRole("button", { name: "Export Clips" }));
+    await screen.findByRole("heading", { name: "Planned clips" });
+
+    // One panel, one plan, one job: the second control cannot open a rival confirmation.
+    for (const control of ["Export Clips", "Generate Metadata Only"]) {
+      expect(screen.getByRole("button", { name: control }).hasAttribute("disabled")).toBe(true);
+    }
+    await user.click(screen.getByRole("button", { name: "Generate Metadata Only" }));
+    expect(plans).toHaveLength(1);
+  });
+
+  it("keeps the export controls off a project that was never saved", async () => {
+    const user = userEvent.setup();
+    const server = new TestServer({ hasSourcePath: false });
+    const { api, plans } = fakeExport();
+    await ready(server, undefined, api);
+
+    for (const name of ["Export Clips", "Generate Metadata Only"]) {
+      const control = screen.getByRole("button", { name });
+      expect(control.hasAttribute("disabled")).toBe(true);
+      expect(control.getAttribute("title")).toBe("Save this project to export.");
+    }
+    await user.click(screen.getByRole("button", { name: "Export Clips" }));
+    expect(plans).toHaveLength(0);
+  });
+
+  it("keeps the export controls off while no project is open", async () => {
+    const { api, plans } = fakeExport();
+    mount(
+      stubApi({ project: () => Promise.reject(fail(500, "internal_error", "The server failed.")) }),
+      new FakeVideo(),
+      undefined,
+      api,
+    );
+
+    await screen.findByRole("alert");
+    for (const name of ["Export Clips", "Generate Metadata Only"]) {
+      const control = screen.getByRole("button", { name });
+      expect(control.hasAttribute("disabled")).toBe(true);
+      expect(control.getAttribute("title")).toBe("Open a project to export.");
+    }
+    expect(plans).toHaveLength(0);
+  });
+
+  it("exports from the editor without sending a single project command", async () => {
+    const user = userEvent.setup();
+    const server = new TestServer();
+    const { api, submits } = fakeExport();
+    await ready(server, undefined, api);
+
+    await user.click(screen.getByRole("button", { name: "Export Clips" }));
+    await user.click(await screen.findByRole("button", { name: "Export 3 clips (1 held)" }));
+
+    // The queued answer is the editor's whole part in this: the job, its progress and its outcome
+    // are the panel's business (Export.test.tsx owns them at its own poll rate), and the project
+    // this screen owns is not touched by an export at all.
+    expect(submits).toEqual([{ revision: 1, metadataOnly: false }]);
+    expect(await screen.findByText("Export queued.")).toBeTruthy();
+    expect(sent(server, "/project/commands")).toHaveLength(0);
+    expect(sent(server, "/project/recovery")).toHaveLength(0);
   });
 });

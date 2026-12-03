@@ -41,6 +41,8 @@ import { ErrorNotice } from "../../ErrorNotice";
 import { openWindow } from "../../windows";
 import { BoundaryReview } from "../detection/BoundaryReview";
 import { type DetectionApi, HttpDetectionApi } from "../detection/api";
+import { Export, type ExportMode } from "../export/Export";
+import type { ExportApi } from "../export/api";
 import {
   type EditorApi,
   type EditorCommand,
@@ -158,6 +160,15 @@ export interface EditorProps {
    * `<Editor api={...}>` still posts authorised — it just pays for a session of its own.
    */
   detectionApi?: DetectionApi;
+  /**
+   * The API the two export controls drive.
+   *
+   * Optional for packet 13b's reason, and unlike `detectionApi` it is *not* replaced by a client
+   * this screen builds for itself: without one the two controls stay exactly as that packet left
+   * them — disabled, carrying the placeholder tooltip, asking for nothing — which is what lets a
+   * shell test that wires no export API go on saying nothing about the export screen.
+   */
+  exportApi?: ExportApi;
 }
 
 /** Elapsed media time as `M:SS` under an hour and `H:MM:SS` past one.
@@ -256,7 +267,7 @@ function writeSavedRevision(projectId: string, revision: number): void {
   }
 }
 
-export function Editor({ api, createVideoAdapter, detectionApi }: EditorProps) {
+export function Editor({ api, createVideoAdapter, detectionApi, exportApi }: EditorProps) {
   const detection = useMemo(
     () => detectionApi ?? new HttpDetectionApi(new ApiClient()),
     [detectionApi],
@@ -283,6 +294,8 @@ export function Editor({ api, createVideoAdapter, detectionApi }: EditorProps) {
   const [attempt, setAttempt] = useState(0);
   const [tab, setTab] = useState<EditorTab>("matches");
   const [timeEdits, setTimeEdits] = useState<TimeEdits | null>(null);
+  /** Which of the two export controls opened the panel, or null while it is shut. */
+  const [exportMode, setExportMode] = useState<ExportMode | null>(null);
 
   // The async paths below read state as it was when they were clicked, which means the
   // current values have to be reachable from outside a render. The refs are what makes a
@@ -1023,6 +1036,24 @@ export function Editor({ api, createVideoAdapter, detectionApi }: EditorProps) {
   const missingMedia = envelope?.missing_media ?? [];
 
   /**
+   * Why the two export controls are off, or null when they are on.
+   *
+   * `has_source_path` is the whole test, because it is the client's copy of the server's: packet 09
+   * answers `422 save_path_required` for a workspace holding no project file, and packet 15a's
+   * contract gap 1 says an export is offered only for an open, saved project. Reading the flag here
+   * rather than letting the click find out is what turns that refusal into a tooltip.
+   */
+  const exportReason =
+    exportApi === undefined
+      ? NOT_AVAILABLE
+      : envelope === null
+        ? "Open a project to export."
+        : !envelope.has_source_path
+          ? "Save this project to export."
+          : null;
+  const exportDisabled = exportReason !== null || exportMode !== null;
+
+  /**
    * One box of the Selected Match card, labelled the way `#vod` draws the row it sits in.
    *
    * The two character boxes have no label of their own in the mockup, so they are named for the
@@ -1630,15 +1661,32 @@ export function Editor({ api, createVideoAdapter, detectionApi }: EditorProps) {
                 <button
                   type="button"
                   className="btn primary grow"
-                  disabled
-                  title={NOT_AVAILABLE}
+                  disabled={exportDisabled}
+                  title={exportReason ?? undefined}
+                  onClick={() => setExportMode("clips")}
                 >
                   Export Clips
                 </button>
-                <button type="button" className="btn" disabled title={NOT_AVAILABLE}>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={exportDisabled}
+                  title={exportReason ?? undefined}
+                  onClick={() => setExportMode("metadata")}
+                >
                   Generate Metadata Only
                 </button>
               </div>
+
+              {exportApi !== undefined && exportMode !== null ? (
+                <Export
+                  api={exportApi}
+                  project={envelope}
+                  mode={exportMode}
+                  onDismiss={() => setExportMode(null)}
+                  onProjectReload={() => void reloadAfterConflict()}
+                />
+              ) : null}
             </div>
 
             <div

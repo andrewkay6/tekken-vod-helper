@@ -167,8 +167,12 @@ const TERMINAL_LINE: Record<"succeeded" | "failed" | "interrupted" | "cancelled"
 
   A terminal job never claims to be waiting: it has no worker to wait for, and the state beside
   this line already says the run is over.
+
+  Exported for packet 15b: packet 10's record says the same thing about an export as it does about
+  a detection, and a second copy of this reading is how two job screens end up disagreeing about
+  what `queued` means.
 */
-function progressLine(job: JobView): string {
+export function progressLine(job: JobView): string {
   if (!jobIsLive(job.state)) {
     return TERMINAL_LINE[job.state];
   }
@@ -183,7 +187,8 @@ function progressLine(job: JobView): string {
   return `${phase}${measured}`;
 }
 
-function pillClass(state: JobState): string {
+/** The pill class for a lane state, shared with packet 15b for the same reason as above. */
+export function pillClass(state: JobState): string {
   if (state === "succeeded") {
     return "pill ok";
   }

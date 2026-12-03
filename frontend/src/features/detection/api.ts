@@ -38,6 +38,29 @@ export function jobIsLive(state: JobState): state is "queued" | "running" {
   return LIVE_STATES.has(state);
 }
 
+/** The three job routes packet 10 owns, in the one spelling every feature screen needs.
+
+  They live here because packet 10 answers them for *every* kind of job: a detection run and an
+  export run are watched, paged and stopped by the same three paths, and a second module that
+  rebuilt the strings would be a second opinion on `encodeURIComponent` and on where the log's
+  cursor belongs.
+*/
+export function jobPath(jobId: string): string {
+  return `/jobs/${encodeURIComponent(jobId)}`;
+}
+
+export function jobLogPath(jobId: string, cursor: number, limit?: number): string {
+  const query = new URLSearchParams({ cursor: String(cursor) });
+  if (limit !== undefined) {
+    query.set("limit", String(limit));
+  }
+  return `${jobPath(jobId)}/log?${query.toString()}`;
+}
+
+export function jobCancelPath(jobId: string): string {
+  return `${jobPath(jobId)}/cancel`;
+}
+
 export interface JobProgress {
   phase: string | null;
   fraction: number | null;
@@ -191,22 +214,15 @@ export class HttpDetectionApi implements DetectionApi {
   }
 
   job(jobId: string): Promise<JobView> {
-    return this.client.request<JobView>("GET", `/jobs/${encodeURIComponent(jobId)}`);
+    return this.client.request<JobView>("GET", jobPath(jobId));
   }
 
   log(jobId: string, cursor: number, limit?: number): Promise<JobLogPage> {
-    const query = new URLSearchParams({ cursor: String(cursor) });
-    if (limit !== undefined) {
-      query.set("limit", String(limit));
-    }
-    return this.client.request<JobLogPage>(
-      "GET",
-      `/jobs/${encodeURIComponent(jobId)}/log?${query.toString()}`,
-    );
+    return this.client.request<JobLogPage>("GET", jobLogPath(jobId, cursor, limit));
   }
 
   cancel(jobId: string): Promise<JobView> {
-    return this.client.request<JobView>("POST", `/jobs/${encodeURIComponent(jobId)}/cancel`);
+    return this.client.request<JobView>("POST", jobCancelPath(jobId));
   }
 
   proposal(jobId: string): Promise<DetectionProposal> {
