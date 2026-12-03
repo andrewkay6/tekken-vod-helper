@@ -17,7 +17,10 @@ const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 
 /** The flags that make `tvh` usable as a shell's child: no browser, and an OS-chosen port. */
-const BACKEND_ARGS = ["--no-browser", "--port", "0"];
+// `--exit-with-parent`: the backend watches the stdin pipe below and stops when it closes, which
+// happens however this app goes (quit, Ctrl+C, kill, crash), so the overlay port is never left
+// held by an orphaned backend.
+const BACKEND_ARGS = ["--no-browser", "--port", "0", "--exit-with-parent"];
 
 const READY_TIMEOUT_MS = 60_000;
 const STOP_GRACE_MS = 5_000;
@@ -247,7 +250,7 @@ function startBackend(options = {}) {
   }
 
   const child = spawnBackend(found.command, backendArgs, {
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["pipe", "pipe", "pipe"], // stdin stays open for the app's whole life: see BACKEND_ARGS
     windowsHide: true,
     // Own process group, so stopping takes the tree with it. Windows has no groups.
     detached: !isWindows(platform),

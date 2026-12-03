@@ -146,6 +146,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="print the sign-in address and serve, but open nothing",
     )
     parser.add_argument(
+        "--exit-with-parent",
+        action="store_true",
+        help="stop when standard input closes; the desktop app holds a pipe open for its "
+        "whole life, so the server goes when the app goes, however the app went",
+    )
+    parser.add_argument(
         "--version",
         action="store_true",
         help="print the package version and exit",
@@ -226,6 +232,32 @@ def _open_in_browser(url: str, opener: BrowserOpener) -> None:
         opened = False
     if not opened:
         print(f"{PROG}: {BROWSER_FAILED}", file=sys.stderr)
+
+
+def _exit_with_parent(ready: ReadyCallback, pipe: Any) -> ReadyCallback:
+    """Wraps ``ready`` so the server also stops once ``pipe`` reaches end of file.
+
+    The desktop shell stops this process on quit, but a shell that is killed, or that
+    crashes, never gets to. Its end of this pipe closes whatever happened to it, so
+    reading to end of file is the one signal that survives every way a parent can die,
+    on every platform. Without it the server, and the overlay listener on its fixed
+    port, outlive the app.
+    """
+
+    def wrapped(handle: ServerHandle) -> None:
+        ready(handle)
+
+        def watch() -> None:
+            try:
+                while pipe.read(4096):
+                    pass
+            except (OSError, ValueError):
+                pass
+            handle.shutdown()
+
+        threading.Thread(target=watch, name="tvh-parent-watch", daemon=True).start()
+
+    return wrapped
 
 
 def _announcer(
@@ -358,6 +390,7 @@ def main(
     *,
     browser_opener: BrowserOpener | None = None,
     serve: Serve | None = None,
+    parent_pipe: Any = None,
 ) -> int:
     """Runs ``tvh``. Returns the process exit status; blocks until stopped."""
     args = build_parser().parse_args(argv)
@@ -376,7 +409,12 @@ def main(
         # and leaves filters already on a logger alone, so this is the last moment at
         # which the credential can be kept out of the access log.
         install_access_log_filter()
-        run(app, HOST, args.port, _announcer(app, opener))
+        ready = _announcer(app, opener)
+        if args.exit_with_parent:
+            ready = _exit_with_parent(
+                ready, sys.stdin.buffer if parent_pipe is None else parent_pipe
+            )
+        run(app, HOST, args.port, ready)
     except LauncherError as exc:
         print(f"{PROG}: {exc}", file=sys.stderr)
         return exc.status

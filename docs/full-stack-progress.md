@@ -7885,3 +7885,19 @@ Next packet and its exact read/write scope:
   disclosure, because the shell's bridge has no message for it.
 - Tests: new checks for the collapsed section, no retry after a failed start, and no mode bar in
   the shell. Live tests now expect the automatic start when they open the screen.
+
+## Owner fix - the backend no longer outlives a killed desktop app (2026-12-03)
+
+- Reported by the owner: killing the app left the overlay service running, holding port 1337.
+  The shell starts the backend in its own process group so it can stop the whole tree on quit,
+  but a killed shell (Ctrl+C in the terminal, `kill`, a crash) never runs that code.
+- Changed: `tvh --exit-with-parent` (launcher) stops the server when stdin reaches end of file.
+  The shell spawns the backend with that flag and a stdin pipe it never closes, so the pipe ends
+  however the shell ends. `main.js` also turns SIGINT, SIGTERM and SIGHUP into a normal quit.
+- Also: the desktop app now opens in Overlay Control, as the legacy app does. The browser front
+  door stays `/editor`.
+- Verified for real on the devbox: the installed wheel's `tvh`, started through
+  `desktop/src/backend.js`, with the overlay listener on 1337. After SIGKILL of the parent, the
+  backend exited and 1337 was free within 0.6 s. The same run with the old spawn settings left
+  the backend alive and 1337 held. Launcher tests cover the flag, and the desktop test pins the new
+  arguments and stdin pipe.

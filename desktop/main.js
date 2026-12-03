@@ -26,8 +26,8 @@ const APP_TITLE = "KWTekken VOD Helper";
 const PRELOAD = path.join(__dirname, "preload.js");
 const MAIN_WINDOW_SIZE = { width: 1280, height: 820 };
 
-/** The mode the window opens in, which is the frontend's front door (`/editor`). */
-const DEFAULT_MODE = "editor";
+/** The mode the window opens in: Overlay Control, as the legacy app opens (`/live`). */
+const DEFAULT_MODE = "live";
 
 let backendHandle = null;
 let backendInfo = null;
@@ -163,6 +163,13 @@ function createMainWindow(bootstrapUrl) {
   // One URL carries the single-use credential; the backend swaps it for the session cookie
   // and redirects, so the address bar's history and the logs are left without a token.
   mainWindow.loadURL(bootstrapUrl);
+  // The sign-in lands on `/`, which a browser shows as the Editor; the desktop app opens in
+  // Overlay Control, as the legacy app does, so the first finished load moves there once.
+  mainWindow.webContents.once("did-finish-load", () => {
+    if (modeForPath(pathnameOf(mainWindow.webContents.getURL())) !== DEFAULT_MODE) {
+      setMode(DEFAULT_MODE);
+    }
+  });
   for (const event of ["did-navigate", "did-navigate-in-page"]) {
     mainWindow.webContents.on(event, (_changed, url) => {
       const mode = modeForPath(pathnameOf(url));
@@ -296,4 +303,11 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on("window-all-closed", () => app.quit());
+
+  // Ctrl+C in the terminal, `kill` and a closed terminal are a quit like any other, so the
+  // backend is stopped. A kill nothing can catch is covered by the backend's
+  // `--exit-with-parent` pipe.
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.on(signal, () => app.quit());
+  }
 }

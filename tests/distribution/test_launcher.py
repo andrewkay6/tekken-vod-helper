@@ -650,3 +650,54 @@ def test_the_other_entry_points_are_untouched() -> None:
     legacy = (REPO_ROOT / "tekken_vod_helper" / "__main__.py").read_text(encoding="utf-8")
     assert "from tekken_vod_helper.app import main" in legacy
     assert "launcher" not in legacy
+
+
+# --- stopping with the desktop app ---------------------------------------------------
+
+
+class _HeldPipe:
+    """A pipe whose writer is still alive until ``close`` is called."""
+
+    def __init__(self) -> None:
+        import threading as _threading
+
+        self._closed = _threading.Event()
+
+    def read(self, _size: int) -> bytes:
+        self._closed.wait(5)
+        return b""
+
+    def close(self) -> None:
+        self._closed.set()
+
+
+def _wait_for(predicate, seconds: float = 5.0) -> bool:
+    import time as _time
+
+    deadline = _time.monotonic() + seconds
+    while _time.monotonic() < deadline:
+        if predicate():
+            return True
+        _time.sleep(0.01)
+    return predicate()
+
+
+def test_exit_with_parent_stops_the_server_once_the_parent_pipe_closes(
+    console: Console, home: Path
+) -> None:
+    pipe = _HeldPipe()
+    status, serve = run(["--no-browser", "--exit-with-parent"], console, parent_pipe=pipe)
+    assert status == 0
+    # The announcement still comes first, and nothing stops while the parent lives.
+    assert len(open_lines(console.out)) == 1
+    assert serve.stop_requests == 0
+    pipe.close()
+    assert _wait_for(lambda: serve.stop_requests == 1)
+
+
+def test_without_exit_with_parent_the_pipe_is_not_watched(console: Console, home: Path) -> None:
+    import io
+
+    status, serve = run(["--no-browser"], console, parent_pipe=io.BytesIO(b""))
+    assert status == 0
+    assert not _wait_for(lambda: serve.stop_requests > 0, seconds=0.3)

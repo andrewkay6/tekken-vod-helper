@@ -147,8 +147,8 @@ test("the backend is started with the shell's flags and its own process group", 
   assert.deepEqual(spawnBackend.calls, [
     {
       command: "/home/op/.local/bin/tvh",
-      args: ["--no-browser", "--port", "0"],
-      options: { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: true },
+      args: ["--no-browser", "--port", "0", "--exit-with-parent"],
+      options: { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: true },
     },
   ]);
   assert.equal(info.base, "http://127.0.0.1:4317");
