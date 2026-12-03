@@ -11,10 +11,12 @@
   the trimmed names, the accent colour and the opacity the overlay will show are the server's
   answer and not a local guess.
 
-  **Nothing publishes by itself.** Typing edits a draft; `Apply & Publish` is the click that writes
-  the file the OBS browser source reads. That is also why `Capture Match` captures the published
-  scoreboard and not the draft: the service reads `state.overlay`, so a row made from text nobody
-  published would describe a scoreline nobody saw.
+  **Typing publishes, as the legacy app did.** The Tk app re-published the overlay 120 ms after any
+  scoreboard field changed; this screen does it after `AUTO_PUBLISH_MS` (faster). The form is not
+  rewritten by those answers, so a trailing space being typed survives the server's trimming.
+  `Apply & Publish` still publishes at once. Every write is queued behind the one in flight, and
+  the buttons first send any typing still waiting, so `Capture Match` and `Swap` act on what is
+  on stream.
 
   **A secret is never read back.** The OBS password reaches this screen only as `has_password`. A
   blank password field sends no `password` key at all, so saving the endpoint keeps the saved
@@ -107,6 +109,9 @@ function isNoProject(error: unknown): boolean {
   return error instanceof ApiError && error.status === 422 && error.code === NO_PROJECT_CODE;
 }
 
+/** How long after the last keystroke the scoreboard is published (the legacy app used 120 ms). */
+export const AUTO_PUBLISH_MS = 50;
+
 function draftOf(board: Board): Draft {
   return {
     description: board.overlay.description,
@@ -188,6 +193,8 @@ export function Live({ api }: LiveProps) {
   const draftRef = useRef<Draft | null>(null);
   const obsRef = useRef<ObsSettingsView | null>(null);
   const busyRef = useRef(false);
+  const chainRef = useRef<Promise<unknown>>(Promise.resolve());
+  const autoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   draftRef.current = draft;
 
   const listenerHeading = useId();
@@ -236,32 +243,104 @@ export function Live({ api }: LiveProps) {
   }, []);
 
   /**
-   * One write, at the revision this screen is looking at, serialized against the next.
+   * One write, at the revision this screen is looking at, queued behind the one in flight.
    *
-   * A second click while a write is on its way is refused here rather than queued: two publishes
-   * at one revision would answer 200 and 409, and the 409 would be this screen's own fault.
+   * Queued rather than refused, so a typed change and a click both land, each at the revision
+   * the write before it answered with. `quiet` is the auto-publish: it leaves the form enabled
+   * and the notice alone, and keeps a refusal to itself unless it is a conflict, the way the
+   * legacy auto-apply ignored a half-typed field.
    */
   const run = useCallback(
-    async <T,>(action: (revision: number) => Promise<T>): Promise<T | null> => {
-      const current = boardRef.current;
-      if (current === null || busyRef.current) {
-        return null;
-      }
-      busyRef.current = true;
-      setBusy(true);
-      setActionError(null);
-      setNotice(null);
-      try {
-        return await action(current.revision);
-      } catch (error) {
-        handleFailure(error);
-        return null;
-      } finally {
-        busyRef.current = false;
-        setBusy(false);
-      }
+    <T,>(
+      action: (revision: number) => Promise<T>,
+      quiet = false,
+    ): Promise<T | null> => {
+      const next = chainRef.current.then(async () => {
+        const current = boardRef.current;
+        if (current === null) {
+          return null;
+        }
+        busyRef.current = true;
+        if (!quiet) {
+          setBusy(true);
+          setActionError(null);
+          setNotice(null);
+        }
+        try {
+          return await action(current.revision);
+        } catch (error) {
+          if (!quiet || isConflict(asApiError(error))) {
+            handleFailure(error);
+          }
+          return null;
+        } finally {
+          busyRef.current = false;
+          if (!quiet) {
+            setBusy(false);
+          }
+        }
+      });
+      chainRef.current = next.catch(() => undefined);
+      return next;
     },
     [handleFailure],
+  );
+
+  /** Publishes what is typed now, adopting the answer everywhere but the form being typed in. */
+  const autoPublish = useCallback(async () => {
+    const applied = await run((revision) => {
+      const held = boardRef.current;
+      const form = draftRef.current;
+      if (held === null || form === null) {
+        return Promise.resolve(null);
+      }
+      return api.applyOverlay(snapshotRequest(held, form, revision));
+    }, true);
+    if (applied === null) {
+      return;
+    }
+    const current = boardRef.current;
+    if (current === null) {
+      return;
+    }
+    const next: Board = {
+      status: current.status,
+      overlay: applied.overlay,
+      character1: applied.character1,
+      character2: applied.character2,
+      revision: applied.revision,
+    };
+    boardRef.current = next;
+    setBoard(next);
+  }, [api, run]);
+
+  const scheduleAutoPublish = useCallback(() => {
+    if (autoTimerRef.current !== null) {
+      clearTimeout(autoTimerRef.current);
+    }
+    autoTimerRef.current = setTimeout(() => {
+      autoTimerRef.current = null;
+      void autoPublish();
+    }, AUTO_PUBLISH_MS);
+  }, [autoPublish]);
+
+  /** Sends typing still waiting on its timer, so the next write queues behind it. */
+  const flushAutoPublish = useCallback(() => {
+    if (autoTimerRef.current === null) {
+      return;
+    }
+    clearTimeout(autoTimerRef.current);
+    autoTimerRef.current = null;
+    void autoPublish();
+  }, [autoPublish]);
+
+  useEffect(
+    () => () => {
+      if (autoTimerRef.current !== null) {
+        clearTimeout(autoTimerRef.current);
+      }
+    },
+    [],
   );
 
   /**
@@ -399,6 +478,10 @@ export function Live({ api }: LiveProps) {
 
   /** Publishes the draft: the one click in this window that writes the browser source. */
   const publish = useCallback(async () => {
+    if (autoTimerRef.current !== null) {
+      clearTimeout(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
     const held = boardRef.current;
     const form = draftRef.current;
     if (held === null || form === null) {
@@ -416,6 +499,7 @@ export function Live({ api }: LiveProps) {
 
   /** Trades the two sides, characters included, as the route answers it. */
   const swapPlayers = useCallback(async () => {
+    flushAutoPublish();
     const form = draftRef.current;
     const applied = await run((revision) =>
       api.swapPlayers({
@@ -429,16 +513,17 @@ export function Live({ api }: LiveProps) {
     }
     commitApplied(applied);
     setNotice("The two sides were swapped.");
-  }, [api, commitApplied, run]);
+  }, [api, commitApplied, flushAutoPublish, run]);
 
   const resetScores = useCallback(async () => {
+    flushAutoPublish();
     const applied = await run((revision) => api.resetScores({ expected_revision: revision }));
     if (applied === null) {
       return;
     }
     commitApplied(applied);
     setNotice("Both scores were reset to zero.");
-  }, [api, commitApplied, run]);
+  }, [api, commitApplied, flushAutoPublish, run]);
 
   /**
    * Captures the published scoreboard as a match row.
@@ -448,6 +533,7 @@ export function Live({ api }: LiveProps) {
    * start time is otherwise unreadable.
    */
   const captureMatch = useCallback(async () => {
+    flushAutoPublish();
     const form = draftRef.current;
     const answer = await run((revision) =>
       api.captureMatch({
@@ -463,7 +549,7 @@ export function Live({ api }: LiveProps) {
     setNotice(
       `Captured ${answer.match.player1} vs ${answer.match.player2} from the ${answer.source} clock. ${answer.obs_message}`,
     );
-  }, [api, commitRevision, run]);
+  }, [api, commitRevision, flushAutoPublish, run]);
 
   /** Open Bracket Picker…: the shell's second window, or a browser window shaped like it. */
   const openBracketPicker = useCallback(() => {
@@ -568,9 +654,14 @@ export function Live({ api }: LiveProps) {
 
   const editField = useCallback(
     (field: keyof Draft) => (event: ChangeEvent<HTMLInputElement>) => {
-      setDraft((held) => (held === null ? held : { ...held, [field]: event.target.value }));
+      setDraft((held) => {
+        const next = held === null ? held : { ...held, [field]: event.target.value };
+        draftRef.current = next;
+        return next;
+      });
+      scheduleAutoPublish();
     },
-    [],
+    [scheduleAutoPublish],
   );
 
   /** The score stepper, which is the form's only arithmetic and never goes below nil. */
@@ -581,9 +672,12 @@ export function Live({ api }: LiveProps) {
       }
       const value = Number.parseInt(held[field], 10);
       const stepped = Math.max(0, (Number.isFinite(value) ? value : 0) + delta);
-      return { ...held, [field]: String(stepped) };
+      const next = { ...held, [field]: String(stepped) };
+      draftRef.current = next;
+      return next;
     });
-  }, []);
+    scheduleAutoPublish();
+  }, [scheduleAutoPublish]);
 
   if (phase === "loading") {
     return (

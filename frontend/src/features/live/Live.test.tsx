@@ -42,7 +42,7 @@ import {
   type OverlayStatusView,
 } from "./api";
 import { announceOverlayChange } from "../../overlaySync";
-import { Live } from "./Live";
+import { AUTO_PUBLISH_MS, Live } from "./Live";
 
 // ----------------------------------------------------------------------- the model
 
@@ -148,8 +148,11 @@ class TestLiveServer {
   }
 
   /** The one request the check is about, by method and path. */
+  /** The latest such request: typing auto-publishes, so earlier ones are mid-typing snapshots. */
   for(method: string, path: string): SentRequest | undefined {
-    return this.requests.find((request) => request.method === method && request.path === path);
+    return [...this.requests]
+      .reverse()
+      .find((request) => request.method === method && request.path === path);
   }
 
   count(method: string, path: string): number {
@@ -577,6 +580,46 @@ describe("another window changing the scoreboard", () => {
   });
 });
 
+describe("publishing as you type, as the legacy app did", () => {
+  it("publishes a typed name without a click, faster than the legacy 120 ms", async () => {
+    expect(AUTO_PUBLISH_MS).toBeLessThan(120);
+    const server = await ready(new TestLiveServer());
+    const user = userEvent.setup();
+
+    await user.clear(box("P2"));
+    await user.type(box("P2"), "Ariz ");
+
+    await waitFor(() => expect(server.overlay.p2name).toBe("Ariz"));
+    // The server trims for the stream, but the field being typed in keeps its trailing space.
+    expect(box("P2").value).toBe("Ariz ");
+    expect(server.sent.filter((line) => line === `PUT ${OVERLAY_PATH}`).length).toBeGreaterThan(0);
+  });
+
+  it("publishes a stepped score without a click", async () => {
+    const server = await ready(new TestLiveServer());
+    const user = userEvent.setup();
+
+    await user.click(button("Increase P1 score"));
+
+    await waitFor(() => expect(server.overlay.p1score).toBe(3));
+  });
+
+  it("sends waiting typing before a capture, so the row is what is on stream", async () => {
+    const server = await ready(new TestLiveServer());
+    const user = userEvent.setup({ delay: null });
+
+    await user.clear(box("P1"));
+    await user.type(box("P1"), "Crispy");
+    await user.click(button("Capture Match"));
+
+    await waitFor(() => expect(server.sent).toContain(`POST ${OVERLAY_CAPTURE_PATH}`));
+    const writes = server.sent.filter((line) => !line.startsWith("GET"));
+    expect(writes.at(-1)).toBe(`POST ${OVERLAY_CAPTURE_PATH}`);
+    expect(writes.at(-2)).toBe(`PUT ${OVERLAY_PATH}`);
+    expect(server.overlay.p1name).toBe("Crispy");
+  });
+});
+
 describe("the listener", () => {
   it("starts the listener at the revision this screen read", async () => {
     const server = await ready(new TestLiveServer());
@@ -667,7 +710,7 @@ describe("the scoreboard", () => {
 
     const sent = server.for("PUT", OVERLAY_PATH)?.body as Record<string, unknown>;
     expect(sent).toEqual({
-      expected_revision: 7,
+      expected_revision: expect.any(Number),
       description: EVENT,
       subtitle: ROUND,
       p1name: "googy",
@@ -732,8 +775,11 @@ describe("the scoreboard", () => {
     expect(box("P1 score").value).toBe("0");
     await user.click(button("Decrease P2 score"));
     expect(box("P2 score").value).toBe("0");
-    // Stepping edits the draft only; publishing stays the operator's click.
-    expect(server.sent).toEqual([`GET ${OVERLAY_PATH}`, `GET ${OBS_SETTINGS_PATH}`]);
+    // Stepping publishes by itself, as the legacy auto-apply did for the score fields.
+    await waitFor(() => {
+      expect(server.overlay.p1score).toBe(0);
+      expect(server.overlay.p2score).toBe(0);
+    });
   });
 
   it("swaps the two sides and takes their characters across", async () => {

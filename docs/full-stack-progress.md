@@ -7855,3 +7855,15 @@ Next packet and its exact read/write scope:
   and it fails without the fix.
 - Still different from legacy: Overlay Control publishes only on Apply & Publish, while the Tk app
   also auto-publishes 120 ms after typing in a scoreboard field. Left for the owner to decide.
+
+## Owner decision - Overlay Control publishes as you type (2026-12-03)
+
+- The owner asked for the legacy behaviour, "if anything faster". The Tk app re-published 120 ms
+  after any scoreboard field changed (`_bind_overlay_auto_apply`); Overlay Control now publishes
+  `AUTO_PUBLISH_MS` = 50 ms after the last keystroke or score step. The answer updates the board
+  but not the field being typed in, so a trailing space isn't trimmed mid-word. Writes now queue
+  behind the one in flight instead of being refused. Swap, Reset and Capture send any waiting
+  typing first, so they act on what is on stream.
+- Tests: three new Live checks (typed name, stepped score, capture after typing), which fail on
+  the previous code. The stepper test now expects publishing. `TestLiveServer.for` returns the
+  latest request.
