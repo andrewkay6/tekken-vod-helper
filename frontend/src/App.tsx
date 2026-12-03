@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNo
 
 import { ApiError, type Capabilities, type Health, type ProjectFeatures, type Session } from "./api/client";
 import { ErrorNotice } from "./ErrorNotice";
+import { BracketPicker } from "./features/bracket/BracketPicker";
+import type { BracketApi } from "./features/bracket/api";
 import { Editor } from "./features/editor/Editor";
 import type { EditorApi } from "./features/editor/api";
 import { Live } from "./features/live/Live";
@@ -32,6 +34,11 @@ export interface AppProps {
    * client says nothing about the live screen, and the live screen's tests own that contract.
    */
   liveApi?: LiveApi;
+  /**
+   * The Bracket Picker's own API, on the editor's seam: without it the secondary window stays
+   * the placeholder packet 13b left there, so the shell can be tested with no start.gg in it.
+   */
+  bracketApi?: BracketApi;
 }
 
 /** One screen of the main window. */
@@ -186,7 +193,7 @@ function unavailable(error: unknown): Startup {
   return { kind: "error", error: apiError };
 }
 
-export function App({ client, editorApi, liveApi }: AppProps) {
+export function App({ client, editorApi, liveApi, bracketApi }: AppProps) {
   const [startup, setStartup] = useState<Startup>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [path, setPath] = useState<string>(() => normalizePath(window.location.pathname));
@@ -269,7 +276,7 @@ export function App({ client, editorApi, liveApi }: AppProps) {
 
   const desktop = windowForPath(path);
   if (desktop !== undefined) {
-    return <DesktopWindowPage entry={desktop} />;
+    return <DesktopWindowPage entry={desktop} bracketApi={bracketApi} />;
   }
 
   if (startup.kind === "loading") {
@@ -389,14 +396,32 @@ export function App({ client, editorApi, liveApi }: AppProps) {
  * It leaves out the mode switch because the window *is* the mode the shell opened it from,
  * and it owns its heading so the same focus rule that serves the main window lands somewhere
  * sensible when a traversal brings one up.
+ *
+ * The Bracket Picker is the one dialog with a screen of its own in this build, and it arrives
+ * on the editor's seam: with no bracket API the window keeps the placeholder packet 13b left
+ * there, which is what lets a shell test say nothing about start.gg.
  */
-function DesktopWindowPage({ entry }: { entry: DesktopWindow }) {
+function DesktopWindowPage({
+  entry,
+  bracketApi,
+}: {
+  entry: DesktopWindow;
+  bracketApi?: BracketApi;
+}) {
+  const picker =
+    entry.name === "bracket-picker" && bracketApi !== undefined ? (
+      <BracketPicker api={bracketApi} />
+    ) : null;
   return (
-    <main className="window" id="tvh-main" tabIndex={-1}>
+    <main
+      className={picker === null ? "window" : "window window--picker"}
+      id="tvh-main"
+      tabIndex={-1}
+    >
       <h1 className="window__heading" tabIndex={-1}>
         {entry.heading}
       </h1>
-      <p className="window__body">{NOT_AVAILABLE}</p>
+      {picker ?? <p className="window__body">{NOT_AVAILABLE}</p>}
     </main>
   );
 }

@@ -1,0 +1,202 @@
+/* The Bracket Picker window: the mockup's two columns, built from theme.css.
+
+  The shape is `#bracket` in prototypes/desktop-mockups/mockups.html — a 330px column of search
+  and tournament list on the left, and the board, its filter and the action bar down the right.
+  Every colour, radius and control size comes from the tokens, so nothing here restates the
+  design system; what is local is only the bracket's own geometry.
+
+  The window never scrolls: the two columns take the height the frame gives them, and the one
+  element that can outgrow its share is the board, which scrolls inside its own panel — horizontally
+  through the rounds and vertically through the sets, exactly as the legacy Tk window panned a
+  bracket that was wider than the screen. Below the desktop width the columns stack, because a
+  browser is still a supported fallback.
+*/
+
+.bracket {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.bracket__alerts {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bracket__alerts .card {
+  gap: 8px;
+}
+
+/* A credential or a project that is simply not there is a fact to act on, not an emergency. */
+.bracket__guidance {
+  border-color: var(--line2);
+}
+
+.bracket__conflict {
+  background: rgba(229, 72, 77, 0.1);
+  border-color: rgba(229, 72, 77, 0.6);
+}
+
+.bracket__columns {
+  display: flex;
+  flex: 1;
+  gap: 12px;
+  min-height: 0;
+}
+
+/* ---- the tournament column ----------------------------------------------- */
+
+.bracket__picker {
+  display: flex;
+  flex: 0 1 330px;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.bracket__list {
+  flex: 1;
+  min-height: 0;
+}
+
+/* A row is the picker's option: it is picked, not read. */
+.bracket__row {
+  cursor: pointer;
+}
+
+.bracket__row[aria-disabled="true"] {
+  color: var(--dim);
+  cursor: default;
+}
+
+.bracket__empty {
+  margin: 0;
+  padding: 10px;
+}
+
+/* ---- the board column ---------------------------------------------------- */
+
+.bracket__board {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.bracket__title .tabs {
+  border: 0;
+}
+
+.bracket__event {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.bracket__canvas {
+  background: #0f1116;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+}
+
+.bracket__rounds {
+  align-items: flex-start;
+  display: flex;
+  flex: none;
+  gap: 12px;
+  padding: 2px;
+}
+
+.bracket__round {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  width: 178px;
+}
+
+.bracket__round-heading {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0;
+}
+
+/* One set: two players, the characters if they are known, and how far the set got. */
+.bracket__set {
+  background: var(--panel);
+  border: 1px solid var(--line2);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 0;
+  text-align: left;
+  width: 100%;
+}
+
+.bracket__set > span {
+  padding: 6px 9px;
+}
+
+.bracket__set > span + span {
+  border-top: 1px solid var(--line);
+}
+
+.bracket__set-characters {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bracket__set-foot {
+  justify-content: space-between;
+}
+
+.bracket__set:hover {
+  border-color: var(--accent-line);
+}
+
+.bracket__set--sel,
+.bracket__set--sel:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* ---- the action bar ----------------------------------------------------- */
+
+.bracket__actions {
+  border-top: 1px solid var(--line);
+  flex: none;
+  padding-top: 10px;
+}
+
+.bracket__target {
+  width: 230px;
+}
+
+@media (max-width: 980px) {
+  .bracket__columns {
+    flex-direction: column;
+  }
+
+  .bracket__picker {
+    flex: none;
+    width: auto;
+  }
+
+  .bracket__list {
+    max-height: 240px;
+  }
+}

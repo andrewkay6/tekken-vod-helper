@@ -152,6 +152,11 @@ body {
   margin: 0;
 }
 
+/* A window that brings its own two columns scrolls inside them, so the frame stops scrolling. */
+.window--picker {
+  overflow: hidden;
+}
+
 /* ---- the startup states --------------------------------------------------- */
 
 /* A startup screen is not inside `.app`, so it centres itself in #root's column. */

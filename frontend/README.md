@@ -36,10 +36,14 @@ same source tree gives the same id.
       video.ts                     the playback seam a timeline command reads its playhead from
       Editor.tsx                   the screen
       __fixtures__/                the request contract, replayed by tests/server/test_editor_contract.py
+    src/features/bracket/        the start.gg Bracket Picker window: tournaments, board, applies
+      api.ts                       the picker's own API, mirroring the packet 18a start.gg schemas
+      BracketPicker.tsx            the window
 
-`App` takes `client` and an optional `editorApi`. The editor renders only when an `editorApi` is
-handed to it, which is what keeps the shell testable without one; `main.tsx` is where the real
-`ApiClient` and the `HttpEditorApi` built over it meet.
+`App` takes `client` and the optional `editorApi` and `bracketApi`. Each screen renders only when
+its own API is handed to it, which is what keeps the shell testable without either; `main.tsx` is
+where the real `ApiClient` and the `HttpEditorApi` and `HttpBracketApi` built over it meet, sharing
+one session and one CSRF token across both windows.
 
 The main window answers `/live`, `/editor` and `/upload` as its three modes, plus `/export` and
 `/detection`, which stay routable but live inside the VOD Editor in the desktop app. A secondary

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 
 import { App } from "./App";
 import { ApiClient } from "./api/client";
+import { HttpBracketApi } from "./features/bracket/api";
 import { HttpEditorApi } from "./features/editor/api";
 import { HttpLiveApi } from "./features/live/api";
 import "./theme.css";
@@ -13,8 +14,8 @@ if (!root) {
   throw new Error("index.html is missing its #root element.");
 }
 
-// One client, so one session and one CSRF token: the editor's writes, the overlay's writes and
-// the shell's reads are the same conversation with the same process.
+// One client, so one session and one CSRF token: every screen's writes and the shell's reads
+// are the same conversation with the same process.
 const client = new ApiClient();
 
 createRoot(root).render(
@@ -23,6 +24,7 @@ createRoot(root).render(
       client={client}
       editorApi={new HttpEditorApi(client)}
       liveApi={new HttpLiveApi(client)}
+      bracketApi={new HttpBracketApi(client)}
     />
   </StrictMode>,
 );

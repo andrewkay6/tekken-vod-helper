@@ -5984,3 +5984,206 @@ Next packet and its exact read/write scope:
   13b's window table already provides. The owner may instead take the ``/api/ws`` change event
   (follow-up 2) first: it is a server packet and touches none of this screen's files beyond the
   effect that would consume it.
+
+## Packet 18c — start.gg Bracket Picker window (2026-12-02)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet, read against its API families line
+  (``/integrations/{obs,startgg}``), its 2026-12-01 window decision and the approved window
+  ``#bracket`` in prototypes/desktop-mockups/mockups.html. This is follow-up 2 of packet 18a -
+  the Bracket Picker window - built over the routes exactly as 18a froze them. It changes no
+  Python file, no schema, no route and no service: the window is a client of 18a's five start.gg
+  paths plus packet 09's project read, and it adds no request of its own.
+
+Current runtime/library versions:
+  Node v24.22.1 under the pinned engines field; React 19.3.1, Vite 8.3.8, @vitejs/plugin-react
+  6.3.0, Vitest 4.1.12, jsdom 27.4.0, TypeScript 5.9.3, @testing-library/react 16.3.3,
+  @testing-library/dom 10.4.2, @testing-library/user-event 14.6.10, @types/react and
+  @types/react-dom 19.3.0, @types/node 20.19.43. Python side, unmoved: CPython 3.13.5,
+  pytest 8.4.2, fastapi 0.165.0, starlette 1.10.0, pydantic 2.14.4. Every frontend command ran
+  through the vendored offline runner (python3 frontend/.offline-npm/run.py ci|run test|run
+  typecheck|run build). package.json, package-lock.json, .npmrc, vite.config.ts, tsconfig.json,
+  vitest.setup.ts, public/, every Python file and everything under prototypes/ were never opened
+  for edit: no dependency was added, removed or upgraded, and nothing here needs a native or
+  service dependency. Internet is disabled and nothing wanted it - in particular the mockup's SVG
+  connectors are not carried over, and no remote asset is referenced (the owner check greps for
+  one).
+
+Packet/subpacket:
+  18c, the Bracket Picker window half of packet 18. It consumes 18a's routes and 17's grouping
+  rules as data, 09's envelope and revision rule, 13b's window frame and route family, and 04's
+  ApiError as the one failure shape. Packet 18b (the ``/api/ws`` change event) and the Overlay
+  Control mode are still open, and the other five secondary windows still show
+  "Not available in this build yet.".
+
+Prerequisites and input commits:
+  Packets 00-04, 06-14, 16-17, 19-20, 22a, 23a, 13a, 13b and 18a as recorded above, on e78cc9c
+  ("Imported pinned source baseline"). No commit is made by this task: the owner reviews and
+  applies.
+
+Test-contract commit and expected red result:
+  frontend/src/features/bracket/BracketPicker.test.tsx (42 checks) is new. Red before the
+  implementation is a resolution failure rather than an assertion - ``./api`` and
+  ``./BracketPicker`` do not exist, so vitest exits 1 on "Failed to resolve import" - and with
+  them present every check fails against packet 13b's placeholder text.
+  The 144 checks at HEAD (18 App, 16 desktop, 17 client, 12 editor api, 81 editor) are a frozen
+  contract, and this packet did not touch a line of any of them: the picker arrives on the
+  editor's optional-API seam (see gap 1), so the shell's own window table keeps saying what it
+  means about a shell with no start.gg in it.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - frontend/src/features/bracket/api.ts: the window's typed view of the five packet 18a routes
+    and packet 09's project read - ``GET /api/v1/integrations/startgg/tournaments``,
+    ``POST .../select``, ``GET .../sets?slug=...&refresh=...``, ``POST .../apply-overlay``,
+    ``POST .../apply-match`` and ``GET /api/v1/project`` - with ``StartggTournament``,
+    ``StartggSet``, ``StartggRound``/``StartggSection``/``StartggEvent`` (the board as the server
+    groups it), ``StartggSetsView``, ``StartggSelectionView``, ``OverlayStateView``,
+    ``StartggAppliedOverlayView``, ``StartggAppliedMatchView`` and ``StartggSlot`` mirroring
+    server/schemas.py field for field. ``HttpBracketApi`` takes the same ``RequestClient`` seam
+    the editor's client takes, so a test can substitute the whole API with an object, and an
+    unoffered ``current_character1``/``current_character2`` is dropped from the body rather than
+    sent as null, because to that route an absent field and a cleared one are different answers.
+    The project envelope is imported from ``../editor/api`` rather than restated: two copies of
+    one frozen envelope is how two windows stop agreeing about which revision they hold.
+  - frontend/src/features/bracket/BracketPicker.tsx: the window. Tournament search + list with
+    its refresh on the left (name and ``Nov 19`` date, the selected tournament marked), and on
+    the right the tournament's board - section tabs read off ``grouped`` rather than re-derived,
+    one column per round, one card per set showing the pair, the characters the project knows,
+    the identifier and the provider's state word - a filter over players, characters, rounds,
+    events and states, and an action bar whose two buttons are the two applies.
+    Opening the window reads the project and the tournament list together, because the two halves
+    fail independently and each absence is its own screen; a project that already points at a
+    tournament loads that bracket on the way in. Selecting a tournament posts the label the list
+    showed and then, only if the selection came back with nothing cached, reads ``.../sets`` - the
+    browse step never reaches the provider, which is 18a's rule and this is the client that has to
+    honour it. ``?match_id=`` names the row an apply-match should aim at; the selector is filled
+    from the open project's rows and a number the project does not have is ignored, not invented.
+  - frontend/src/features/bracket/bracket.css: the window's own geometry (two columns, the
+    board's horizontal pan, the set card and its accent ring, the action bar's rule) out of the
+    tokens in theme.css, with the columns stacking below the desktop width as the editor's sheet
+    does.
+  - frontend/src/App.tsx, main.tsx and styles.css: ``App`` gains ``bracketApi`` beside
+    ``editorApi``; ``DesktopWindowPage`` renders ``BracketPicker`` for ``bracket-picker`` when it
+    is given one and the placeholder when it is not; ``main.tsx`` hands it
+    ``new HttpBracketApi(client)`` over the same ``ApiClient`` the editor writes with, so one
+    session and one CSRF token serve both windows; and a window that brings its own two columns
+    (``.window--picker``) stops scrolling at the frame. ``/window/bracket-picker`` is otherwise
+    unchanged: no mode switch, no banner, and ``document.title`` stays "start.gg Bracket Picker".
+  - The rules the screen is written against, stated because each one is a choice a reader would
+    otherwise have to reverse-engineer:
+    1. The revision is borrowed, never held. Every write carries the revision this window last
+       read and every answer returns the one to write against next, including ``GET .../sets``,
+       which moves it when a bracket load grew the roster. A ``409 revision_conflict`` is a screen
+       with a Reload that re-reads the project, the rows and the board, and it retries nothing - a
+       set applied twice because a reload was quick enough is a scoreboard nobody asked for.
+    2. A control whose request cannot succeed is disabled with a tooltip and sends nothing: no
+       project means no select and no apply, and no board means no refresh and no filter.
+       ``503 credentials_unavailable`` and ``422 save_path_required`` are guidance cards naming
+       where the token is set and where a project is opened, not error notices quoting the
+       server's sentence about a path.
+    3. The two applies are not one action. Overlay fills the scoreboard and publishes nothing, and
+       the confirmation says so ("Publish it from Overlay Control to put it on stream"); Match
+       writes into one row and reports which players kept the characters the recording showed.
+       Match offers the target row's own current pairs as ``current_slots``; Overlay offers the
+       characters its own last apply returned (gap 2).
+    4. One write is in flight at a time and the buttons go disabled while it is: two applies from
+       one excited click are two revisions and two lots of evidence about nothing.
+    5. Nothing is repeated for the user: no server path, no token, no provider payload and no CSRF
+       secret - the same rule 18a's route layer holds from the other side.
+
+Route inventories:
+  None changed. No Python file, no test under tests/ and no file under prototypes/ was touched,
+  and docs/full-stack-packets.md was not opened.
+
+Verification:
+  - python3 frontend/.offline-npm/run.py ci -> 116 packages, from the pinned cache alone.
+  - ... run test -> 186 passed across 6 files (42 new here; the 144 at HEAD all running, none
+    skipped, none renamed), ... run typecheck -> clean, ... run build -> dist/index.html,
+    dist/build.json (``web-6d13e42814d7``) and one JS and one CSS asset.
+  - The owner check: python3 _sandbox_checks/fullstack_packet18c_check.py ->
+    ``FULLSTACK_PACKET18C_CHECK_PASSED``. It re-runs the scope, deletion, existing-title and
+    no-remote-asset asserts over the sources, then the offline ci/test/typecheck/build, the built
+    artifact's shape, the KW Tekken tab icon, the Python fixed set (2317 passed, 1 skipped -
+    packet 11's Windows job-object test, pre-existing on Linux) and finally
+    tests/server/test_frontend_build.py (7 passed) and tests/server/test_editor_contract.py
+    (3 passed), both confirmed to have run rather than skipped.
+  - The built bundle carries the screen: ``integrations/startgg``, "Search tournaments" and
+    "Apply to Overlay" all appear in the emitted JS, and no URL does.
+
+Baseline exceptions (unchanged/new):
+  - Unchanged: python3 -m pytest -q tests/test_boundary_*.py --continue-on-collection-errors
+    -> 9 failed, 703 passed, 22 skipped, 18 errors. Nothing here touched the detector.
+  - Unchanged: the tkinter availability rule for the legacy app tests, and packet 11's
+    Windows-only job-object skip - the one skip in the fixed set.
+  - New: none. The fixed set and both contract tests are green with this packet applied.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. The window renders only when the shell hands it a ``bracketApi``, on 13a's editor seam. The
+     built page does (``main.tsx``), which is what makes ``/window/bracket-picker`` the screen
+     rather than the placeholder, and a shell test with no start.gg in it keeps meaning what
+     packet 13b wrote it to mean. The alternative - a default API constructed inside the screen -
+     would have put a live ``fetch`` behind every shell test.
+  2. ``apply-overlay`` takes the characters already beside the two names as observations, and this
+     window cannot honestly know them: the scoreboard is ``GET /api/v1/overlay``, which packet 18a
+     froze for the Overlay Control mode and this packet's route list does not include. So the first
+     apply sends neither field (the route's own ``""`` default, which is packet 17's "nothing
+     observed" answer) and every later apply sends back the pair its own previous answer returned.
+     Reaching the deliberate-scoreboard rule properly needs the picker to read the overlay, which
+     is a route-list change above this packet.
+  3. The mockup's per-player score column is not drawn: ``StartggSetView`` carries no score, and
+     the board shows what the frozen view actually says (pair, known characters, identifier,
+     state) rather than a widget invented to fill the space. Scores are a schema question for
+     packets 17/18, not a rendering question here.
+  4. The mockup's bracket connector lines are not drawn either. The board is the server's
+     event -> section -> round -> set grouping laid out as columns; the connectors are geometry
+     that would have to be re-derived in TypeScript, which is the thing 18a's ``_board`` docstring
+     names as how two windows stop agreeing.
+  5. The mockup's meta line reads "bracket cached 9:12 PM"; no route answers a cache timestamp and
+     a client clock would be a lie about the provider, so the line carries the counts the server
+     did answer with - events, entrants, sets shown.
+  6. Nothing opens this window with a ``match_id`` yet. The editor's ``openWindow("bracket-
+     picker")`` is pinned by two of packet 13a's checks and is not this packet to widen, so the
+     query is honoured when a caller supplies one and the row is otherwise chosen in the window.
+  7. The filter and the tournament search are client-side over what the server already sent. No
+     route takes a query string, and narrowing a list that has already arrived should not be a
+     round trip; ``refresh`` is the only way this window asks the provider again.
+
+Manual check still required of the owner:
+  1. Open ``/window/bracket-picker`` from the VOD Editor's "Open Bracket Picker…" against a real
+     token and a saved project, and confirm the board matches what start.gg shows for that
+     tournament - section order, round order and the sets in each - at the window's 1180x700.
+  2. Apply a set to the overlay, then publish from the Overlay Control mode (packet 18's other
+     frontend half), and confirm the scoreboard and the two characters are the ones the picker
+     named. Confirm too that a character somebody typed deliberately survives a picker apply -
+     that is gap 2, and only a real overlay can grade it.
+  3. Apply a set to a row while a second window edits the project, and confirm the 409 screen
+     reloads to the live revision and writes on the operator's next click rather than silently.
+
+Decisions or blockers:
+  1. No blocker. The window is complete against the routes as 18a froze them, and gaps 2, 3 and 4
+     are all "the frozen contract does not carry this field", reported rather than papered over.
+  2. Gap 1 is a judgment call the owner may want reversed: if the shell test seam is not worth a
+     placeholder path any more, dropping the optional prop and handing a real ``HttpBracketApi`` to
+     every shell render is a two-line change here plus edits to packet 13b's window table.
+
+Follow-ups:
+  1. The Overlay Control mode (``#overlay``), the other window 18a built for and the one that turns
+     an ``apply-overlay`` into something on stream; it should also be the caller that opens this
+     window with a ``match_id``.
+  2. Gap 2: give the picker the scoreboard's current characters, either by reading
+     ``GET /api/v1/overlay`` on open or by having Overlay Control pass them when it opens it.
+  3. The Electron preload bridge's ``openWindow`` (``windows.ts`` already waits for it), so the
+     dialog opens as a native 1180x700 window rather than a browser one.
+  4. The remaining five secondary windows, still placeholders: Settings (where the start.gg token
+     this window asks for is set), Choose Character, Match JSON, Recover project and Match YouTube
+     video.
+
+Next packet and its exact read/write scope:
+  Packet 18b, the overlay ``/api/ws`` change event, unchanged from 18a's note: it reads
+  services/live.py's publication point, overlay_server.py's ``state.json`` write and
+  server/live_routes.py's status answer, and writes the WebSocket route plus its tests. The
+  Overlay Control mode is then the frontend packet that closes packet 18's other half; it changes
+  no Python file and owns ``frontend/src/features/live/``.
