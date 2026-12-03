@@ -39,32 +39,28 @@ class PlanTests(unittest.TestCase):
         self.assertIn("2 recordings", text)
 
 
-def row(epoch, p1, p2, s1, s2, subtitle="WR1"):
-    return {"epoch": epoch, "p1name": p1, "p2name": p2, "p1score": s1, "p2score": s2, "subtitle": subtitle}
+def match(start, end, p1, p2, games, **extra):
+    return dict({"start": start, "end": end, "player1": p1, "player2": p2, "round_name": "WR1",
+                 "games": [{"end": e, "winner": w} for e, w in games]}, **extra)
 
 
 class ReportTests(unittest.TestCase):
-    START = 1000.0
+    def test_score_comes_from_the_games_and_history_only_cross_checks(self):
+        project = {"video_path": "x [clean-game].mkv",
+                   "matches": [match(10, 300, "A", "B", [(100, 1), (200, 2), (290, 1)]),
+                               match(320, 600, "C", "D", [(400, 2), (500, 2)])]}
+        rows = ev.set_report(project, {1: "2-1", 2: "1-2"})
+        self.assertEqual((rows[0]["final_score"], rows[0]["games"], rows[0]["flags"]), ("2-1", "1 2 1", []))
+        self.assertEqual(rows[1]["final_score"], "0-2")
+        self.assertEqual(rows[1]["flags"], ["live overlay showed 1-2"])
 
-    def report(self, history, matches, video="x [clean-game].mkv"):
-        project = {"video_path": video, "matches": matches}
-        return ev.set_report(project, history, self.START, 600.0)
-
-    def test_clean_set_is_ok_and_final_score_is_read(self):
-        history = [row(1005, "A", "B", 0, 0), row(1100, "A", "B", 1, 0), row(1200, "A", "B", 2, 0),
-                   row(1260, "C", "D", 0, 0)]
-        rows = self.report(history, [{"start": 4, "end": 250, "player1": "A", "player2": "B", "round_name": "WR1"}])
-        self.assertEqual(rows[0]["final_score"], "2-0")
-        self.assertEqual(rows[0]["flags"], [])
-
-    def test_wrong_names_tied_score_and_going_down_are_flagged(self):
-        history = [row(1005, "A", "Bee", 0, 0), row(1100, "A", "Bee", 1, 0), row(1150, "A", "Bee", 0, 0),
-                   row(1200, "A", "Bee", 1, 1)]
-        rows = self.report(history, [{"start": 4, "end": 250, "player1": "A", "player2": "B", "round_name": "WR1"}])
-        flags = " ".join(rows[0]["flags"])
-        self.assertIn("overlay showed A vs Bee", flags)
-        self.assertIn("no winner", flags)
-        self.assertIn("went down", flags)
+    def test_incomplete_sets_are_flagged(self):
+        project = {"matches": [match(10, 300, "A", "B", []), match(320, 600, "C", "D", [(400, 1), (500, 2)]),
+                               match(620, 900, "E", "F", [(700, 1)], final_score="2-0")]}
+        flags = [" ".join(r["flags"]) for r in ev.set_report(project, {})]
+        self.assertIn("no games", flags[0])
+        self.assertIn("level at 1-1", flags[1])
+        self.assertIn("final_score says 2-0", flags[2])
 
     def test_combined_clock_projects_are_shifted(self):
         self.assertEqual(ev.project_offset({"video_path": "a [original].mkv"}), ev.CLEAN_OFFSET)

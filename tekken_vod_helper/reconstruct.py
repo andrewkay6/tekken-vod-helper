@@ -161,6 +161,79 @@ def build_timeline(history: Sequence[dict], start_epoch: float, duration: float,
     return timeline
 
 
+def project_games_problems(project: dict) -> List[str]:
+    """What stops a reviewed project from drawing a correct scoreboard. Empty when every set is complete.
+
+    Each match needs ``games: [{"end": seconds, "winner": 1 or 2}, ...]`` on the project's clock, in order,
+    inside the set, ending with one side ahead (and matching ``final_score`` "a-b" when that is given, e.g.
+    from start.gg).
+    """
+    problems = []
+    for i, match in enumerate(project.get("matches", []), 1):
+        label = "set {} ({} vs {})".format(i, match.get("player1", "?"), match.get("player2", "?"))
+        games = match.get("games")
+        if not games:
+            problems.append("{}: no games".format(label))
+            continue
+        wins, last = [0, 0], float(match["start"])
+        for game in games:
+            if game.get("winner") not in (1, 2):
+                problems.append("{}: a game has no winner".format(label))
+                break
+            end = float(game["end"])
+            if not last <= end <= float(match["end"]) + 30:
+                problems.append("{}: game end {:.0f} s is outside the set or out of order".format(label, end))
+            last = end
+            wins[game["winner"] - 1] += 1
+        if wins[0] == wins[1]:
+            problems.append("{}: games end level at {}-{}".format(label, *wins))
+        final = match.get("final_score")
+        if final and final != "{}-{}".format(*wins):
+            problems.append("{}: games give {}-{} but final_score says {}".format(label, wins[0], wins[1], final))
+    return problems
+
+
+def timeline_from_project(project: dict, duration: float, shift: float = 0.0, description: Optional[str] = None,
+                          style: Optional[dict] = None, delay: float = 0.0) -> List[dict]:
+    """The scoreboard built from the reviewed match JSON alone (Andy, 2026-12-03).
+
+    From each set's start until the next set starts, the board shows that set's names and round; a game's win
+    is added at its ``end`` (+ ``delay``). Before the first set only the description is up. ``shift`` is
+    subtracted from project times to put them on the rendered file's clock.
+    """
+    style = dict(DEFAULT_STYLE, **(style or {}))
+    overlay = project.get("overlay") or {}
+    base = dict(BLANK_STATE, **style)
+    base["description"] = description if description is not None else (
+        overlay.get("description") or project.get("event_name", ""))
+    for key in ("p1team", "p2team", "p1country", "p2country"):
+        base[key] = ""
+    changes = [(0.0, dict(base))]
+    matches = sorted(project.get("matches", []), key=lambda m: float(m["start"]))
+    for n, match in enumerate(matches):
+        next_start = float(matches[n + 1]["start"]) - shift if n + 1 < len(matches) else float("inf")
+        state = dict(base, subtitle=match.get("round_name", ""), p1name=match.get("player1", ""),
+                     p2name=match.get("player2", ""), p1score=0, p2score=0)
+        changes.append((float(match["start"]) - shift, dict(state)))
+        for game in match.get("games") or []:
+            if game.get("winner") in (1, 2):
+                key = "p{}score".format(game["winner"])
+                state = dict(state, **{key: state[key] + 1})
+                at = float(game["end"]) - shift + delay
+                if at < next_start:  # never let a late win repaint the next set's board
+                    changes.append((at, dict(state)))
+    timeline = []
+    for t, state in sorted(changes, key=lambda c: c[0]):
+        t = max(0.0, min(t, duration))
+        if t >= duration and timeline:
+            continue
+        if timeline and timeline[-1]["t"] == round(t, 3):
+            timeline[-1]["state"] = state
+        elif not timeline or timeline[-1]["state"] != state:
+            timeline.append({"t": round(t, 3), "state": state})
+    return timeline
+
+
 def patches_from_project(project: dict, fields: Sequence[str] = ("p1name", "p2name")) -> List[dict]:
     """Owner-reviewed sets as patches: each set's player names (and optionally more) over its span.
 

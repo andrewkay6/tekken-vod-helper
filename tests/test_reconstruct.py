@@ -154,5 +154,29 @@ class SegmentTests(unittest.TestCase):
         self.assertIn("-an", cmd)
         self.assertNotIn("0:a:0", cmd)
 
+
+class ProjectTimelineTests(unittest.TestCase):
+    PROJECT = {"event_name": "Basement Brawl 12", "overlay": {"description": "Basement Brawl #12"},
+               "matches": [{"start": 10, "end": 300, "player1": "A", "player2": "B", "round_name": "WR1",
+                            "games": [{"end": 100, "winner": 1}, {"end": 200, "winner": 2},
+                                      {"end": 340, "winner": 1}]},
+                           {"start": 320, "end": 600, "player1": "C", "player2": "D", "round_name": "WR2",
+                            "games": [{"end": 400, "winner": 2}, {"end": 500, "winner": 2}]}]}
+
+    def test_scoreboard_follows_the_games(self):
+        tl = rc.timeline_from_project(self.PROJECT, 700.0)
+        show = [(e["t"], e["state"]["p1name"], e["state"]["p1score"], e["state"]["p2score"], e["state"]["subtitle"])
+                for e in tl]
+        self.assertEqual(show, [(0.0, "", 0, 0, ""), (10.0, "A", 0, 0, "WR1"), (100.0, "A", 1, 0, "WR1"),
+                                (200.0, "A", 1, 1, "WR1"), (320.0, "C", 0, 0, "WR2"), (400.0, "C", 0, 1, "WR2"),
+                                (500.0, "C", 0, 2, "WR2")])
+        self.assertTrue(all(e["state"]["description"] == "Basement Brawl #12" for e in tl))
+
+    def test_shift_and_problems(self):
+        tl = rc.timeline_from_project(self.PROJECT, 700.0, shift=0.083)
+        self.assertEqual(tl[1]["t"], 9.917)
+        self.assertEqual(rc.project_games_problems(self.PROJECT),
+                         ["set 1 (A vs B): game end 340 s is outside the set or out of order"])
+
 if __name__ == "__main__":
     unittest.main()

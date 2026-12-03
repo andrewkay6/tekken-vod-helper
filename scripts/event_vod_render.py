@@ -8,8 +8,9 @@
   event_vod_render.py status   --plan ...
 
 Order (Andy, 2026-12-03): nothing is rendered or uploaded until the match JSON (the owner-reviewed TVH project)
-is verified, because the overlay is re-drawn from it: set names and rounds come from the reviewed project,
-scores from the overlay history, and the check report lists every set for Andy to confirm.
+is verified, because the overlay is drawn from it alone: each set's names and round, and its score from the
+set's ``games`` ([{"end": s, "winner": 1|2}], the match analysis). The overlay history from the live stream, when
+archived, is only a cross-check. The check report lists every set for Andy to confirm.
 """
 from __future__ import annotations
 
@@ -121,39 +122,37 @@ def project_offset(project: dict) -> float:
     return 0.0 if "clean-game" in str(project.get("video_path", "")) else CLEAN_OFFSET
 
 
-def set_report(project: dict, history, start_epoch: float, duration: float) -> list:
-    """One row per reviewed set: what the reviewed project says, what the live overlay showed, and flags."""
-    raw = rc.build_timeline(history, start_epoch, duration)  # history only, no corrections
+def final_scores_from_history(history, start_epoch: float, duration: float, project: dict) -> dict:
+    """What the live overlay showed at each set's end: {set number: "a-b"} (cross-check only)."""
+    raw = rc.build_timeline(history, start_epoch, duration)
     shift = project_offset(project)
+    out = {}
+    for i, match in enumerate(project.get("matches", []), 1):
+        end = float(match["end"]) - shift
+        shown = [e["state"] for e in raw if e["t"] <= end + 20]
+        if shown:
+            out[i] = "{}-{}".format(shown[-1]["p1score"], shown[-1]["p2score"])
+    return out
+
+
+def set_report(project: dict, history_scores: dict) -> list:
+    """One row per reviewed set: names, round, games and final score from the project, plus flags."""
+    shift = project_offset(project)
+    problems = rc.project_games_problems(project)
     rows = []
     for i, match in enumerate(project.get("matches", []), 1):
-        start, end = float(match["start"]) - shift, float(match["end"]) - shift
-        before = [e for e in raw if e["t"] <= start + 5]
-        shown = (before[-1] if before else raw[0])["state"]
-        names = (shown["p1name"], shown["p2name"])
-        # Score updates for this set: same names on the overlay, until shortly after the set ends.
-        same_entries = [e for e in raw if start <= e["t"] < end + 20
-                        and (e["state"]["p1name"], e["state"]["p2name"]) == names]
-        same = [e["state"] for e in same_entries]
-        final = same[-1] if same else shown
-        p1, p2 = match.get("player1", ""), match.get("player2", "")
-        flags = []
-        if names != (p1, p2):
-            flags.append("overlay showed {} vs {}; render uses the reviewed names".format(names[0] or "-",
-                                                                                     names[1] or "-"))
-        if shown.get("subtitle", "") != match.get("round_name", ""):
-            flags.append("overlay round {!r}; render uses {!r}".format(shown.get("subtitle", ""),
-                                                                       match.get("round_name", "")))
-        if final["p1score"] == final["p2score"]:
-            flags.append("CHECK SCORE: no winner shown")
-        # A reset to 0-0 after the set's end is the next set (e.g. a grand final reset); before it, it's a mistake.
-        scored = [(start, (shown["p1score"], shown["p2score"]))] + \
-            [(e["t"], (e["state"]["p1score"], e["state"]["p2score"])) for e in same_entries]
-        if any(b[0] < a[0] or b[1] < a[1] for (_, a), (t, b) in zip(scored, scored[1:]) if b != (0, 0) or t < end):
-            flags.append("CHECK SCORE: a score went down during the set")
-        rows.append({"set": i, "start": round(start, 1), "end": round(end, 1), "player1": p1, "player2": p2,
-                     "round": match.get("round_name", ""),
-                     "final_score": "{}-{}".format(final["p1score"], final["p2score"]), "flags": flags})
+        games = match.get("games") or []
+        wins = [sum(1 for g in games if g.get("winner") == side) for side in (1, 2)]
+        score = "{}-{}".format(*wins)
+        prefix = "set {} (".format(i)
+        flags = [p.split(": ", 1)[1] for p in problems if p.startswith(prefix)]
+        shown = history_scores.get(i)
+        if shown is not None and shown != score:
+            flags.append("live overlay showed {}".format(shown))
+        rows.append({"set": i, "start": round(float(match["start"]) - shift, 1),
+                     "player1": match.get("player1", ""), "player2": match.get("player2", ""),
+                     "round": match.get("round_name", ""), "final_score": score,
+                     "games": " ".join(str(g.get("winner", "?")) for g in games), "flags": flags})
     return rows
 
 
@@ -164,11 +163,11 @@ def clock(seconds: float) -> str:
 
 def report_markdown(plan: dict, part: dict, rows: list) -> str:
     lines = ["# Overlay check: {} ({})".format(plan["event"], part["stamp"]), "",
-             "| # | Time | Players | Round | Final score | Flags |", "|---|---|---|---|---|---|"]
+             "| # | Time | Players | Round | Score | Game winners | Flags |", "|---|---|---|---|---|---|---|"]
     for r in rows:
-        lines.append("| {} | {} | {} vs {} | {} | {} | {} |".format(
+        lines.append("| {} | {} | {} vs {} | {} | {} | {} | {} |".format(
             r["set"], clock(r["start"]), r["player1"], r["player2"], r["round"], r["final_score"],
-            "; ".join(r["flags"]) or "ok"))
+            r["games"] or "-", "; ".join(r["flags"]) or "ok"))
     return "\n".join(lines) + "\n"
 
 
@@ -215,36 +214,38 @@ def cmd_check(args) -> int:
     plan_path = Path(args.plan)
     plan = load_plan(args.plan)
     project = json.loads(Path(args.project).read_text(encoding="utf-8"))
-    history = rc.read_history([RO_MOUNT.joinpath(*PurePosixPath(h["dest"]).parts[1:]) for h in plan["history"]])
-    extra = []
-    for path in args.patches or []:
-        extra += json.loads(Path(path).read_text(encoding="utf-8"))
+    for path in args.patches or []:  # [{"set": n, "games": [...]}] or any match fields, by set number
+        for fix in json.loads(Path(path).read_text(encoding="utf-8")):
+            project["matches"][int(fix["set"]) - 1].update({k: v for k, v in fix.items() if k != "set"})
+    history_paths = [RO_MOUNT.joinpath(*PurePosixPath(h["dest"]).parts[1:]) for h in plan["history"]]
+    history = rc.read_history([p for p in history_paths if p.exists()])
     overlay = project.get("overlay") or {}
     style = {k: overlay[k] for k in rc.STYLE_FIELDS if k in overlay}
     flagged = 0
     for n, part in enumerate(plan["parts"], 1):
         clean = RO_MOUNT.joinpath(*PurePosixPath(part["clean_game"]["dest"]).parts[1:])
-        start = rc.recording_start_epoch(part["combined"]["source"], rc.history_utc_offset(history)) + CLEAN_OFFSET
         duration = rc.probe_duration(str(clean))
-        shift = project_offset(project)
-        patches = [dict(p, start=p["start"] - shift, end=p["end"] - shift)
-                   for p in rc.patches_from_project(project, fields=("p1name", "p2name", "subtitle"))]
-        timeline = rc.build_timeline(history, start, duration, style=style, patches=patches + extra)
-        rows = set_report(project, history, start, duration)
+        timeline = rc.timeline_from_project(project, duration, shift=project_offset(project),
+                                            description=args.description, style=style)
+        cross = {}
+        if history:
+            start = rc.recording_start_epoch(part["combined"]["source"], rc.history_utc_offset(history)) + CLEAN_OFFSET
+            cross = final_scores_from_history(history, start, duration, project)
+        rows = set_report(project, cross)
         out = plan_path.parent
         (out / "timeline-part{}.json".format(n)).write_text(json.dumps(
-            {"duration": duration, "start_epoch": start, "timeline": timeline}, indent=1, ensure_ascii=False),
-            encoding="utf-8")
+            {"duration": duration, "timeline": timeline}, indent=1, ensure_ascii=False), encoding="utf-8")
         md = report_markdown(plan, part, rows)
         (out / "check-part{}.md".format(n)).write_text(md, encoding="utf-8")
         print(md)
+        blocking = rc.project_games_problems(project)
         part["check"] = {"timeline": str(out / "timeline-part{}.json".format(n)), "project": str(args.project),
-                         "patches": args.patches or [], "states": len(timeline),
+                         "patches": args.patches or [], "states": len(timeline), "blocking": blocking,
                          "flagged_sets": sum(1 for r in rows if r["flags"]), "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         flagged += part["check"]["flagged_sets"]
     plan.pop("approved", None)  # a new check needs a new approval
     save_plan(plan, plan_path)
-    print("{} set(s) flagged. Fix scores with --patches, then Andy approves: render --approved".format(flagged))
+    print("{} set(s) flagged. Fix games with --patches, then Andy approves: render --approved".format(flagged))
     return 0
 
 
@@ -260,6 +261,10 @@ def cmd_render(args) -> int:
         return 2
     if any("check" not in p for p in plan["parts"]):
         print("refused: run check first")
+        return 2
+    blocking = [b for p in plan["parts"] for b in p["check"].get("blocking", [])]
+    if blocking:
+        print("refused: the match JSON can't draw a correct scoreboard yet:\n  " + "\n  ".join(blocking))
         return 2
     plan["approved"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     many = len(plan["parts"]) > 1
@@ -302,7 +307,9 @@ def main(argv=None) -> int:
         p.add_argument("--plan", required=True)
         if name == "check":
             p.add_argument("--project", required=True, help="owner-reviewed .tvh.json")
-            p.add_argument("--patches", nargs="*", help='[{"start": s, "end": s, "set": {"p1score": 2}}] (clean clock)')
+            p.add_argument("--patches", nargs="*",
+                           help='fixes by set number: [{"set": 3, "games": [{"end": s, "winner": 1}, ...]}]')
+            p.add_argument("--description", help="scoreboard title, e.g. 'Basement Brawl #12'; default from the project")
         if name == "render":
             p.add_argument("--approved", action="store_true", help="Andy has verified the check report")
             p.add_argument("--mic-gain-db", type=float, help="mix the mic from the combined file")
