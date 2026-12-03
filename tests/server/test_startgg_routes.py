@@ -624,9 +624,10 @@ def test_loading_sets_adds_the_entrant_roster_once(loaded: Access, provider: Pro
     assert loaded.state.players.count("Ag") == 1
 
 
-def test_a_sets_read_needs_a_project(access: Access):
-    assert_json_error(access.get(SETS_PATH, params={"slug": "basement-brawl-9"}), 422,
-                      "save_path_required")
+def test_a_sets_read_needs_no_saved_project(access: Access, provider: Provider):
+    """The Bracket Picker works before any project file exists, as the legacy one did."""
+    response = access.get(SETS_PATH, params={"slug": "basement-brawl-9"})
+    assert response.status_code == 200, response.text
 
 
 def test_a_provider_failure_is_a_gateaway_answer_with_none_of_the_provider_in_it(
@@ -842,11 +843,9 @@ def test_apply_match_on_an_unknown_label_leaves_the_row_alone(loaded: Access):
     assert loaded.get(PROJECT_PATH).json()["matches"][0] == row_before
 
 
-def test_an_apply_route_needs_a_project(access: Access):
-    assert_json_error(access.write(APPLY_OVERLAY_PATH, {"label": "x"}), 422,
-                      "save_path_required")
-    assert_json_error(access.write(APPLY_MATCH_PATH, {"label": "x", "match_id": "m_0001"}),
-                      422, "save_path_required")
+def test_an_apply_route_needs_no_saved_project(access: Access):
+    """With no project file the route goes on to its own lookup instead of refusing."""
+    assert_json_error(access.write(APPLY_OVERLAY_PATH, {"label": "x"}), 404, "set_not_found")
 
 
 # ------------------------------------------------------------ mapping and sealing

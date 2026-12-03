@@ -21,9 +21,9 @@ What this contract pins:
   ``revision_conflict`` 409 having provably changed nothing: the whole in-process
   ``ProjectState`` is compared, the fake server reports no publication, the fake OBS client
   reports no round trip and the listener reports no start or stop.
-* A route that reads or changes the project, with no active project, answers the project
-  routes' existing no-project error -- the same ``422 save_path_required`` code and the same
-  sentence -- while the two routes that own no project (start and stop) go ahead.
+* Like the legacy app, Overlay Control works on a project that was never saved to a file:
+  every route answers, and every accepted write refreshes the recovery copy, which is what
+  the Tk app's autosave kept for unsaved work.
 * The listener starts only when asked; a taken port is a 200 whose status carries
   ``overlay_port_conflict`` and is retried by calling again; starting twice and stopping
   twice are safe; shutdown releases it, once.
@@ -110,7 +110,7 @@ MUTATIONS = [
 
 READS = [("GET", OVERLAY_PATH, None), ("GET", OBS_PATH, None)]
 
-#: The routes that read or change ``ProjectState``: every one of them needs a project.
+#: The routes that read or change ``ProjectState``: none of them needs a saved project.
 PROJECT_ROUTES = [
     ("GET", OVERLAY_PATH, None),
     ("PUT", OVERLAY_PATH, {"p1name": "Ag"}),
@@ -846,11 +846,13 @@ def test_the_stored_start_error_clears_on_the_next_good_start(loaded: Access):
     assert loaded.overlay()["status"]["error"] is None
 
 
-def test_the_listener_needs_no_project_while_the_scoreboard_read_does(access: Access):
-    """Going on air edits no project, so a fresh workspace may still start the listener."""
-    assert_json_error(access.get(OVERLAY_PATH), 422, "save_path_required")
+def test_overlay_control_runs_on_a_project_that_was_never_saved(access: Access):
+    """The legacy app opens in Overlay Control with no project file; so does this one."""
+    assert access.get(OVERLAY_PATH).status_code == 200
     assert access.write("POST", START_PATH).status_code == 200
-    assert access.write("POST", STOP_PATH).status_code == 200
+    published = access.write("PUT", OVERLAY_PATH, {"p1name": "Ag"})
+    assert published.status_code == 200, published.text
+    assert access.overlay()["overlay"]["p1name"] == "Ag"
     assert access.write("POST", STOP_PATH).status_code == 200
     assert access.app.state.project_workspace.source_path is None
 
@@ -1127,25 +1129,27 @@ def test_a_wrong_host_or_origin_is_answered_before_the_session(loaded: Access):
 
 
 @pytest.mark.parametrize("method,path,body", PROJECT_ROUTES)
-def test_with_no_active_project_a_project_route_answers_the_project_routes_error(
+def test_with_no_saved_project_every_project_route_still_answers(
     access: Access, method, path, body
 ):
-    """One condition, one answer: packet 09 already named this situation."""
-    request = {"GET": access.get, "PUT": access.put, "POST": access.post}[method]
-    payload = dict(body or {}, expected_revision=1)
-    response = access.get(path) if method == "GET" else request(path, json=payload)
-    answered = assert_json_error(response, 422, "save_path_required")
-    assert answered["message"] == "There is no path to save this project to."
-    with pytest.raises(ProjectApiError) as seen:
-        access.app.state.project_workspace.check(99)
-    assert seen.value.code == "revision_conflict"
+    arm_obs(lambda settings: FakeObsStatus(active=True, duration=1.0))
+    response = access.get(path) if method == "GET" else access.write(method, path, body)
+    assert response.status_code == 200, (method, path, response.text)
 
 
-def test_the_revision_is_answered_before_the_missing_project(access: Access):
-    """Both refusals are in force at once; the stale view is the one that answers first."""
+def test_an_unsaved_live_edit_keeps_a_recovery_copy(access: Access):
+    """The legacy autosave's safety net: unsaved work is on disk after every live write."""
+    repository = access.app.state.project_workspace.repository
+    assert not repository.recovery_status().available
+    access.write("PUT", OVERLAY_PATH, {"p1name": "Ag"})
+    assert repository.recovery_status().available
+    assert "Ag" in repository._recovery_path.read_text(encoding="utf-8")
+
+
+def test_a_stale_revision_is_still_refused_with_no_saved_project(access: Access):
     assert_json_error(access.post(SWAP_PATH, json={"expected_revision": 88}), 409,
                       "revision_conflict")
-    assert_json_error(access.write("POST", SWAP_PATH), 422, "save_path_required")
+    assert access.write("POST", SWAP_PATH).status_code == 200
 
 
 # ------------------------------------------------------------------- redaction

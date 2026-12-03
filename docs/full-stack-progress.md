@@ -7825,3 +7825,16 @@ Next packet and its exact read/write scope:
   6. Read/write scope: `desktop/**` (including the generated lockfile, `icon.png` and `backend/`),
      `docs/full-stack-progress.md`, and no frontend or Python file. It should not need to touch
      `src/backend.js`'s discovery order: the bundle is already candidate two.
+
+## Owner decision - Overlay Control needs no saved project (2026-12-03)
+
+- Packet 18b gap 6 left open whether Overlay Control waits for a saved project. The owner's answer:
+  match the legacy app, which opens in Overlay Control on an unsaved project. The live, OBS and
+  start.gg routes no longer answer `422 save_path_required`. Every accepted live write now
+  refreshes the recovery copy, as the Tk autosave did for unsaved work.
+- Changed: `tekken_vod_helper/server/live_routes.py` (`_require_project` no longer gates,
+  `_accept` writes the recovery copy). Tests in `tests/server/test_overlay_routes.py` and
+  `tests/server/test_startgg_routes.py` now pin the new behaviour: every route answers without a
+  project file, an unsaved edit leaves a recovery copy, and a stale revision is still refused.
+- Untouched: Export still needs a saved project. The frontend's no-project card stays as a
+  fallback but no longer appears.

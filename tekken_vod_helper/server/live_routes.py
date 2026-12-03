@@ -156,11 +156,6 @@ _DEFAULT_OBS_HOST = "127.0.0.1"
 #: value outside this set is a caller that did not mean to pay for a second round trip.
 _TRUE_FLAGS = frozenset({"1", "true", "yes", "on"})
 
-#: Packet 09's answer, reused verbatim. A workspace that has never opened a project file
-#: is not a condition this packet names for the first time: ``save_path_required`` already
-#: is that answer, one code for one meaning, so a client that handles it once handles it
-#: on every route that needs a project to talk about.
-_NO_PROJECT_MESSAGE = "There is no path to save this project to."
 
 #: Packet 02's generic 500, reused for the same reason: one sentence for "a bug", with no
 #: exception text, no provider text and no path in it.
@@ -255,16 +250,26 @@ def _brackets(request: Request) -> BracketService:
 
 
 def _require_project(request: Request) -> ProjectState:
-    """The active project, or packet 09's existing answer for there not being one.
+    """The working project, saved to a file or not.
 
-    Asked before the state is read rather than after the service has been called, because
-    every route here writes into the project it is being asked about and has no honest
-    answer for a workspace that holds nothing but the empty default.
+    The legacy app runs Overlay Control on an unsaved project from the moment it opens, with
+    its autosave keeping a recovery copy, so these routes do the same: no project file is
+    needed, and every accepted write refreshes the recovery copy (see ``_accept``).
     """
-    workspace = _workspace(request)
-    if workspace.source_path is None:
-        raise ProjectApiError(422, "save_path_required", _NO_PROJECT_MESSAGE)
-    return workspace.session.state
+    return _workspace(request).session.state
+
+
+def _accept(workspace: ProjectWorkspace) -> None:
+    """Count one accepted edit and keep the recovery copy current, as the legacy autosave did.
+
+    The copy is the safety net for unsaved work, not part of the write: a copy that cannot be
+    written is logged and the edit still stands, exactly as the Tk app logged it.
+    """
+    workspace.accept_command()
+    try:
+        workspace.repository.write_recovery(workspace.session.state, workspace.source_path)
+    except Exception:
+        logger.warning("could not write the recovery copy after a live edit")
 
 
 def _seal(function: Callable[..., Any], args: tuple, kwargs: dict) -> Any:
@@ -509,7 +514,7 @@ async def _apply_overlay(request: Request) -> Response:
             character1=character1,
             character2=character2,
         )
-        workspace.accept_command()
+        _accept(workspace)
         answer = OverlayAppliedView(
             overlay=_overlay_view(applied),
             character1=character1,
@@ -537,7 +542,7 @@ async def _swap_overlay(request: Request) -> Response:
             character1=_clean(body.character1),
             character2=_clean(body.character2),
         )
-        workspace.accept_command()
+        _accept(workspace)
         answer = OverlayAppliedView(
             overlay=_overlay_view(applied),
             character1=character1,
@@ -555,7 +560,7 @@ async def _reset_scores(request: Request) -> Response:
         workspace.check(body.expected_revision)
         state = _require_project(request)
         applied = _local(_live(request).reset_scores, state)
-        workspace.accept_command()
+        _accept(workspace)
         character1, character2 = _characters(state, applied)
         answer = OverlayAppliedView(
             overlay=_overlay_view(applied),
@@ -587,7 +592,7 @@ async def _capture_overlay(request: Request) -> Response:
             character2=_clean(body.character2),
         )
         match_id = _match_id_for(workspace, result.match)
-        workspace.accept_command()
+        _accept(workspace)
         answer = OverlayCapturedView(
             match=_match_view(match_id, result.match),
             source=result.source,
@@ -689,7 +694,7 @@ async def _write_obs(request: Request) -> Response:
                 # Written verbatim: an OBS password may end in a space, and trimming it here
                 # would silently disconnect the operator from their own recorder.
                 settings.password = body.password or ""
-            workspace.accept_command()
+            _accept(workspace)
         answer = ObsView(
             obs=ObsSettingsView(**redacted_obs_settings(settings)),
             revision=workspace.revision,
@@ -776,7 +781,7 @@ async def _read_sets(request: Request) -> Response:
         before = list(state.players)
         entries = await _call(brackets.fetch_sets, slug, state, refresh=refresh)
         if state.players != before:
-            workspace.accept_command()
+            _accept(workspace)
         answer = StartggSetsView(
             slug=slug,
             sets=_set_list(entries, state),
@@ -803,7 +808,7 @@ async def _select_tournament(request: Request) -> Response:
         tournament, entries = _local(
             brackets.select_tournament, body.slug_or_label, state
         )
-        workspace.accept_command()
+        _accept(workspace)
         answer = StartggSelectionView(
             tournament=None if tournament is None else _tournament_view(tournament),
             slug=state.startgg.tournament_slug,
@@ -836,7 +841,7 @@ async def _apply_set_to_overlay(request: Request) -> Response:
             current_character1=_clean(body.current_character1),
             current_character2=_clean(body.current_character2),
         )
-        workspace.accept_command()
+        _accept(workspace)
         answer = StartggAppliedOverlayView(
             label=applied.label,
             overlay=_overlay_view(applied.overlay),
@@ -870,7 +875,7 @@ async def _apply_set_to_match(request: Request) -> Response:
                 for slot in body.current_slots
             ],
         )
-        workspace.accept_command()
+        _accept(workspace)
         answer = StartggAppliedMatchView(
             label=applied.label,
             event_name=applied.event_name,
