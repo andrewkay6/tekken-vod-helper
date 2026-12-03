@@ -576,6 +576,69 @@ base, corpus, band runs, funded routes or format policy differ from the run that
 groups is refused by name. The measured BB9 numbers, the acceptance evidence
 and what the one-game pilot cannot prove are in `docs/game-state-delivery-plan.md`.
 
+## 2026-12-03: the games layer writes the scoreboard into the project (`set_games`)
+
+The render side of an event VOD has read the project's own scoreboard for a while:
+`reconstruct.timeline_from_project` draws a set's board, `reconstruct.project_games_problems` and
+`scripts/event_vod_render.py check` decide whether it may be drawn at all, and both take, per set,
+`games: [{"end": seconds, "winner": 1 | 2}, ...]` on the project's clock, compared with start.gg's
+`final_score`. Nothing used to fill `games`, so the owner typed them. `tekken_vod_helper/set_games.py`
+is the producer, and `boundary_cli detect` runs it **by default**: the analysis fills the scoreboard and
+Andy verifies it. The consumers are frozen; this module was built to their contract, not the other way
+round.
+
+**What `detect` writes now.** Alongside the artifacts it already produced:
+
+* `project.tvh.json` -- every match gains `games`, plus project-level `games_source` (provenance: tracker
+  schema, format, options and the counts) and `games_unassigned` (tracked games overlapping no set);
+* `games.json` -- the raw `boundary_games.track_games` result the lists were derived from, so a decision can
+  be re-traced without re-running anything;
+* a `games` block in `run.json` and `review.json` -- whether the stage ran, what it cost, which evidence base
+  it read, and why it stopped.
+
+A match with nothing tracked inside it gets `games: []`, which keeps `event_vod_render check` blocking that
+render rather than drawing an empty board. `--no-games` turns the stage off, and the project then looks
+exactly as it did before this change.
+
+**The row format, and the one rule.** Each entry is
+`{"end": float seconds, "winner": 1 | 2 | null, "basis": str, "needs_review": bool}`. `winner` is 1 when the
+game went to that set's `player1`, 2 when it went to `player2`. The tracker credits a *screen side*
+(`p1`/`p2`); the bridge from a side to a person goes **only** through the tracker's own identity/seat
+attribution -- a per-game credit from the band (`attribution.per_game`), or a nameplate pairing the tracker
+says held for the whole set. Nothing assumes left is `player1`, and nothing guesses: a game that is
+contested, that named no winning side, whose side the tracker cannot name, or whose name matches neither
+player of the set comes back as `winner: null`, with the reason in `basis` and `needs_review: true`. A game
+whose end was never drawn falls back to the tightest bound the tracker published (`conclusion_event_at`,
+then `clip_end_at`) and says so in `basis`, so the row is honest about being a bound and stays flagged.
+
+**Cost.** The default stage costs **no request at all**: it re-uses the readings the run already paid for --
+the classified rows go through `boundary_evidence.load` and `boundary_games.build_observations` into
+`track_games`. What those rows cannot settle is a game with no winner, and only `--games-crops` buys
+anything: win-dot crops at the frames nearest those conclusions, through `boundary_pips.persist_probe`, one
+request per frame. Those reads are charged against the run's own `--max-requests` -- never above
+`--games-requests` (default 24) and never above what the client had left -- every answer is persisted under
+`<output-dir>/games-crops/crops/groups/` so a re-run re-asks nothing, and the answers reach the tracker
+through the same canonical pip join the investigation loop uses. **A budget that runs out defers: the games
+left over stay `needs_review` and the run still finishes.** A stage that raises is caught and named in the
+`games` block rather than failing a run whose boundaries are already paid for.
+
+```bash
+# Games by default, no extra request:
+.venv/bin/python -m tekken_vod_helper.boundary_cli detect recording.mp4 \
+  --output-dir build/work/bb13/detect-<date> --cache-fine --recognition-crops --temporal
+# Spend up to 12 of what the budget still leaves on win-dot crops:
+... detect recording.mp4 --output-dir ... --games-crops --games-requests 12
+```
+
+**What review has to confirm.** Every `needs_review` winner (the analysis said nothing, or said it two
+ways); any set whose games and start.gg `final_score` disagree -- `build_review_cards.py` puts both numbers
+on the card and calls the disagreement out; and any set whose `games` is empty, which means the render
+stays blocked until someone adds the games. On the card each game's end is a jump spot with the winner's
+name or `?`, and the Games field is the answer surface (`15:38.4=A; 16:12.0=B`; `?` leaves one open, `-`
+deletes one, a new line adds one). `--apply <owner-notes.json> --into <draft.tvh.json>` writes those
+answers back as rows the frozen consumer accepts, and an answer that names neither player is refused with
+its reason instead of being rounded to a side.
+
 ## Scoring against historical labels
 
 Truth labels are evaluator-only: never give the project's names, characters, round
