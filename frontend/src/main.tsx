@@ -8,6 +8,7 @@ import { HttpDetectionApi } from "./features/detection/api";
 import { HttpEditorApi } from "./features/editor/api";
 import { HttpExportApi } from "./features/export/api";
 import { HttpLiveApi } from "./features/live/api";
+import { HttpUploadsApi } from "./features/uploads/api";
 import { HttpWindowsApi } from "./features/windows/api";
 import "./theme.css";
 import "./styles.css";
@@ -31,6 +32,7 @@ createRoot(root).render(
       detectionApi={new HttpDetectionApi(client)}
       exportApi={new HttpExportApi(client)}
       windowsApi={new HttpWindowsApi(client)}
+      uploadsApi={new HttpUploadsApi(client)}
     />
   </StrictMode>,
 );

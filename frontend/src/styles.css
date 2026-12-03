@@ -99,6 +99,19 @@ body {
   padding: 0;
 }
 
+/* The Upload Manager brings the same shape: its own cards, its own columns, and a queue table
+   that scrolls inside the mode rather than growing the window. */
+.workspace__panel--uploads {
+  background: none;
+  border: 0;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 0;
+}
+
 .workspace__heading {
   color: var(--text);
   font-size: 17px;

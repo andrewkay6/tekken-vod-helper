@@ -1,0 +1,311 @@
+/* The Upload Manager and the Match YouTube Video window, built from the tokens in theme.css.
+
+  Every colour, radius and control size here is a token or one of the mockup's own literals;
+  nothing in this file restates the design system, and nothing in it reaches a network for a font
+  or an image — the thumbnails this screen names are base names it may not fetch, so each box is
+  drawn and labelled instead.
+
+  What this file adds is the four shapes `prototypes/desktop-mockups/mockups.html` gives these two
+  screens and the shared frame does not: a header action row with the dangerous action pushed to
+  the right end (`#upload`), a selected-row panel beside a two-column metadata form, a table that
+  takes the height the window leaves and scrolls inside itself, and the smaller dialog version of
+  the same pattern in `#ytmatch`.
+
+  Like every other window here, neither screen scrolls the page: `.workspace__panel--uploads` and
+  `.window` own the height chain, and the one overflowing child of each is its table.
+*/
+
+/* ---- the Upload Manager --------------------------------------------------- */
+
+.uploads {
+  flex: 1;
+  gap: 12px;
+  min-height: 0;
+}
+
+/* The mockup's header row: `Submit to YouTube…` is pushed to the far end by a `.grow` spacer. */
+.uploads__toolbar {
+  flex: none;
+  flex-wrap: wrap;
+}
+
+.uploads__chips {
+  flex: none;
+  flex-wrap: wrap;
+  gap: 18px;
+}
+
+/* The selected-row card and the form beside it, at the mockup's 300px / rest split. */
+.uploads__split {
+  align-items: stretch;
+  flex: none;
+}
+
+.uploads__side {
+  flex: 0 0 300px;
+  gap: 8px;
+}
+
+/* The provider's own thumbnail may not be fetched, so the box carries the image's base name. */
+.uploads__thumb {
+  align-items: center;
+  aspect-ratio: 16 / 9;
+  background: #0b0d11;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  color: var(--dim);
+  display: flex;
+  font-size: 11.5px;
+  justify-content: center;
+  overflow-wrap: anywhere;
+  padding: 6px;
+  text-align: center;
+}
+
+.uploads__ambiguous {
+  gap: 6px;
+}
+
+.uploads__candidates {
+  flex-wrap: wrap;
+}
+
+.uploads__form {
+  gap: 9px;
+}
+
+/* The mockup's `.fieldgrid`: a right-aligned label column and a control column. */
+.uploads__grid {
+  align-items: center;
+  column-gap: 12px;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  row-gap: 9px;
+}
+
+.uploads__grid .l {
+  text-align: left;
+}
+
+.uploads__field {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* The live count against YouTube's own title limit. */
+.uploads__count {
+  color: var(--dim);
+  flex: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.uploads__count.warn {
+  color: var(--warn);
+}
+
+.uploads__visibility {
+  width: 160px;
+}
+
+.uploads__description {
+  min-height: 84px;
+  resize: vertical;
+}
+
+.uploads__body {
+  color: var(--muted);
+  margin: 0;
+}
+
+.uploads__notice {
+  color: #7fd8ad;
+  margin: 0;
+}
+
+.uploads__alerts,
+.uploads__failed {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.uploads__failure {
+  color: #ff8a8d;
+  margin: 0;
+}
+
+/* A refusal that leaves a way on, drawn in the warn token the mockups use for a state. */
+.uploads__conflict {
+  background: rgba(226, 163, 54, 0.1);
+  border-color: rgba(226, 163, 54, 0.45);
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.uploads__job,
+.uploads__preview {
+  flex: none;
+  gap: 8px;
+}
+
+/* The confirmation's payload: one block per row, read top to bottom in the order it goes out. */
+.uploads__payload,
+.uploads__warnings,
+.uploads__resultrows {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.uploads__payloadrow {
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 10px;
+}
+
+.uploads__title {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The description is the operator's own text, shown in full because the confirmation is read. */
+.uploads__description-text {
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.uploads__detail {
+  overflow-wrap: anywhere;
+}
+
+/* The queue table takes the height the window leaves and scrolls inside itself. */
+.uploads__table {
+  flex: 1 1 auto;
+  min-height: 140px;
+}
+
+.uploads__row {
+  cursor: pointer;
+}
+
+/* The mockup's 48x27 cell thumbnail, drawn: no image may be fetched in this build. */
+.uploads__cellthumb {
+  align-items: center;
+  background: #0b0d11;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--dim);
+  display: flex;
+  font-size: 9px;
+  height: 27px;
+  justify-content: center;
+  overflow: hidden;
+  width: 48px;
+}
+
+/* The folder and thumbnail dialogs: the app's one grant flow, inline. */
+.uploads__picker {
+  flex: none;
+  gap: 9px;
+}
+
+/* ---- the Match YouTube Video window --------------------------------------- */
+
+.ytmatch {
+  flex: 1;
+  gap: 10px;
+  min-height: 0;
+}
+
+.ytmatch__video {
+  flex: none;
+  gap: 12px;
+}
+
+.ytmatch__thumb {
+  aspect-ratio: 16 / 9;
+  background: #22262f;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  flex: none;
+  width: 120px;
+}
+
+.ytmatch__titles {
+  gap: 3px;
+  min-width: 0;
+}
+
+.ytmatch__videotitle {
+  font-weight: 600;
+  margin: 0;
+}
+
+.ytmatch__videoId {
+  font-size: 11.5px;
+  margin: 0;
+}
+
+.ytmatch__conflict {
+  background: rgba(226, 163, 54, 0.1);
+  border-color: rgba(226, 163, 54, 0.45);
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ytmatch__filter {
+  flex: none;
+}
+
+.ytmatch__count {
+  flex: none;
+  font-size: 12px;
+}
+
+.ytmatch__table {
+  flex: 1 1 auto;
+  min-height: 120px;
+}
+
+.ytmatch__row {
+  cursor: pointer;
+}
+
+.ytmatch__actions {
+  flex: none;
+  margin-top: auto;
+}
+
+@media (max-width: 980px) {
+  .uploads__split {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .uploads__side {
+    flex: none;
+  }
+
+  .uploads__grid {
+    grid-template-columns: 1fr;
+  }
+
+  .uploads__grid .l {
+    margin-bottom: -4px;
+  }
+}

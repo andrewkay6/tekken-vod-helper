@@ -10,6 +10,9 @@ import { Editor } from "./features/editor/Editor";
 import type { EditorApi } from "./features/editor/api";
 import { Live } from "./features/live/Live";
 import type { LiveApi } from "./features/live/api";
+import { Uploads } from "./features/uploads/Uploads";
+import type { UploadsApi } from "./features/uploads/api";
+import { MatchYouTubeVideoWindow } from "./features/uploads/MatchYouTubeVideoWindow";
 import { CharacterPickerWindow } from "./features/windows/CharacterPickerWindow";
 import { MatchJsonWindow } from "./features/windows/MatchJsonWindow";
 import { RecoverProjectWindow } from "./features/windows/RecoverProjectWindow";
@@ -67,6 +70,15 @@ export interface AppProps {
    * have to invent an API to render a title.
    */
   windowsApi?: WindowsApi;
+  /**
+   * The upload API the Upload Manager mode and its Match YouTube Video window drive.
+   *
+   * Built over the same `ApiClient` as every other feature seam in `main.tsx`, so a staged edit
+   * and a submission repeat the same session's CSRF token and name the same review revision. It
+   * is optional for packet 13b's reason: with none `/upload` and its window keep the placeholder
+   * that packet left there, so a shell test that wires no upload API says nothing about one.
+   */
+  uploadsApi?: UploadsApi;
 }
 
 /** One screen of the main window. */
@@ -221,7 +233,16 @@ function unavailable(error: unknown): Startup {
   return { kind: "error", error: apiError };
 }
 
-export function App({ client, editorApi, liveApi, bracketApi, detectionApi, exportApi, windowsApi }: AppProps) {
+export function App({
+  client,
+  editorApi,
+  liveApi,
+  bracketApi,
+  detectionApi,
+  exportApi,
+  windowsApi,
+  uploadsApi,
+}: AppProps) {
   const [startup, setStartup] = useState<Startup>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [path, setPath] = useState<string>(() => normalizePath(window.location.pathname));
@@ -304,7 +325,14 @@ export function App({ client, editorApi, liveApi, bracketApi, detectionApi, expo
 
   const desktop = windowForPath(path);
   if (desktop !== undefined) {
-    return <DesktopWindowPage entry={desktop} bracketApi={bracketApi} windowsApi={windowsApi} />;
+    return (
+      <DesktopWindowPage
+        entry={desktop}
+        bracketApi={bracketApi}
+        windowsApi={windowsApi}
+        uploadsApi={uploadsApi}
+      />
+    );
   }
 
   if (startup.kind === "loading") {
@@ -366,13 +394,19 @@ export function App({ client, editorApi, liveApi, bracketApi, detectionApi, expo
       ? renderEditor(editorApi, detectionApi, exportApi)
       : null;
   const live = workspace.id === "live" && liveApi !== undefined ? renderLive(liveApi) : null;
-  const screen = editor ?? live;
+  // The Upload Manager brings the whole mode: its actions, its queue and its row editor are the
+  // screen, so it takes the panel's edges the way the other two full-window modes do.
+  const upload =
+    workspace.id === "upload" && uploadsApi !== undefined ? <Uploads api={uploadsApi} /> : null;
+  const screen = editor ?? live ?? upload;
   const panelClass =
     editor !== null
       ? "workspace__panel workspace__panel--editor"
       : live !== null
         ? "workspace__panel workspace__panel--live"
-        : "workspace__panel";
+        : upload !== null
+          ? "workspace__panel workspace__panel--uploads"
+          : "workspace__panel";
 
   return (
     <div className="app">
@@ -435,16 +469,18 @@ function DesktopWindowPage({
   entry,
   bracketApi,
   windowsApi,
+  uploadsApi,
 }: {
   entry: DesktopWindow;
   bracketApi?: BracketApi;
   windowsApi?: WindowsApi;
+  uploadsApi?: UploadsApi;
 }) {
   const picker =
     entry.name === "bracket-picker" && bracketApi !== undefined ? (
       <BracketPicker api={bracketApi} />
     ) : null;
-  const screen = picker ?? (windowsApi === undefined ? null : renderWindow(entry.name, windowsApi));
+  const screen = picker ?? renderWindow(entry.name, windowsApi, uploadsApi);
   return (
     <main
       className={picker === null ? "window" : "window window--picker"}
@@ -460,22 +496,27 @@ function DesktopWindowPage({
 }
 
 /**
- * The window's own screen, for the four the shell has built.
+ * The window's own screen, for the five the shell has built, from one dispatch point.
  *
- * `bracket-picker` and `match-youtube-video` answer null on purpose: they are packets 18c and
- * 21b's routes, and a window that has no screen yet says so in the one sentence the frame
- * already owns rather than half-drawing a form whose API belongs to somebody else.
+ * Each case answers its screen when the API it reads has been wired and null when it has not,
+ * which is the whole reason a window can be built a packet at a time: `bracket-picker` is 18c's
+ * and `match-youtube-video` is 21b's, and a shell test that wires neither sees the one sentence
+ * the frame already owns rather than a half-drawn form whose API belongs to somebody else. Both
+ * APIs are therefore optional here, and adding a window means adding a case rather than another
+ * branch beside this one.
  */
-function renderWindow(name: string, api: WindowsApi): ReactNode {
+function renderWindow(name: string, windowsApi?: WindowsApi, uploadsApi?: UploadsApi): ReactNode {
   switch (name) {
     case "settings":
-      return <SettingsWindow api={api} />;
+      return windowsApi === undefined ? null : <SettingsWindow api={windowsApi} />;
     case "character-picker":
-      return <CharacterPickerWindow api={api} />;
+      return windowsApi === undefined ? null : <CharacterPickerWindow api={windowsApi} />;
     case "match-json":
-      return <MatchJsonWindow api={api} />;
+      return windowsApi === undefined ? null : <MatchJsonWindow api={windowsApi} />;
     case "recover-project":
-      return <RecoverProjectWindow api={api} />;
+      return windowsApi === undefined ? null : <RecoverProjectWindow api={windowsApi} />;
+    case "match-youtube-video":
+      return uploadsApi === undefined ? null : <MatchYouTubeVideoWindow api={uploadsApi} />;
     default:
       return null;
   }

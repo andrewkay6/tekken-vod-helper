@@ -7371,3 +7371,243 @@ Next packet and its exact read/write scope:
   window registry for ``/window/match-youtube-video``. It must not change
   ``server/upload_routes.py``'s check order, its preview-binding rules or its snapshot shape, and it
   must not change ``services/upload_review.py``.
+
+
+## Packet 21b — Upload Manager screen and Match YouTube Video window (2026-12-03)
+
+Current architecture revision:
+  docs/full-stack-plan.md and docs/full-stack-packets.md, unchanged by this packet. Packet 21a's
+  ten ``/api/v1/uploads*`` routes now have a screen in front of them: ``/upload`` is the Upload
+  Manager (``frontend/src/features/uploads/``) and ``/window/match-youtube-video`` is its pairing
+  window, both drawn from ``prototypes/desktop-mockups/mockups.html``'s ``#upload`` and ``#ytmatch``
+  over the frozen shapes 21a recorded. Python did not change: no server, service or schema file was
+  touched, and the request and response bodies the screens send and read are 21a's, field for field.
+
+Current runtime/library versions:
+  Node 24.12.0 with npm 11.14.0 through ``frontend/.offline-npm/run.py`` (the cache packet 03 pinned),
+  React 19.3, Vite 8.3.8, vitest 3.2.4 in jsdom, TypeScript 5.9 strict with ``noUnusedLocals`` and
+  ``noExplicitAny`` — the same set packets 15b and 22b recorded. No dependency was added, no
+  ``package.json`` or ``package-lock.json`` line changed, and nothing in this packet reaches a
+  network: the screens are tested against a fake ``UploadsApi`` and the only asset they draw is a
+  box, because a build that may not fetch may not ask a browser to fetch either.
+
+Packet/subpackage:
+  21b, the frontend half of packet 21 as the handoff splits it. It is source work in a copy; the
+  owner reviews and applies, and this task makes no commit.
+
+Prerequisites and input commits:
+  Packets 02–12, 13a/13b/13c, 14–18c, 19, 20, 21a, 22a/22b and 23a at 78ad297 ("Imported pinned
+  source baseline"), the same baseline 21a recorded. ``git status`` for this packet lists exactly
+  the six new files under ``frontend/src/features/uploads/`` plus ``App.tsx``, ``main.tsx`` and
+  ``styles.css``, and this ledger.
+
+What this packet adds:
+  - frontend/src/features/uploads/api.ts:
+    ``UploadsApi`` and ``HttpUploadsApi``, a typed client for all ten 21a routes over the shared
+    ``ApiClient`` — so every mutation carries the session's CSRF header and the
+    ``expected_revision`` 21a insists on — plus one response interface per schema model
+    (``UploadReview``, ``UploadRow``, ``UploadMutation``, ``UploadRevert``, ``UploadPreview``,
+    ``UploadSubmissionResult`` and their nested views) and the ``_defaults`` address spelled once as
+    ``DEFAULTS_ADDRESS``. Two optional fields are sent as their empty string on purpose
+    (``playlist_id`` clears a row's playlist, ``video_id`` clears a pairing) and every other
+    omitted key is dropped rather than sent, because "not offered" and "cleared" are different
+    requests here. The job half is imported from packet 22b's module, not restated, and
+    ``previewIsStale``/``UPLOAD_CODES`` keep the refusal vocabulary in one place.
+    The window's own ``roots``/``grant`` come from packet 06's editor API by ``Pick``, the way
+    packet 13c's ``WindowsApi`` takes them: the grant flow is the app's existing one, and no screen
+    in this packet has a raw-path input or a path to show.
+  - frontend/src/features/uploads/Uploads.tsx:
+    the Upload Manager. The header actions the mockup lists (Load Videos, Load Metadata Folder…,
+    Match Selected Video…, Save All Pending Changes, Submit to YouTube… in danger style), the live
+    chips (sign-in state and video count, pending changes, unmatched, ambiguous), the selected-row
+    panel (thumbnail box, match pill, upload ID, Choose Thumbnail…, and the ambiguity picker whose
+    buttons go through the manual match route), the Pending Changes form (Title with a live
+    ``N/100`` counter that turns to a warning past YouTube's limit without refusing the save (21a
+    sets no cap of its own), Tags, Visibility, Description,
+    Revert This Entry, Save This Entry), and the queue table (Thumb, State, Status, YouTube ID,
+    Upload ID, Current Title) where Status keeps **Saved, Pending edit, Unmatched and the submit
+    result four different words**. Match Selected Video… hands the row's identity to the window
+    through ``openWindow``, and a pairing confirmed there is re-read, not guessed: the screen
+    listens for the window's ``tvh:upload-matched`` message and refetches the review.
+  - frontend/src/features/uploads/MatchYouTubeVideoWindow.tsx:
+    the 760x520 window. The video being matched (title, YouTube ID, upload time) above a search box
+    with a live ``N of M exports`` count and the export table (Upload ID, Title, Status); Cancel and
+    Use This Match. Use This Match is the manual match route and nothing else, then it tells the
+    opener and closes; where there is no opener to tell it keeps its own result line rather than
+    vanishing silently.
+    No route gives a browser the channel's video list — a review answers rows, counts and a video
+    *count* — so the window pairs the video it was handed with an export row it can see, which is
+    also exactly the question ``#ytmatch`` asks.
+  - frontend/src/features/uploads/uploads.css and the ``.workspace__panel--uploads`` rule in
+    styles.css: tokens only, dark only, the queue table the one part that scrolls.
+  - frontend/src/App.tsx, main.tsx: an optional ``uploadsApi`` on the same seam as ``detectionApi``
+    and ``windowsApi``, one ``HttpUploadsApi`` over the app's single ``ApiClient``, and the
+    ``match-youtube-video`` case in ``renderWindow``. With no upload API wired, ``/upload`` and its
+    window keep packet 13b's placeholder, which is what lets a shell test say nothing about YouTube.
+
+The submission flow, which is the part with a write at the end:
+  Submit to YouTube… calls ``POST /uploads/preview`` and shows the payload it was given — per row
+  the title, description, tags, visibility, thumbnail name and playlist addition, marked against
+  what the channel already says, with the warnings and the digest and revision that bind it. Only
+  that card's confirm button calls ``POST /uploads/submit``, with that ``preview_id`` and that
+  revision, and a second click cannot queue a second job (one ref guards it, and a test clicks
+  twice to prove one job). Then packet 10's job route carries the progress and
+  ``GET /uploads/jobs/{job_id}/result`` carries the per-row outcome: succeeded, failed, uncertain,
+  not started, each retryable row offering a retry **through a fresh preview**, never a re-spend of
+  the handle 21a already refused. A ``preview_stale``, ``preview_expired``, ``preview_consumed``,
+  ``preview_not_found`` or ``revision_conflict`` refusal is met with the payload re-read
+  ("That preview is no longer the payload" plus a Preview again button), because a second attempt
+  at a spent confirmation would be asking YouTube about a payload nobody read. ``uncertain`` keeps
+  its own wording: the write may have landed, and a retry can double-apply it.
+  Everything else on these two screens — load, channel refresh, folder grant, match, staging an
+  edit, save, revert, preview — makes no YouTube write, and the tests assert that by recording the
+  calls.
+
+Verification:
+  - ``python3 _sandbox_checks/fullstack_packet21b_check.py`` — the required check, run against the final
+    tree, printed ``FULLSTACK_PACKET21B_CHECK_PASSED`` and exited 0: offline ``npm ci``, 391 frontend
+    tests in 12 files, ``typecheck``, ``build``, the built artifact's shape, the Python fixed set
+    (2537 passed, 1 skipped) and the two tests it requires to run rather than skip (static build 7
+    passed, editor contract 3 passed).
+  - ``python3 frontend/.offline-npm/run.py run test``: 391 tests in 12 files passed (43 of them
+    new), no existing test file edited, so every existing title is kept and nothing is skipped or
+    focused.
+  - ``run typecheck`` and ``run build`` both clean; the build is the artifact packet 04's static
+    serving test reads.
+  - The new tests cover: mount-time read and the counts it shows; disabled actions with no row;
+    Load Videos; Load Metadata Folder… through a root grant and load with no path on the wire;
+    Choose Thumbnail… staged as a grant; Match Selected Video… handing the identity over; the
+    window's message re-reading the queue; the title counter and its over-limit warning that still
+    stages what was typed; Save This
+    Entry as stage-then-save-that-row; Revert This Entry; Save All Pending Changes; a row that
+    would not write reported beside the rows that did; the ambiguity picker; preview then submit
+    once; Cancel submitting nothing; a stale preview refusal leading to a re-preview; job progress
+    then the per-row result with an uncertain row and its retry; not-signed-in state pointing at
+    Settings; revision conflict with its reload; a session problem; a lane conflict offering the
+    running job; nothing-loaded state; and a generic failure kept inline.
+  - No secret, token, client secret or host path is in any fixture, so those screens have none to
+    paint; the fake responses are the schema's shapes and nothing more.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. **The window cannot list channel videos.** No 21a route returns the video list — only rows and
+     a count — so "Match Selected Video…" passes the selected row's identity and the window offers
+     the export rows. An unmatched row on a session that has never read the channel therefore has
+     no video to pair and says so in place of the button's effect; if 21b's reviewer wants a video
+     chooser, that needs a read route added to 21a, which this packet may not invent.
+  2. **Confirmed pairings are still not persisted** (21a's gap 3): the manual match route answers a
+     ``UploadMutationView`` and nothing writes ``video_matches.json``, so a pairing lives until the
+     session does. Reported here rather than worked around with an extra write.
+  3. **Save All writes staged rows only.** ``POST /uploads/save`` with no ids means "every dirty
+     row" in 21a, so text typed into the form but not staged by Save This Entry is not part of it;
+     the form marks itself dirty and its Save button stays available until the entry is staged.
+  4. **No thumbnail is drawn.** The provider's URL is the only address in a response and fetching is
+     out of scope, so both screens draw a labelled box; the file's base name is shown instead.
+  5. **Submission-wide visibility/playlist defaults have a client and no control.** ``setDefaults``
+     is in ``api.ts`` because item 1 of the contract asks for a client for every route; the mockup's
+     ``#upload`` gives that choice no widget, and inventing one is a design question for the owner.
+
+Decisions or blockers:
+  None blocking. The one judgement call worth a reviewer's attention is treating a spent or stale
+  preview as a re-preview rather than an error to dismiss: 21a refuses those submissions for a
+  reason, and the screen's answer is to go and read the payload again.
+
+Follow-ups:
+  1. Persisting confirmed pairings (gap 2) so a reload does not lose a manual match.
+  2. A channel-video read if the window should choose among videos rather than exports (gap 1).
+  3. The description-cap / 256 KiB snapshot question 21a recorded as its follow-up 4 still applies
+     to this screen: the refusal is shown inline, and the operator's way round it is a shorter
+     description.
+  4. Real-account smoke: load a manifest, match, save, preview, submit one row, and confirm the
+     preview refusal path against a second browser tab — none of which this VM can reach.
+
+Next packet and its exact read/write scope:
+  Not chosen by this packet. The ledger's own next step is the owner's call; what is now unblocked
+  is any screen that wants the upload review API's client module, and the Bracket Picker window
+  (18c) and these two are the three secondary windows the shell now builds.
+
+
+## Packet 21b — review fixes R1–R5 (2026-12-03, round 1)
+
+The owner check passed on the round-0 candidate; the review still found five things that were
+wrong or unproven. All five are in `Uploads.tsx`, `App.tsx` and the two test files, and nothing
+outside this packet's own scope moved.
+
+### R1 — the window was dispatched beside `renderWindow`, not from inside it
+
+Contract item 5 says `renderWindow` gains the `match-youtube-video` case. Round 0 added a branch
+in `DesktopWindowPage` before the call, so the shell had two dispatch points and the case the
+contract named did not exist.
+
+`renderWindow(name, windowsApi?, uploadsApi?)` is now the one place a window name becomes a screen:
+every case answers its screen when the API it reads is wired and null when it is not, which is what
+lets a window be built a packet at a time without a second `if` chain to keep in step.
+`DesktopWindowPage` is back to `picker ?? renderWindow(...)`.
+
+Proved by a routing test in `Uploads.test.tsx` that renders `App` at `/window/match-youtube-video`
+twice: with no API it shows packet 13b's placeholder under the window's own heading, and with
+`uploadsApi` the placeholder is gone and the window's search box is there. 13c's existing test that
+leaves this window on its placeholder with only `windowsApi` wired still passes, which is the other
+half of the seam.
+
+### R2 — BLOCKER: "Preview again" re-sent a stale revision after a `revision_conflict`
+
+Round 0 treated a 409 `revision_conflict` from `submit` as "preview again" and then previewed with
+`revisionRef.current` — the number the refusal had just declared stale. 21a checks
+`expected_revision` before it interprets a body, so the re-preview failed the same way and the
+operator got the "queue moved" card instead of the confirmation the button promised. It was
+reachable without doing anything exotic: any change made in another tab, or in a match window with
+no opener to message this one, moves the session.
+
+A refusal now records whether the session itself moved (`reloadBeforePreviewRef`, set for
+`revision_conflict` and for nothing else), and `buildPreview` re-reads the review first in that
+case and previews against the revision that came back. The other four codes —
+`preview_stale`/`expired`/`consumed`/`not_found` — mean only that the confirmation is spent, so they
+still preview straight away and spend no extra read. No refused `preview_id` is ever sent again,
+which is asserted rather than intended: the test counts the calls.
+
+`mutate` grew an optional `onFailure` so a preview refusal is recognised by the code that can
+answer it instead of by a second copy of the failure mapping.
+
+### R3 — the paths the review listed as untested
+
+All four are now component tests, not predicate checks:
+
+  * `preview_expired` and `preview_not_found` from `submit`, each answered by a preview and then a
+    confirmation, with the counts showing three previews for three submits and one read of the
+    queue;
+  * a result with a retryable `failed` row beside a non-retryable one: both are reported with
+    their own detail, and exactly one "Retry this row" exists — a dead-end row is not offered a
+    retry that would only fail again — and that one goes through `preview` before any `submit`;
+  * `409 youtube_not_connected` raised by a route while the review still said the channel was
+    authorized (revoked in Settings, or another tab). The screen had nothing to say about that
+    code: it is now shown inline with the same way on the idle card offers, a button that opens
+    Settings, and the test checks it does not falsely claim the sign-in chip had been wrong;
+  * the lane conflict, whose existing test is renamed to say which call it exercises — `submit`
+    refusing with `job_conflict`, then "Watch that job" following the id from `details`.
+
+### R4 — one failed job read ended the run, and a finished job left the table stale
+
+The polling cycle returned after any error, so a single 503 on `GET /jobs/{id}` left a queued
+submission with no progress line, no result and no way back short of reloading the app. A failed
+read is now reported beside the progress — saying the read failed, not the submission, and that
+this screen will keep reading — and the next cycle is scheduled anyway. When the job does reach a
+terminal state the queue is re-read, because the whole point of the run was that the channel now
+says something different and the table's Current Title and State columns were showing the answer
+from before it.
+
+The test rejects the first job read and resolves the second, then asserts both that the result list
+arrives (the run continued) and that the review was read again after the job ended.
+
+### R5 — a match made in a shell window never reached the Upload Manager
+
+Round 0 told the opener through `postMessage`, which is exactly right in a browser tab and useless
+in the desktop shell, where windows are separate `BrowserWindow`s with no `window.opener` at all.
+The pairing was made and the main window kept showing the row as unmatched until something else
+made it re-read.
+
+The screen now also re-reads when it is brought back to the front (`focus` on the window,
+`visibilitychange` on the document), which is what the shell does when its child window closes and
+what a browser does on tab focus, so one mechanism covers both. `window.close()` is still called
+and the result line is still kept for the tab case. The window's own file says why the two halves
+are one rule, and two tests cover it: the window with `window.opener` null still matches, closes
+and reports, and the screen re-reads on focus and on visibility.
