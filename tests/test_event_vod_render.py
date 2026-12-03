@@ -62,6 +62,17 @@ class ReportTests(unittest.TestCase):
         self.assertIn("level at 1-1", flags[1])
         self.assertIn("final_score says 2-0", flags[2])
 
+    def test_bracket_scores_are_oriented_and_checked_against_the_games(self):
+        project = {"matches": [match(10, 300, "Lap Sap", "SgHen", [(100, 2), (200, 2)], round_name="WR1"),
+                               match(320, 600, "C", "D", [(400, 1)])]}
+        bracket = [{"player1": "sghen", "player2": "Lap Sap", "score1": 2, "score2": 1, "round_name": "WR1"},
+                   {"player1": "C", "player2": "D", "score1": -1, "score2": 0}]
+        notes = ev.scores_from_bracket(project, bracket)
+        self.assertEqual(project["matches"][0]["final_score"], "1-2")
+        self.assertIn("no reported start.gg result", notes[0])
+        flags = " ".join(ev.set_report(project, {})[0]["flags"])
+        self.assertIn("games give 0-2 but final_score says 1-2", flags)
+
     def test_combined_clock_projects_are_shifted(self):
         self.assertEqual(ev.project_offset({"video_path": "a [original].mkv"}), ev.CLEAN_OFFSET)
         self.assertEqual(ev.project_offset({"video_path": "a [clean-game].mkv"}), 0.0)

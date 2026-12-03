@@ -122,6 +122,30 @@ def project_offset(project: dict) -> float:
     return 0.0 if "clean-game" in str(project.get("video_path", "")) else CLEAN_OFFSET
 
 
+def scores_from_bracket(project: dict, bracket) -> list:
+    """Set each match's ``final_score`` from start.gg (oriented to the project's player 1/2). Returns notes."""
+    notes = []
+    for i, match in enumerate(project.get("matches", []), 1):
+        p1, p2 = match.get("player1", "").casefold(), match.get("player2", "").casefold()
+        found = []
+        for row in bracket:
+            names = (str(row.get("player1", "")).casefold(), str(row.get("player2", "")).casefold())
+            if {p1, p2} == set(names) and row.get("score1") is not None and row.get("score2") is not None \
+                    and min(row["score1"], row["score2"]) >= 0:
+                a, b = (row["score1"], row["score2"]) if names[0] == p1 else (row["score2"], row["score1"])
+                found.append((row.get("round_name", "") == match.get("round_name", ""), "{}-{}".format(a, b)))
+        if not found:
+            notes.append("set {}: no reported start.gg result for {} vs {}".format(
+                i, match.get("player1"), match.get("player2")))
+            continue
+        same_round = [score for exact, score in found if exact]
+        if len(same_round) == 1 or len(found) == 1:
+            match["final_score"] = (same_round or [found[0][1]])[0]
+        else:
+            notes.append("set {}: {} start.gg sets between these players; final score not set".format(i, len(found)))
+    return notes
+
+
 def final_scores_from_history(history, start_epoch: float, duration: float, project: dict) -> dict:
     """What the live overlay showed at each set's end: {set number: "a-b"} (cross-check only)."""
     raw = rc.build_timeline(history, start_epoch, duration)
@@ -217,6 +241,11 @@ def cmd_check(args) -> int:
     for path in args.patches or []:  # [{"set": n, "games": [...]}] or any match fields, by set number
         for fix in json.loads(Path(path).read_text(encoding="utf-8")):
             project["matches"][int(fix["set"]) - 1].update({k: v for k, v in fix.items() if k != "set"})
+    bracket_notes = []
+    if args.bracket:
+        bracket_notes = scores_from_bracket(project, json.loads(Path(args.bracket).read_text(encoding="utf-8")))
+        for note in bracket_notes:
+            print("note:", note)
     history_paths = [RO_MOUNT.joinpath(*PurePosixPath(h["dest"]).parts[1:]) for h in plan["history"]]
     history = rc.read_history([p for p in history_paths if p.exists()])
     overlay = project.get("overlay") or {}
@@ -309,6 +338,7 @@ def main(argv=None) -> int:
             p.add_argument("--project", required=True, help="owner-reviewed .tvh.json")
             p.add_argument("--patches", nargs="*",
                            help='fixes by set number: [{"set": 3, "games": [{"end": s, "winner": 1}, ...]}]')
+            p.add_argument("--bracket", help="startgg-sets.json: fills each set's final_score to verify the games")
             p.add_argument("--description", help="scoreboard title, e.g. 'Basement Brawl #12'; default from the project")
         if name == "render":
             p.add_argument("--approved", action="store_true", help="Andy has verified the check report")
