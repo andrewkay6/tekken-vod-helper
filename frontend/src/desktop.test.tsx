@@ -90,6 +90,15 @@ afterEach(() => {
 });
 
 describe("the mode switch", () => {
+  it("draws no mode bar inside the desktop shell, whose native Mode menu switches modes", async () => {
+    window.tvhDesktop = { openWindow: vi.fn() };
+    window.history.replaceState(null, "", "/editor");
+    render(<App client={readyClient()} />);
+    await screen.findByRole("heading", { level: 2 });
+
+    expect(screen.queryByRole("navigation", { name: "Modes" })).toBeNull();
+  });
+
   it("shows exactly the three modes the desktop app has, in the mockup's order", async () => {
     render(<App client={readyClient()} />);
     await screen.findByRole("navigation", { name: "Modes" });

@@ -462,6 +462,26 @@ export function Live({ api }: LiveProps) {
     );
   }, [api, run]);
 
+  /**
+   * The legacy app starts the overlay listener when it opens, with no button for it, so this
+   * screen starts it once on opening when it is not already running. A start that failed before
+   * is left for the operator, whose warning above the scoreboard says why.
+   */
+  const autoStartedRef = useRef(false);
+  useEffect(() => {
+    if (phase !== "ready" || autoStartedRef.current) {
+      return;
+    }
+    const current = boardRef.current;
+    if (current === null) {
+      return;
+    }
+    autoStartedRef.current = true;
+    if (!current.status.running && current.status.error === null) {
+      void startListener();
+    }
+  }, [phase, startListener]);
+
   const stopListener = useCallback(async () => {
     const answer = await run((revision) => api.stopOverlay(revision));
     if (answer === null) {
@@ -752,58 +772,12 @@ export function Live({ api }: LiveProps) {
         </div>
       ) : null}
 
-      <section className="card live__listener" aria-labelledby={listenerHeading}>
-        <h2 className="card__heading" id={listenerHeading}>
-          Overlay listener
-        </h2>
-        <div className="row">
-          <p className="status grow">
-            <span className={running ? "dot" : "dot off"} />
-            {running
-              ? `Running on port ${shown.status.port}`
-              : `Stopped, port ${shown.status.port} free`}
-          </p>
-          <button
-            type="button"
-            className={running ? "btn" : "btn primary"}
-            onClick={() => void startListener()}
-            disabled={busy || running}
-          >
-            Start listener
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => void stopListener()}
-            disabled={busy || !running}
-          >
-            Stop listener
-          </button>
-        </div>
-        <div className="row">
-          <label className="l live__label" htmlFor={`${fieldIds}-url`}>
-            Browser source
-          </label>
-          <input
-            id={`${fieldIds}-url`}
-            className="input mono grow"
-            type="text"
-            readOnly
-            value={url}
-            placeholder="Start the listener to get its address"
-          />
-          <button type="button" className="btn" onClick={() => void copyUrl()} disabled={url === ""}>
-            Copy URL
-          </button>
-        </div>
-        {!running && shown.status.error !== null ? (
-          <p className="live__warning" role="alert">
-            {startErrorText(shown.status.error)}
-            <code className="live__code">{shown.status.error}</code>
-          </p>
-        ) : null}
-      </section>
-
+      {!running && shown.status.error !== null ? (
+        <p className="live__warning" role="alert">
+          {startErrorText(shown.status.error)}
+          <code className="live__code">{shown.status.error}</code>
+        </p>
+      ) : null}
       <section className="card live__board" aria-labelledby={scoreboardHeading}>
         <h2 className="card__heading" id={scoreboardHeading}>
           Scoreboard
@@ -910,94 +884,142 @@ export function Live({ api }: LiveProps) {
         </div>
       </section>
 
-      <section className="card live__obs" aria-labelledby={obsHeading}>
-        <h2 className="card__heading" id={obsHeading}>
-          OBS WebSocket
-        </h2>
-        {obs === null || obsDraft === null ? (
+      <details className="live__technical">
+        <summary className="live__technical-summary">Technical Settings</summary>
+        <section className="card live__listener" aria-labelledby={listenerHeading}>
+          <h2 className="card__heading" id={listenerHeading}>
+            Overlay listener
+          </h2>
           <div className="row">
-            <p className="status grow">The OBS endpoint could not be read.</p>
-            <button type="button" className="btn ghost" onClick={retryLoad} disabled={busy}>
-              Retry
+            <p className="status grow">
+              <span className={running ? "dot" : "dot off"} />
+              {running
+                ? `Running on port ${shown.status.port}`
+                : `Stopped, port ${shown.status.port} free`}
+            </p>
+            <button
+              type="button"
+              className={running ? "btn" : "btn primary"}
+              onClick={() => void startListener()}
+              disabled={busy || running}
+            >
+              Start listener
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void stopListener()}
+              disabled={busy || !running}
+            >
+              Stop listener
             </button>
           </div>
-        ) : (
-          <>
+          <div className="row">
+            <label className="l live__label" htmlFor={`${fieldIds}-url`}>
+              Browser source
+            </label>
+            <input
+              id={`${fieldIds}-url`}
+              className="input mono grow"
+              type="text"
+              readOnly
+              value={url}
+              placeholder="Start the listener to get its address"
+            />
+            <button type="button" className="btn" onClick={() => void copyUrl()} disabled={url === ""}>
+              Copy URL
+            </button>
+          </div>
+        </section>
+        <section className="card live__obs" aria-labelledby={obsHeading}>
+          <h2 className="card__heading" id={obsHeading}>
+            OBS WebSocket
+          </h2>
+          {obs === null || obsDraft === null ? (
             <div className="row">
-              <label className="l live__label" htmlFor={`${fieldIds}-host`}>
-                Host
-              </label>
-              <input
-                id={`${fieldIds}-host`}
-                className="input grow"
-                type="text"
-                value={obsDraft.host}
-                onChange={editObsHost}
-                disabled={busy}
-              />
-              <label className="l" htmlFor={`${fieldIds}-port`}>
-                Port
-              </label>
-              <input
-                id={`${fieldIds}-port`}
-                className="input mono live__port"
-                type="text"
-                inputMode="numeric"
-                value={obsDraft.port}
-                onChange={editObsPort}
-                disabled={busy}
-              />
+              <p className="status grow">The OBS endpoint could not be read.</p>
+              <button type="button" className="btn ghost" onClick={retryLoad} disabled={busy}>
+                Retry
+              </button>
             </div>
-            <div className="row">
-              <label className="l live__label" htmlFor={`${fieldIds}-password`}>
-                Password
-              </label>
-              <input
-                id={`${fieldIds}-password`}
-                className="input grow"
-                type="password"
-                autoComplete="new-password"
-                value={obsDraft.password}
-                placeholder={obs.has_password ? "Saved — leave blank to keep it" : "No password saved"}
-                onChange={editObsPassword}
-                disabled={busy}
-              />
-              {obs.has_password ? (
-                <button
-                  type="button"
-                  className="btn danger"
-                  onClick={askClearPassword}
-                  disabled={busy || obsDraft.password !== "" || obsDraft.clearPassword}
-                >
-                  Remove saved password
-                </button>
+          ) : (
+            <>
+              <div className="row">
+                <label className="l live__label" htmlFor={`${fieldIds}-host`}>
+                  Host
+                </label>
+                <input
+                  id={`${fieldIds}-host`}
+                  className="input grow"
+                  type="text"
+                  value={obsDraft.host}
+                  onChange={editObsHost}
+                  disabled={busy}
+                />
+                <label className="l" htmlFor={`${fieldIds}-port`}>
+                  Port
+                </label>
+                <input
+                  id={`${fieldIds}-port`}
+                  className="input mono live__port"
+                  type="text"
+                  inputMode="numeric"
+                  value={obsDraft.port}
+                  onChange={editObsPort}
+                  disabled={busy}
+                />
+              </div>
+              <div className="row">
+                <label className="l live__label" htmlFor={`${fieldIds}-password`}>
+                  Password
+                </label>
+                <input
+                  id={`${fieldIds}-password`}
+                  className="input grow"
+                  type="password"
+                  autoComplete="new-password"
+                  value={obsDraft.password}
+                  placeholder={obs.has_password ? "Saved — leave blank to keep it" : "No password saved"}
+                  onChange={editObsPassword}
+                  disabled={busy}
+                />
+                {obs.has_password ? (
+                  <button
+                    type="button"
+                    className="btn danger"
+                    onClick={askClearPassword}
+                    disabled={busy || obsDraft.password !== "" || obsDraft.clearPassword}
+                  >
+                    Remove saved password
+                  </button>
+                ) : null}
+              </div>
+              {obsDraft.clearPassword ? (
+                <p className="status" role="status">
+                  Saving will remove the stored password.
+                </p>
               ) : null}
-            </div>
-            {obsDraft.clearPassword ? (
-              <p className="status" role="status">
-                Saving will remove the stored password.
-              </p>
-            ) : null}
-            <div className="row">
-              <button type="button" className="btn" onClick={() => void saveObs()} disabled={busy}>
-                Save OBS Settings
-              </button>
-              <button type="button" className="btn" onClick={() => void checkObs()} disabled={busy}>
-                Test Connection
-              </button>
-            </div>
-            {obsCheck !== null ? (
-              <p className="status" role="status">
-                <span className={obsCheck.connected ? "dot" : "dot warn"} />
-                {obsCheck.message}
-                {obsCheck.connected
-                  ? ` — ${obsCheck.recording ? `recording${obsCheck.paused ? ", paused" : ""}` : "not recording"}, ${obsCheck.timecode}`
-                  : ""}
-              </p>
-            ) : null}
-          </>
-        )}
-      </section>
+              <div className="row">
+                <button type="button" className="btn" onClick={() => void saveObs()} disabled={busy}>
+                  Save OBS Settings
+                </button>
+                <button type="button" className="btn" onClick={() => void checkObs()} disabled={busy}>
+                  Test Connection
+                </button>
+              </div>
+              {obsCheck !== null ? (
+                <p className="status" role="status">
+                  <span className={obsCheck.connected ? "dot" : "dot warn"} />
+                  {obsCheck.message}
+                  {obsCheck.connected
+                    ? ` — ${obsCheck.recording ? `recording${obsCheck.paused ? ", paused" : ""}` : "not recording"}, ${obsCheck.timecode}`
+                    : ""}
+                </p>
+              ) : null}
+            </>
+          )}
+        </section>
+      </details>
     </div>
   );
 }

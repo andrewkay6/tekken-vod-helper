@@ -413,22 +413,26 @@ export function App({
       <a className="skip-link" href="#tvh-main">
         Skip to content
       </a>
-      <header className="menubar">
-        <div className="menubar__spacer" />
-        <nav className="mode" aria-label="Modes">
-          {MODES.map((entry) => (
-            <a
-              key={entry.id}
-              className={entry.path === currentPath ? "mode__item mode__item--current" : "mode__item"}
-              href={entry.path}
-              onClick={navigate(entry.path)}
-              aria-current={entry.path === currentPath ? "page" : undefined}
-            >
-              {entry.mode}
-            </a>
-          ))}
-        </nav>
-      </header>
+      {/* In the desktop shell the native Mode menu switches modes, as in the legacy app, so the
+          page draws no mode bar of its own; a plain browser has no menu and keeps it. */}
+      {window.tvhDesktop !== undefined ? null : (
+        <header className="menubar">
+          <div className="menubar__spacer" />
+          <nav className="mode" aria-label="Modes">
+            {MODES.map((entry) => (
+              <a
+                key={entry.id}
+                className={entry.path === currentPath ? "mode__item mode__item--current" : "mode__item"}
+                href={entry.path}
+                onClick={navigate(entry.path)}
+                aria-current={entry.path === currentPath ? "page" : undefined}
+              >
+                {entry.mode}
+              </a>
+            ))}
+          </nav>
+        </header>
+      )}
       <main className="workspace" id="tvh-main" tabIndex={-1}>
         <section className={panelClass} aria-labelledby={`workspace-${workspace.id}`}>
           <h2

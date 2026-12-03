@@ -7867,3 +7867,21 @@ Next packet and its exact read/write scope:
 - Tests: three new Live checks (typed name, stepped score, capture after typing), which fail on
   the previous code. The stepper test now expects publishing. `TestLiveServer.for` returns the
   latest request.
+
+## Owner layout fixes - legacy Overlay Control layout, no in-page mode bar in the shell (2026-12-03)
+
+- In-page mode buttons: the owner asked to remove them, since the desktop menu already has Mode.
+  `App.tsx` no longer draws the mode bar when `window.tvhDesktop` exists; a plain browser, which
+  has no native menu, keeps it.
+- Browser-source URL: "way too central". The legacy app keeps it, the start.gg slug and the OBS
+  endpoint in a "Technical Settings" panel, hidden until View > Show Advanced Data. Overlay
+  Control now puts the listener card (status, Start/Stop, browser source, Copy URL) and the OBS
+  card in a collapsed `Technical Settings` section under the scoreboard. A failed start still
+  shows its warning above the scoreboard.
+- Listener start: the legacy app starts the overlay server at launch with no button
+  (`_start_overlay_server`), so Overlay Control starts a stopped listener once on opening. It does
+  not retry a start that already failed.
+- Not yet matched: the legacy toggle is a View menu checkbox. Here it is the section's own
+  disclosure, because the shell's bridge has no message for it.
+- Tests: new checks for the collapsed section, no retry after a failed start, and no mode bar in
+  the shell. Live tests now expect the automatic start when they open the screen.

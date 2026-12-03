@@ -390,11 +390,25 @@ function openLive(server: TestLiveServer): void {
 }
 
 /** Opens the screen and waits for both reads to have landed. */
+/**
+ * Opens the screen and lets its opening settle. Like the legacy app, the screen starts a stopped
+ * listener by itself, so when that start is due this waits for it to land.
+ */
 async function ready(server: TestLiveServer): Promise<TestLiveServer> {
+  const startDue = !server.status.running && server.status.error === null && server.startError === null && !server.noProject;
   openLive(server);
   await screen.findByRole("heading", { name: "Overlay listener", level: 2 });
+  if (startDue) {
+    await waitFor(() => expect(server.sent).toContain(`POST ${OVERLAY_START_PATH}`));
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: "Start listener" }) as HTMLButtonElement).disabled).toBe(true),
+    );
+  }
   return server;
 }
+
+/** What opening the screen sends: the two reads, then the legacy-style automatic start. */
+const OPENING = [`GET ${OVERLAY_PATH}`, `GET ${OBS_SETTINGS_PATH}`, `POST ${OVERLAY_START_PATH}`];
 
 function box(name: string): HTMLInputElement {
   return screen.getByRole("textbox", { name }) as HTMLInputElement;
@@ -469,7 +483,7 @@ describe("opening Overlay Control", () => {
   it("reads the scoreboard and the OBS endpoint the screen is built from", async () => {
     const server = await ready(new TestLiveServer());
 
-    expect(server.sent).toEqual([`GET ${OVERLAY_PATH}`, `GET ${OBS_SETTINGS_PATH}`]);
+    expect(server.sent).toEqual(OPENING);
     expect(box("Event").value).toBe(EVENT);
     expect(box("Round").value).toBe(ROUND);
     expect(box("P1").value).toBe("googy");
@@ -478,7 +492,8 @@ describe("opening Overlay Control", () => {
     expect(box("P2 character").value).toBe("Reina");
     expect(box("P1 score").value).toBe("2");
     expect(box("P2 score").value).toBe("1");
-    expect(statusRow()).toContain("Overlay listener stopped");
+    // The listener was stopped, so the screen started it, as the legacy app does on opening.
+    expect(statusRow()).toContain("Overlay live on :1337");
     expect(statusRow()).toContain("OBS not checked");
     // Nothing the server keeps to itself reaches the page: neither the token nor a path.
     expect(document.body.textContent).not.toContain(SESSION.csrf_token);
@@ -617,6 +632,29 @@ describe("publishing as you type, as the legacy app did", () => {
     expect(writes.at(-1)).toBe(`POST ${OVERLAY_CAPTURE_PATH}`);
     expect(writes.at(-2)).toBe(`PUT ${OVERLAY_PATH}`);
     expect(server.overlay.p1name).toBe("Crispy");
+  });
+});
+
+describe("the legacy layout", () => {
+  it("keeps the browser source, listener and OBS under a collapsed Technical Settings", async () => {
+    await ready(new TestLiveServer());
+    const technical = document.querySelector("details.live__technical") as HTMLDetailsElement;
+    expect(technical).not.toBeNull();
+    expect(technical.open).toBe(false);
+    expect(technical.querySelector("summary")?.textContent).toBe("Technical Settings");
+    expect(technical.contains(box("Browser source"))).toBe(true);
+    expect(technical.contains(button("Save OBS Settings"))).toBe(true);
+    expect(technical.contains(box("P1"))).toBe(false);
+  });
+
+  it("does not retry a start that already failed; the warning stays above the scoreboard", async () => {
+    const server = new TestLiveServer();
+    server.status = { running: false, url: null, port: 1337, error: "overlay_port_conflict" };
+    await ready(server);
+    expect(server.count("POST", OVERLAY_START_PATH)).toBe(0);
+    const warning = document.querySelector(".live__warning") as HTMLElement;
+    expect(warning).not.toBeNull();
+    expect((document.querySelector("details.live__technical") as HTMLElement).contains(warning)).toBe(false);
   });
 });
 
@@ -854,7 +892,7 @@ describe("the scoreboard", () => {
     await user.click(button("Open Bracket Picker…"));
 
     expect(bridge).toHaveBeenCalledWith("bracket-picker", undefined);
-    expect(server.sent).toEqual([`GET ${OVERLAY_PATH}`, `GET ${OBS_SETTINGS_PATH}`]);
+    expect(server.sent).toEqual(OPENING);
   });
 
   it("opens its own window for the bracket picker when there is no bridge", async () => {
@@ -973,7 +1011,7 @@ describe("the OBS endpoint", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("The OBS port must be a whole number from 1 to 65535.");
-    expect(server.sent).toEqual([`GET ${OVERLAY_PATH}`, `GET ${OBS_SETTINGS_PATH}`]);
+    expect(server.sent).toEqual(OPENING);
     expect(server.obsPassword).toBe("");
   });
 
