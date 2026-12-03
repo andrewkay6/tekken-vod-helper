@@ -252,13 +252,19 @@ class OverlayRenderer:
             browser = subprocess.Popen(
                 [self.chromium, "--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + str(profile),
                  "--hide-scrollbars", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
-                 "--font-render-hinting=none", "about:blank"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                 "--font-render-hinting=none",
+                 # macOS without a desktop login: don't wait on the keychain (2026-12-03, Mac render worker).
+                 "--use-mock-keychain", "--password-store=basic", "about:blank"],
+                stdout=subprocess.DEVNULL, stderr=(profile / "chrome-stderr.log").open("wb"))
             port_file = profile / "DevToolsActivePort"
             deadline = time.monotonic() + 30
             while not port_file.exists() or not port_file.read_text().strip():
                 if time.monotonic() > deadline or browser.poll() is not None:
-                    raise RuntimeError("Chromium did not start")
+                    try:
+                        tail = (profile / "chrome-stderr.log").read_text(errors="replace")[-1500:]
+                    except OSError:
+                        tail = ""
+                    raise RuntimeError("Chromium did not start (exit {}): {}".format(browser.poll(), tail.strip()))
                 time.sleep(0.1)
             port = int(port_file.read_text().split()[0])
             pages = json.load(urllib.request.urlopen("http://127.0.0.1:{}/json/list".format(port), timeout=10))
