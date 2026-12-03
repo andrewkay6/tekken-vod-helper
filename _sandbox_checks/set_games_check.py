@@ -12,7 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+# Run from the repository root (the loop exec()s this file, so there is no __file__).
+ROOT = Path.cwd()
 sys.path.insert(0, str(ROOT))
 
 FROZEN = {
