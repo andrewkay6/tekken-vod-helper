@@ -76,9 +76,8 @@ FEED_SUFFIXES = (" clean-game.mkv", " camera.mkv")
 def build_plan(event: str, day: date, combined, clean, history) -> dict:
     """Pair each combined recording with its clean-game and camera files; choose archive names.
 
-    Since 2026-12-03 6:20 PM OBS writes all three into Videos itself; earlier recordings put the
-    clean feeds in Videos\\clean. `combined` is the Videos listing (feeds in it are skipped), `clean`
-    holds feed paths relative to Videos from either place."""
+    Names are relative to Videos. `combined` lists the folders where OBS writes the combined file (feeds found
+    beside it are paired, not treated as parts); `clean` holds feeds from the old Videos\\clean folder."""
     folder = PurePosixPath("VODs") / event / "recordings"
     parts, warnings = [], []
     clean = list(clean) + [n for n in combined if n.endswith(FEED_SUFFIXES)]
@@ -219,7 +218,12 @@ def save_plan(plan: dict, path: Path) -> None:
 def cmd_discover(args) -> int:
     day = date.fromisoformat(args.date)
     base = "C:\\Users\\KWTekken\\Videos\\"
-    plan = build_plan(args.event, day, pc_list(base + "*.mkv"), ["clean\\" + n for n in pc_list(base + "clean\\*.mkv")],
+    # OBS layout since 2026-12-03 6:30 PM: Videos\<date>\<stamp>.mkv with the feeds beside it (the folder is the
+    # start date, so a session past midnight stays in the event's folder). Older layouts: Videos and Videos\clean.
+    combined = pc_list(base + "*.mkv")
+    for folder in (day, day + timedelta(days=1)):
+        combined += [folder.isoformat() + "\\" + n for n in pc_list(base + folder.isoformat() + "\\*.mkv")]
+    plan = build_plan(args.event, day, combined, ["clean\\" + n for n in pc_list(base + "clean\\*.mkv")],
                       pc_list(base + "tvh-overlay-history\\overlay-*.jsonl"))
     out = Path(args.out_dir or REPO / "build" / "work" / plan["slug"]) / "plan.json"
     out.parent.mkdir(parents=True, exist_ok=True)

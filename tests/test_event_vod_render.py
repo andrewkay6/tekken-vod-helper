@@ -39,6 +39,16 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(part["camera"]["dest"], "VODs/{}/recordings/2026-12-10 19-30-00 [camera].mkv".format(EVENT))
         self.assertEqual(plan["warnings"], [])
 
+    def test_date_folder_layout_keeps_the_folder_in_the_source(self):
+        plan = ev.build_plan(EVENT, date(2026, 12, 10),
+                             ["2026-12-10\\2026-12-10 19-30-00.mkv", "2026-12-10\\2026-12-10 19-30-01 clean-game.mkv",
+                              "2026-12-10\\2026-12-10 19-30-00 camera.mkv"], [], ["overlay-2026-12-10.jsonl"])
+        part = plan["parts"][0]
+        self.assertEqual(part["combined"]["source"], "2026-12-10\\2026-12-10 19-30-00.mkv")
+        self.assertEqual(part["clean_game"]["source"], "2026-12-10\\2026-12-10 19-30-01 clean-game.mkv")
+        self.assertEqual(part["combined"]["dest"], "VODs/{}/recordings/2026-12-10 19-30-00 [original].mkv".format(EVENT))
+        self.assertEqual(plan["warnings"], [])
+
     def test_after_midnight_restart_is_a_second_part_and_missing_files_warn(self):
         plan = ev.build_plan(EVENT, date(2026, 12, 10), ["2026-12-10 19-30-00.mkv", "2026-12-11 00-10-00.mkv"],
                              ["2026-12-10 19-30-00 clean-game.mkv"], [])
