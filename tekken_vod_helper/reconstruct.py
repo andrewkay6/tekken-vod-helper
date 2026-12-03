@@ -406,6 +406,7 @@ class RenderJob:
     hwaccel: bool = True                # hardware decode of the inputs
     quality: Optional[int] = None       # videotoolbox_hevc constant quality (-q:v), default 65
     scaler: str = "lanczos"             # game upscale: lanczos/bicubic on the CPU, or "vt" (VideoToolbox GPU)
+    audio: bool = True                  # False: video only (parallel segments; audio is added by mux_command)
 
 
 def render_command(job: RenderJob, ffmpeg: str = "ffmpeg") -> List[str]:
@@ -453,7 +454,9 @@ def render_command(job: RenderJob, ffmpeg: str = "ffmpeg") -> List[str]:
     graph.append("[{}]{}[v]".format(last, "null" if gpu_only else "format=yuv420p"))
     audio_map = ["-map", "0:a:0"]
     audio_codec = ["-c:a", "copy"]
-    if job.main and job.mic_gain_db is not None:
+    if not job.audio:
+        audio_map, audio_codec = [], ["-an"]
+    elif job.main and job.mic_gain_db is not None:
         cmd += ["-ss", "{:.3f}".format(job.start + job.main_offset), "-i", job.main]
         graph.append("[{}:a:{}]volume={}dB[mic]".format(inputs, job.mic_track, job.mic_gain_db))
         graph.append("[0:a:0][mic]amix=inputs=2:normalize=0:duration=first[a]")
@@ -467,6 +470,29 @@ def render_command(job: RenderJob, ffmpeg: str = "ffmpeg") -> List[str]:
         encoder[encoder.index("-q:v") + 1] = str(int(job.quality))
     cmd += encoder + ([] if gpu_only else ["-pix_fmt", "yuv420p"]) + ["-r", "60000/1001"] + audio_codec
     cmd += ["-movflags", "+faststart", job.output]
+    return cmd
+
+
+def segment_bounds(start: float, total: float, count: int) -> List[tuple]:
+    """Split [start, start+total) into ``count`` (start, duration) pieces on whole frames (60000/1001)."""
+    frame = 1001 / 60000
+    frames = int(round(total / frame))
+    cuts = [round(frames * i / count) for i in range(count + 1)]
+    return [(start + cuts[i] * frame, (cuts[i + 1] - cuts[i]) * frame) for i in range(count)]
+
+
+def mux_command(segment_list: str, job: "RenderJob", total: float, ffmpeg: str = "ffmpeg") -> List[str]:
+    """Join video-only segments (concat, no re-encode) and add the audio once from the originals."""
+    cmd = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-stats",
+           "-f", "concat", "-safe", "0", "-i", segment_list]
+    cmd += (["-ss", "{:.3f}".format(job.start)] if job.start else []) + ["-i", job.clean_game]
+    if job.main and job.mic_gain_db is not None:
+        cmd += ["-ss", "{:.3f}".format(job.start + job.main_offset), "-i", job.main]
+        cmd += ["-filter_complex", "[2:a:{}]volume={}dB[mic];[1:a:0][mic]amix=inputs=2:normalize=0:duration=first[a]"
+                .format(job.mic_track, job.mic_gain_db), "-map", "0:v", "-map", "[a]", "-c:a", "aac", "-b:a", "192k"]
+    else:
+        cmd += ["-map", "0:v", "-map", "1:a:0", "-c:a", "copy"]
+    cmd += ["-c:v", "copy", "-t", "{:.3f}".format(total), "-movflags", "+faststart", job.output]
     return cmd
 
 

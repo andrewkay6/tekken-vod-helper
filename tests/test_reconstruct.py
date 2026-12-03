@@ -128,5 +128,31 @@ class RenderIntegrationTests(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+
+
+class SegmentTests(unittest.TestCase):
+    def test_bounds_cover_the_range_on_whole_frames(self):
+        pieces = rc.segment_bounds(10.0, 60.0, 4)
+        self.assertEqual(len(pieces), 4)
+        self.assertAlmostEqual(pieces[0][0], 10.0)
+        self.assertAlmostEqual(sum(d for _, d in pieces), round(60 / (1001 / 60000)) * 1001 / 60000)
+        for (a, da), (b, _) in zip(pieces, pieces[1:]):
+            self.assertAlmostEqual(a + da, b)
+
+    def test_mux_copies_video_and_takes_audio_once(self):
+        job = rc.RenderJob(clean_game="g.mkv", camera=None, overlay=None, output="o.mp4", camera_size=(1, 1),
+                           start=5.0)
+        cmd = rc.mux_command("list.ffconcat", job, 60.0)
+        self.assertEqual(cmd[cmd.index("-c:v") + 1], "copy")
+        self.assertIn("1:a:0", cmd)
+        self.assertEqual(cmd[cmd.index("-t") + 1], "60.000")
+
+    def test_video_only_segment_has_no_audio(self):
+        job = rc.RenderJob(clean_game="g.mkv", camera=None, overlay=None, output="o.mp4", camera_size=(1, 1),
+                           audio=False, encoder="x264")
+        cmd = rc.render_command(job)
+        self.assertIn("-an", cmd)
+        self.assertNotIn("0:a:0", cmd)
+
 if __name__ == "__main__":
     unittest.main()

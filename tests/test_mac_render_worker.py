@@ -159,6 +159,33 @@ class EndToEndTests(Base):
         self.assertFalse((self.root / "VODs/BB12/BB12 [1440p].partial.mp4").exists())
         self.assertEqual(status["decode"], "software")  # x264 has no hardware decode path
 
+    def test_parallel_segments_join_to_the_full_length_with_one_audio_track(self):
+        rec = self.root / "VODs" / "BB12" / "recordings"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=60000/1001",
+                        "-f", "lavfi", "-i", "sine=f=440", "-t", "3", "-c:v", "libx264", "-preset", "ultrafast",
+                        "-c:a", "aac", str(rec / "clean.mkv")], check=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=1280x720:r=30", "-t", "3",
+                        "-c:v", "libx264", "-preset", "ultrafast", str(rec / "camera.mkv")], check=True)
+        timeline = {"duration": 3, "timeline": [{"t": 0, "state": {"p1name": "A", "p1score": 0}},
+                                                {"t": 1.5, "state": {"p1name": "A", "p1score": 1}}]}
+        self.assertEqual(self.ssh("submit", json.dumps(self.job(encoder="x264", segments=3, timeline=timeline)))[0], 0)
+        self.w.Worker().take(next(self.w.QUEUE.glob("*.json")))
+        status = json.loads(self.ssh("status bb12-test")[1])
+        self.assertEqual(status["state"], "done", self.ssh("log bb12-test 60")[1])
+        out = self.root / "VODs/BB12/BB12 [1440p].mp4"
+        probe = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json",
+                                           str(out)], capture_output=True, text=True, check=True).stdout)
+        kinds = sorted(st["codec_type"] for st in probe["streams"])
+        self.assertEqual(kinds, ["audio", "video"])
+        video = next(st for st in probe["streams"] if st["codec_type"] == "video")
+        self.assertEqual((video["width"], video["height"]), (2560, 1440))
+        self.assertAlmostEqual(float(probe["format"]["duration"]), 3.0, delta=0.1)
+        frames = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
+                                 "stream=nb_read_frames", "-of", "csv=p=0", str(out)],
+                                capture_output=True, text=True, check=True).stdout.strip()
+        self.assertLessEqual(abs(int(frames) - 180), 1)  # same as a single pass (clip audio runs past 3 s)
+        self.assertEqual(list(out.parent.glob(".*seg*")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

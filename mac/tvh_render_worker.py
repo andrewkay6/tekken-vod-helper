@@ -112,7 +112,7 @@ def validate(job: dict, root: Path, check_files=True) -> dict:
     if not isinstance(job, dict):
         raise JobError("job must be a JSON object")
     allowed = {"id", "kind", "clean", "camera", "main", "timeline", "output", "encoder", "quality", "mic_gain_db",
-               "mic_track", "camera_offset", "main_offset", "start", "duration", "camera_size", "note", "decode", "scaler"}
+               "mic_track", "camera_offset", "main_offset", "start", "duration", "camera_size", "note", "decode", "scaler", "segments"}
     unknown = set(job) - allowed
     if unknown:
         raise JobError("unknown fields: {}".format(", ".join(sorted(unknown))))
@@ -125,6 +125,8 @@ def validate(job: dict, root: Path, check_files=True) -> dict:
     out.setdefault("encoder", "videotoolbox_hevc")
     if out["encoder"] not in ENCODERS:
         raise JobError("encoder must be one of {}".format(", ".join(ENCODERS)))
+    if not (isinstance(out.get("segments", 1), int) and 1 <= out.get("segments", 1) <= 8):
+        raise JobError("segments must be an integer 1-8")
     if out.get("scaler", "lanczos") not in ("lanczos", "bicubic", "bilinear", "vt"):
         raise JobError("scaler must be lanczos, bicubic, bilinear or vt")
     if out.get("decode", "auto") not in ("auto", "hardware", "software"):
@@ -243,7 +245,8 @@ class Worker:
             overlay = str(listing)
             log.write("overlay: {}\n".format(listing))
         clean = job["_clean"]
-        duration = job.get("duration") or rc.probe_duration(clean, self.cfg["ffprobe"])
+        start = float(job.get("start", 0.0))
+        duration = job.get("duration") or (rc.probe_duration(clean, self.cfg["ffprobe"]) - start)
         camera_size = tuple(job["camera_size"]) if job.get("camera_size") else (
             rc.probe_size(job["_camera"], self.cfg["ffprobe"]) if job.get("_camera") else (1920, 1080))
         final = Path(job["_output"])
@@ -252,6 +255,18 @@ class Worker:
         decode = job.get("decode", "auto")
         want_hw = rc.HWACCEL[encoder] and (decode == "hardware" or (decode == "auto" and self.cfg["hwaccel"]))
         passes = (True,) if decode == "hardware" else ((True, False) if want_hw else (False,))
+        common = dict(clean_game=clean, camera=job.get("_camera"), overlay=overlay,
+                      camera_size=camera_size, camera_offset=job.get("camera_offset", 0.05),
+                      main=job.get("_main"), main_offset=job.get("main_offset", 0.083),
+                      mic_track=job.get("mic_track", 1), mic_gain_db=job.get("mic_gain_db"),
+                      encoder=encoder, quality=job.get("quality"), scaler=job.get("scaler", "lanczos"))
+        segments = job.get("segments", 1)
+        if segments > 1:
+            self.render_segments(job, common, segments, start, duration, final, partial, folder, status, log,
+                                 hw=passes[-1])
+            os.replace(partial, final)
+            status.update(output=str(final), output_bytes=final.stat().st_size)
+            return
         for hw in passes:
             render = rc.RenderJob(clean_game=clean, camera=job.get("_camera"), overlay=overlay, output=str(partial),
                                   camera_size=camera_size, camera_offset=job.get("camera_offset", 0.05),
@@ -262,7 +277,7 @@ class Worker:
                                   scaler=job.get("scaler", "lanczos"))
             cmd = rc.render_command(render, ffmpeg=self.cfg["ffmpeg"])
             status.update(stage="render", decode="hardware" if hw else "software")
-            if self.ffmpeg(cmd, folder, status, log, duration, watch_stall=hw):
+            if self.ffmpeg([cmd], folder, status, log, duration, watch_stall=hw):
                 break
             if not hw:
                 raise RuntimeError("ffmpeg failed; see log")
@@ -273,22 +288,58 @@ class Worker:
         os.replace(partial, final)
         status.update(output=str(final), output_bytes=final.stat().st_size)
 
-    def ffmpeg(self, cmd, folder: Path, status: dict, log, duration: float, watch_stall: bool) -> bool:
-        progress = folder / "progress.txt"
-        progress.unlink(missing_ok=True)
-        cmd = cmd[:-1] + ["-progress", str(progress)] + cmd[-1:]
-        log.write("$ {}\n".format(" ".join(shlex.quote(c) for c in cmd)))
-        log.flush()
-        proc = subprocess.Popen(cmd, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+    def render_segments(self, job, common, count, start, duration, final, partial, folder, status, log, hw):
+        """Render ``count`` pieces at once (video only), then join them and add the audio in one pass."""
+        from tekken_vod_helper import reconstruct as rc
+
+        pieces, cmds = [], []
+        for i, (seg_start, seg_len) in enumerate(rc.segment_bounds(start, duration, count)):
+            piece = final.with_name(".{}.seg{}.mp4".format(final.stem, i))
+            pieces.append(piece)
+            render = rc.RenderJob(output=str(piece), start=seg_start, duration=seg_len, hwaccel=hw, audio=False,
+                                  **common)
+            cmds.append(rc.render_command(render, ffmpeg=self.cfg["ffmpeg"]))
+        status.update(stage="render", decode="hardware" if hw else "software", segments=count)
+        try:
+            if not self.ffmpeg(cmds, folder, status, log, duration, watch_stall=False):
+                raise RuntimeError("a segment failed; see log")
+            listing = folder / "segments.ffconcat"
+            listing.write_text("ffconcat version 1.0\n" + "".join(
+                "file '{}'\n".format(str(p).replace("'", "'\\''")) for p in pieces))
+            status.update(stage="join")
+            write_json(folder / "status.json", status)
+            mux = rc.mux_command(str(listing), rc.RenderJob(output=str(partial), start=start, **common), duration,
+                                 ffmpeg=self.cfg["ffmpeg"])
+            log.write("$ {}\n".format(" ".join(shlex.quote(c) for c in mux)))
+            log.flush()
+            if subprocess.run(mux, stdout=log, stderr=log, stdin=subprocess.DEVNULL).returncode != 0:
+                raise RuntimeError("joining the segments failed; see log")
+        finally:
+            for piece in pieces:
+                piece.unlink(missing_ok=True)
+
+    def ffmpeg(self, cmds, folder: Path, status: dict, log, duration: float, watch_stall: bool) -> bool:
+        """Run one or more ffmpeg commands at once; progress is the sum of their output time."""
+        procs, progress_files = [], []
+        for i, cmd in enumerate(cmds):
+            progress = folder / "progress{}.txt".format(i)
+            progress.unlink(missing_ok=True)
+            progress_files.append(progress)
+            cmd = cmd[:-1] + ["-progress", str(progress)] + cmd[-1:]
+            log.write("$ {}\n".format(" ".join(shlex.quote(c) for c in cmd)))
+            log.flush()
+            procs.append(subprocess.Popen(cmd, stdout=log, stderr=log, stdin=subprocess.DEVNULL))
         started = last_move = time.monotonic()
         last_time = -1.0
-        while proc.poll() is None:
+        while any(p.poll() is None for p in procs):
             time.sleep(2)
             if (folder / "cancel").exists():
-                proc.terminate()
-                proc.wait(30)
+                for proc in procs:
+                    proc.terminate()
+                for proc in procs:
+                    proc.wait(30)
                 raise Cancelled()
-            done = _progress_seconds(progress)
+            done = sum(max(_progress_seconds(f), 0.0) for f in progress_files)
             if done > last_time:
                 last_time, last_move = done, time.monotonic()
                 elapsed = time.monotonic() - started
@@ -298,13 +349,14 @@ class Worker:
                 write_json(folder / "status.json", status)
                 self.beat("rendering", status["id"])
             elif watch_stall and time.monotonic() - last_move > STALL_SECONDS:
-                proc.kill()
-                proc.wait(30)
+                for proc in procs:
+                    proc.kill()
+                    proc.wait(30)
                 return False
         log.flush()
         if watch_stall and "hardware accelerator failed" in (folder / "log.txt").read_text(errors="replace")[-20000:]:
             return False
-        return proc.returncode == 0
+        return all(p.returncode == 0 for p in procs)
 
     def selftest_inputs(self, job: dict, folder: Path, log) -> dict:
         """Synthetic 20 s inputs, to check this session can decode, encode and draw the overlay."""
