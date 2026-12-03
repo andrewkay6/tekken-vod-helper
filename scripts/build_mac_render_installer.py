@@ -78,7 +78,7 @@ out = tempfile.mkdtemp(prefix="tvh-overlay-test-")
 t = time.time()
 state = {"description": "Basement Brawl (CAF\u00c9 EDITION)", "p1name": "Test", "p2name": "Test", "p1score": 1}
 try:
-    rc.OverlayRenderer(out, chromium=w.browser_path(w.config())).render([{"t": 0, "state": state}], 1.0)
+    rc.OverlayRenderer(out, chromium=w.browser_path(w.config()), font_file=w.font_path()).render([{"t": 0, "state": state}], 1.0)
     print("ok in %.1f s" % (time.time() - t))
 except Exception as exc:
     print("FAILED: %s" % exc)

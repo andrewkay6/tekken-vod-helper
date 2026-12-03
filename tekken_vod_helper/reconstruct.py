@@ -232,11 +232,15 @@ class OverlayRenderer:
     """Draws the live overlay page (``overlay_static``) for given states, as transparent PNGs."""
 
     def __init__(self, out_dir: Path, width: int = 2560, height: int = 1440,
-                 canvas: Sequence[int] = (1920, 1080), chromium: Optional[str] = None) -> None:
+                 canvas: Sequence[int] = (1920, 1080), chromium: Optional[str] = None,
+                 font_file: Optional[str] = None) -> None:
         self.out_dir = Path(out_dir)
         self.width, self.height = width, height
         self.canvas = canvas
         self.chromium = chromium or find_chromium()
+        # Serve the overlay font with the page instead of relying on system font lookup: a browser started
+        # without a desktop login on macOS does not see ~/Library/Fonts and silently falls back to Helvetica.
+        self.font_file = font_file
 
     @contextlib.contextmanager
     def _page(self):
@@ -245,6 +249,12 @@ class OverlayRenderer:
         httpd = browser = tools = None
         try:
             shutil.copytree(OVERLAY_STATIC, site, dirs_exist_ok=True)
+            if self.font_file:
+                shutil.copy(self.font_file, site / "overlay-font.ttf")
+                css = site / "index.css"
+                css.write_text('@font-face { font-family: "Bahnschrift"; src: url("overlay-font.ttf"); '
+                               'font-weight: 300 700; font-stretch: 75% 100%; }\n' + css.read_text(encoding="utf-8"),
+                               encoding="utf-8")
             (site / "state.json").write_text(json.dumps(BLANK_STATE), encoding="utf-8")
             handler = functools.partial(_QuietHandler, directory=str(site))
             httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)

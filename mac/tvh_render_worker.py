@@ -43,6 +43,13 @@ LOCK = HOME / "worker.lock"
 HEADLESS_SHELL = HOME / "chrome-headless-shell" / "chrome-headless-shell-mac-arm64" / "chrome-headless-shell"
 
 
+def font_path():
+    for path in (Path.home() / "Library" / "Fonts" / "bahnschrift.ttf", Path("/Library/Fonts/bahnschrift.ttf")):
+        if path.exists():
+            return str(path)
+    return None
+
+
 def browser_path(cfg: dict):
     if cfg.get("chromium"):
         return cfg["chromium"]
@@ -229,7 +236,8 @@ class Worker:
             status.update(stage="overlay")
             write_json(folder / "status.json", status)
             timeline = job["timeline"]
-            listing = rc.OverlayRenderer(folder / "overlay", chromium=browser_path(self.cfg)).render(timeline["timeline"], float(timeline["duration"]))
+            listing = rc.OverlayRenderer(folder / "overlay", chromium=browser_path(self.cfg),
+                                         font_file=font_path()).render(timeline["timeline"], float(timeline["duration"]))
             overlay = str(listing)
             log.write("overlay: {}\n".format(listing))
         clean = job["_clean"]
