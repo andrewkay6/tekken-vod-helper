@@ -57,7 +57,8 @@ def make_thumbnail(
         _outlined_text(draw, (640, 36), event_name, _fit_font(draw, event_name, 56, True, 1220),
                        (255, 255, 255), anchor="ma")
     if round_name:
-        _outlined_text(draw, (640, 100), round_name, _fit_font(draw, round_name, 24, False, 1220),
+        # 44 px stays readable at YouTube's small thumbnail size and still sits under the 56 px bold title (BB12).
+        _outlined_text(draw, (640, 104), round_name, _fit_font(draw, round_name, 44, False, 1220),
                        (238, 238, 238), anchor="ma")
 
     # A slot with two portraits is wider, so its text column moves toward the centre divider.
