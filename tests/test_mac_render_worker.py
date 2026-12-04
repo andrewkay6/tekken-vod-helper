@@ -111,6 +111,37 @@ class ValidateTests(Base):
         self.assertEqual(self.w.validate(job, self.root)["kind"], "upscale")
 
 
+class PartialTests(Base):
+    def test_a_failed_job_removes_its_own_unfinished_output_so_it_can_be_rendered_again(self):
+        partial = self.root / "VODs/BB12/BB12 [1440p].partial.mp4"
+
+        def boom(job, folder, status, log):
+            partial.write_bytes(b"half")
+            raise RuntimeError("ffmpeg failed")
+        self.w.Worker.run_job = boom
+        self.assertEqual(self.ssh("submit", json.dumps(self.job()))[0], 0)
+        self.w.Worker().take(next(self.w.QUEUE.glob("*.json")))
+        self.assertEqual(json.loads(self.ssh("status bb12-test")[1])["state"], "failed")
+        self.assertFalse(partial.exists())
+        self.assertEqual(self.ssh("submit", json.dumps(self.job(id="bb12-test-r2")))[0], 0)
+
+    def test_someone_elses_partial_is_refused_not_deleted(self):
+        partial = self.root / "VODs/BB12/BB12 [1440p].partial.mp4"
+        partial.write_bytes(b"another job's")
+        self.assertNotEqual(self.ssh("submit", json.dumps(self.job()))[0], 0)
+        self.assertTrue(partial.exists())
+
+    def test_startup_sweeps_partials_of_jobs_that_already_failed(self):
+        partial = self.root / "VODs/BB12/BB12 [1440p].partial.mp4"
+        partial.write_bytes(b"left by an older worker")
+        folder = self.w.JOBS / "old"
+        folder.mkdir(parents=True)
+        (folder / "job.json").write_text(json.dumps(self.job(id="old")))
+        (folder / "status.json").write_text(json.dumps({"state": "failed"}))
+        self.w.Worker().sweep_partials()
+        self.assertFalse(partial.exists())
+
+
 class SshTests(Base):
     def test_submit_status_cancel(self):
         code, out = self.ssh("submit", json.dumps(self.job()))

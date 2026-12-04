@@ -354,8 +354,12 @@ def cmd_render(args) -> int:
     for n, part in enumerate(plan["parts"], 1):
         if "camera" not in part:
             print("note: part {} has no camera file; rendering without the camera".format(n))
-        job_id = "{}-p{}".format(plan["slug"][:56], n)
-        name = "{} [1440p]{}.mp4".format(plan["event"], " part {}".format(n) if many else "")
+        # The worker never reuses a job id, so a re-render (a fix after review, a cancelled run) gets -r2, -r3...
+        attempt = int(part.get("render_attempts") or (1 if part.get("render_job") else 0)) + 1
+        part["render_attempts"] = attempt
+        job_id = "{}-p{}".format(plan["slug"][:52], n) + ("-r{}".format(attempt) if attempt > 1 else "")
+        name = "{} [1440p]{}{}.mp4".format(plan["event"], " part {}".format(n) if many else "",
+                                          " r{}".format(attempt) if attempt > 1 else "")
         cmd = ["reconstruct", "--id", job_id, "--clean", part["clean_game"]["dest"],
                "--timeline", part["check"]["timeline"],
                "--output", str(PurePosixPath("VODs") / plan["event"] / name)]

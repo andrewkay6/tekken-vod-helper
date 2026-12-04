@@ -175,6 +175,23 @@ def status_of(job_id: str) -> dict:
 
 # -------------------------------------------------------------------------------------------- worker
 
+def remove_own_partial(job, log) -> None:
+    """A failed or cancelled job deletes its unfinished output, so the same name can be rendered again.
+
+    Only after the job validated: validation refuses a job whose partial already exists, so the file
+    removed here is always this job's own.
+    """
+    if not job or not job.get("_output"):
+        return
+    final = Path(job["_output"])
+    partial = final.with_name(final.stem + ".partial.mp4")
+    try:
+        partial.unlink(missing_ok=True)
+        log.write("removed the unfinished {}\n".format(partial.name))
+    except OSError as exc:
+        log.write("could not remove {}: {}\n".format(partial.name, exc))
+
+
 class Worker:
     def __init__(self) -> None:
         self.cfg = config()
@@ -203,6 +220,7 @@ class Worker:
             os.nice(10)
         except OSError:
             pass
+        self.sweep_partials()
         while True:
             self.beat("idle")
             queued = sorted(QUEUE.glob("*.json"), key=lambda p: p.stat().st_mtime)
@@ -219,18 +237,35 @@ class Worker:
         status = {"id": job_id, "state": "running", "stage": "starting", "started": now(), "progress": 0.0}
         write_json(folder / "status.json", status)
         log = (folder / "log.txt").open("a")
+        job = None
         try:
             job = validate(json.loads((folder / "job.json").read_text()), self.root)
             self.run_job(job, folder, status, log)
             status.update(state="done", finished=now(), progress=1.0)
         except Cancelled:
             status.update(state="cancelled", finished=now())
+            remove_own_partial(job, log)
         except Exception as exc:  # report every failure in status.json rather than dying
             status.update(state="failed", finished=now(), error=str(exc)[:2000])
             log.write("FAILED: {}\n".format(exc))
+            remove_own_partial(job, log)
         finally:
             write_json(folder / "status.json", status)
             log.close()
+
+    def sweep_partials(self) -> None:
+        """Remove unfinished outputs left by jobs that ended failed or cancelled (e.g. under an older worker)."""
+        for status_file in JOBS.glob("*/status.json"):
+            try:
+                if json.loads(status_file.read_text()).get("state") not in ("failed", "cancelled"):
+                    continue
+                job = json.loads((status_file.parent / "job.json").read_text())
+                target = storage_path(self.root, job["output"], must_exist=False, under="VODs")
+            except (OSError, ValueError, KeyError, JobError):
+                continue
+            partial = target.with_name(target.stem + ".partial.mp4")
+            if partial.is_file():
+                partial.unlink()
 
     def run_job(self, job: dict, folder: Path, status: dict, log) -> None:
         from tekken_vod_helper import reconstruct as rc
