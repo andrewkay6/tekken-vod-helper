@@ -917,6 +917,7 @@
     const out = { start: Number.isFinite(raw.start) ? round3(raw.start) : null,
                   end: Number.isFinite(raw.end) ? round3(raw.end) : null };
     SET_TEXT.forEach((key) => { out[key] = String(raw[key] || "").trim().slice(0, 80); });
+    out.games = String(raw.games || "").trim().slice(0, 2000);
     return out;
   }
   function sameFields(a, b) { return JSON.stringify(setFields(a || {})) === JSON.stringify(setFields(b || {})); }
@@ -1118,6 +1119,35 @@
     renderQuestionClock();
   }
 
+  // Games travel as the card builder's answer string ("170.191=A; 408.4=?"): A is player 1, B player 2, ? open.
+  function clockToSeconds(text) {
+    const parts = String(text).trim().split(":").map((p) => Number(p));
+    return parts.length && parts.every((n) => Number.isFinite(n)) ? parts.reduce((a, n) => a * 60 + n, 0) : NaN;
+  }
+  function parseGames(text) {
+    return String(text || "").split(/[;\n]/).map((e) => e.trim()).filter(Boolean).map((e) => {
+      const [t, w] = e.split("=");
+      const side = String(w || "?").trim().toUpperCase();
+      return { t: clockToSeconds(t), w: side === "A" || side === "B" ? side : "?" };
+    }).filter((g) => Number.isFinite(g.t)).sort((a, b) => a.t - b.t);
+  }
+  function gamesText(list) { return list.map((g) => round3(g.t) + "=" + g.w).join("; "); }
+  function renderGames(draft) {
+    const box = els["q-set"].querySelector(".q-games");
+    if (!box) return;
+    const f = draft.fields, list = parseGames(f.games);
+    const p1 = f.player1 || "Player 1", p2 = f.player2 || "Player 2";
+    const wins = { A: list.filter((g) => g.w === "A").length, B: list.filter((g) => g.w === "B").length };
+    box.innerHTML = list.map((g, i) => "<div class='q-game'><span class='mono'>Game " + (i + 1) + " · "
+      + clock(g.t, true) + "</span><button class='btn btn-mini' data-game-go='" + i + "'>Go to</button>"
+      + ["A", "B", "?"].map((side) => "<button class='btn btn-mini q-win' aria-pressed='" + (g.w === side) + "' data-game='"
+        + i + "' data-win='" + side + "'>" + escapeHtml(side === "A" ? p1 : side === "B" ? p2 : "?") + "</button>").join("")
+      + "<button class='btn btn-mini btn-quiet' data-game-del='" + i + "' aria-label='Remove game'>✕</button></div>").join("")
+      + "<p class='hint'>" + (list.length ? "Score " + escapeHtml(p1) + " " + wins.A + " – " + wins.B + " " + escapeHtml(p2)
+        + (list.some((g) => g.w === "?") ? " · " + list.filter((g) => g.w === "?").length + " open" : "")
+        : "No games yet.") + "</p>";
+  }
+
   function bracketSets() {
     return ((state.data && state.data.review_run && state.data.review_run.lists) || {}).bracket_sets || [];
   }
@@ -1161,7 +1191,11 @@
         + text("character2", "dl-characters", "character") + "</div></div>"
         + "<button class='btn btn-mini btn-quiet q-swap' data-swap>⇄ Swap sides</button></div>"
         + "<div class='q-field'><div class='q-field-head'><span>Round</span>" + tag("round_name") + "</div>"
-        + text("round_name", "dl-rounds", "e.g. Winners Final") + "</div></div>";
+        + text("round_name", "dl-rounds", "e.g. Winners Final") + "</div>"
+        + "<div class='q-field'><div class='q-field-head'><span>Games</span>" + tag("games") + "</div>"
+        + "<div class='q-games'></div><div class='q-time-row'><button class='btn btn-mini' data-game-add>"
+        + "Add a game ending at the current time</button></div>"
+        + "<p class='hint'>Pick who won each game. Go to plays the last few seconds before it ends.</p></div></div>";
       els["q-set"].querySelectorAll("[data-set-choice]").forEach((b) => b.addEventListener("click", () => {
         draft.choice = b.dataset.setChoice; renderQuestion(); }));
       const picker = els["q-set"].querySelector("[data-bracket]");
@@ -1199,6 +1233,30 @@
           renderQuestion();
         }
       }));
+      els["q-set"].querySelector(".q-games").addEventListener("click", (event) => {
+        const b = event.target.closest("button");
+        if (!b) return;
+        const list = parseGames(draft.fields.games);
+        if (b.dataset.gameGo !== undefined) {
+          const g = list[Number(b.dataset.gameGo)];
+          if (g && els["q-player"].readyState >= 1) { els["q-player"].currentTime = Math.max(0, g.t - 8); els["q-player"].play(); }
+          return;
+        }
+        if (b.dataset.win !== undefined) list[Number(b.dataset.game)].w = b.dataset.win;
+        else if (b.dataset.gameDel !== undefined) list.splice(Number(b.dataset.gameDel), 1);
+        else return;
+        draft.fields.games = gamesText(list);
+        renderQuestion();
+      });
+      els["q-set"].querySelector("[data-game-add]").addEventListener("click", () => {
+        const video = els["q-player"];
+        if (video.readyState < 1) { say("The video hasn't loaded yet"); return; }
+        video.pause();
+        const list = parseGames(draft.fields.games);
+        list.push({ t: round3(video.currentTime), w: "?" });
+        draft.fields.games = gamesText(list.sort((a, b) => a.t - b.t));
+        renderQuestion();
+      });
       els["q-set"].querySelector("[data-swap]").addEventListener("click", () => {
         const f = draft.fields;
         [f.player1, f.player2, f.character1, f.character2] = [f.player2, f.player1, f.character2, f.character1];
@@ -1215,9 +1273,10 @@
       const changed = !item.fields || !Number.isFinite(item.fields[edge]) || Math.abs(at - item.fields[edge]) > 0.05;
       row.classList.toggle("changed", changed);
     });
+    renderGames(draft);
     const orig = item.fields || {};
     const groups = { start: ["start"], end: ["end"], players: ["player1", "player2", "character1", "character2"],
-                     round_name: ["round_name"] };
+                     round_name: ["round_name"], games: ["games"] };
     Object.keys(groups).forEach((group) => {
       const edited = groups[group].some((f) => typeof orig[f] === "number"
         ? Math.abs(draft.fields[f] - orig[f]) > 0.05 : String(draft.fields[f] || "").trim() !== String(orig[f] || ""));
