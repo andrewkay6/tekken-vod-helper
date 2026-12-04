@@ -178,5 +178,12 @@ class ProjectTimelineTests(unittest.TestCase):
         self.assertEqual(rc.project_games_problems(self.PROJECT),
                          ["set 1 (A vs B): game end 340 s is outside the set or out of order"])
 
+    def test_a_set_starting_in_the_first_frames_shows_its_names_from_0_00(self):
+        project = {"matches": [{"start": 0.021, "end": 416, "player1": "Buk", "player2": "Ariz",
+                                "round_name": "Winners Round 1", "games": [{"end": 171.2, "winner": 2}]}]}
+        tl = rc.timeline_from_project(project, 700.0, shift=0.083)   # BB12: 0.021 - 0.083 is below zero
+        self.assertEqual((tl[0]["t"], tl[0]["state"]["p1name"], tl[0]["state"]["subtitle"]),
+                         (0.0, "Buk", "Winners Round 1"))
+
 if __name__ == "__main__":
     unittest.main()

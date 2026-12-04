@@ -223,8 +223,10 @@ def timeline_from_project(project: dict, duration: float, shift: float = 0.0, de
                 if at < next_start:  # never let a late win repaint the next set's board
                     changes.append((at, dict(state)))
     timeline = []
-    for t, state in sorted(changes, key=lambda c: c[0]):
-        t = max(0.0, min(t, duration))
+    # Clamp before sorting (a stable sort keeps insertion order on ties): a set starting in the first frames can land
+    # a hair below zero after ``shift``, and sorting the raw times put it ahead of the blank opening board, which then
+    # overwrote it at 0:00. BB12 set 1 ran without names until its first game ended (2026-12-04).
+    for t, state in sorted(((max(0.0, min(t, duration)), s) for t, s in changes), key=lambda c: c[0]):
         if t >= duration and timeline:
             continue
         if timeline and timeline[-1]["t"] == round(t, 3):

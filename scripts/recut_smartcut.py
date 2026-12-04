@@ -20,7 +20,7 @@ for e in manifest:
     r=smartcut.cut(master,y['start'],y['end'],str(tmp))
     pr=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_entries','stream=codec_type,duration','-of','json',str(tmp)]))
     kinds={s['codec_type']:float(s['duration']) for s in pr['streams']}
-    want_d=y['end']-y['start']
+    want_d=y['end']-r['start']   # r['start'] moves onto the keyframe on short-GOP masters
     assert set(kinds)=={'video','audio'},kinds
     assert abs(kinds['video']-want_d)<0.1 and abs(kinds['audio']-want_d)<0.1,(kinds,want_d)
     err=subprocess.run(['ffmpeg','-v','error','-t','%.3f'%(r['reencoded_head_s']+5),'-i',str(tmp),'-f','null','-'],capture_output=True,text=True).stderr
