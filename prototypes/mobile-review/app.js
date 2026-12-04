@@ -1128,7 +1128,8 @@
         "<div class='q-field q-time' data-edge='" + edge + "'><div class='q-field-head'><span>" + label + "</span>"
         + tag(edge) + "</div><div class='q-time-row'><span class='mono q-time-val'></span>"
         + "<button class='btn btn-mini' data-go='" + edge + "'>Go to</button>"
-        + "<button class='btn btn-mini' data-mark-edge='" + edge + "'>Mark here</button></div>"
+        + "<button class='btn btn-mini' data-mark-edge='" + edge + "'>Mark here</button>"
+        + "<button class='btn btn-mini btn-quiet' data-reset-edge='" + edge + "'>Reset</button></div>"
         + "<p class='hint'>" + hint + "</p></div>";
       const text = (field, list, placeholder) => "<input class='q-input' data-field='" + field + "' list='" + list
         + "' placeholder='" + placeholder + "' autocomplete='off' autocapitalize='off' spellcheck='false'>";
@@ -1165,6 +1166,15 @@
         video.pause();
         draft.fields[b.dataset.markEdge] = round3(video.currentTime);
         renderQuestion();
+      }));
+      // Undo for a stray "Mark here": put back the time the card arrived with (the analysis's).
+      els["q-set"].querySelectorAll("[data-reset-edge]").forEach((b) => b.addEventListener("click", () => {
+        const original = (item.fields || {})[b.dataset.resetEdge];
+        if (Number.isFinite(original)) {
+          draft.fields[b.dataset.resetEdge] = original;
+          say("Reset to the analysis time");
+          renderQuestion();
+        }
       }));
       els["q-set"].querySelector("[data-swap]").addEventListener("click", () => {
         const f = draft.fields;
