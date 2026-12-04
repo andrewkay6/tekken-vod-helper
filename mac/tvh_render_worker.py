@@ -175,6 +175,35 @@ def status_of(job_id: str) -> dict:
 
 # -------------------------------------------------------------------------------------------- worker
 
+def stop(procs, grace: float = 10.0) -> None:
+    """Stop ffmpeg for certain: ask, then kill whatever is still running after ``grace`` seconds.
+
+    BB12 (2026-12-04): a cancel only asked, gave up after 30 s, and left an encoder running that held the
+    next render to a third of its speed.
+    """
+    for proc in procs:
+        if proc.poll() is None and grace:
+            proc.terminate()
+    deadline = time.monotonic() + grace
+    for proc in procs:
+        try:
+            proc.wait(max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def kill_strays() -> None:
+    """Kill any ffmpeg still writing into this worker's job folders (left by a worker that was restarted).
+
+    Every render the worker starts carries ``-progress <JOBS>/<id>/progressN.txt``, so the job folder path
+    in the command line identifies them; the worker's own command line never contains it.
+    """
+    subprocess.run(["pkill", "-9", "-f", str(JOBS) + "/"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def remove_own_partial(job, log) -> None:
     """A failed or cancelled job deletes its unfinished output, so the same name can be rendered again.
 
@@ -254,10 +283,16 @@ class Worker:
             log.close()
 
     def sweep_partials(self) -> None:
-        """Remove unfinished outputs left by jobs that ended failed or cancelled (e.g. under an older worker)."""
+        """At startup: stop stray encoders, close jobs a previous worker left "running", and remove the
+        unfinished outputs of every job that ended failed or cancelled."""
+        kill_strays()
         for status_file in JOBS.glob("*/status.json"):
             try:
-                if json.loads(status_file.read_text()).get("state") not in ("failed", "cancelled"):
+                state = json.loads(status_file.read_text())
+                if state.get("state") == "running":
+                    state.update(state="failed", finished=now(), error="the worker restarted during this job")
+                    write_json(status_file, state)
+                if state.get("state") not in ("failed", "cancelled"):
                     continue
                 job = json.loads((status_file.parent / "job.json").read_text())
                 target = storage_path(self.root, job["output"], must_exist=False, under="VODs")
@@ -367,10 +402,7 @@ class Worker:
         while any(p.poll() is None for p in procs):
             time.sleep(2)
             if (folder / "cancel").exists():
-                for proc in procs:
-                    proc.terminate()
-                for proc in procs:
-                    proc.wait(30)
+                stop(procs)
                 raise Cancelled()
             done = sum(max(_progress_seconds(f), 0.0) for f in progress_files)
             if done > last_time:
@@ -382,9 +414,7 @@ class Worker:
                 write_json(folder / "status.json", status)
                 self.beat("rendering", status["id"])
             elif watch_stall and time.monotonic() - last_move > STALL_SECONDS:
-                for proc in procs:
-                    proc.kill()
-                    proc.wait(30)
+                stop(procs, grace=0)
                 return False
         log.flush()
         if watch_stall and "hardware accelerator failed" in (folder / "log.txt").read_text(errors="replace")[-20000:]:

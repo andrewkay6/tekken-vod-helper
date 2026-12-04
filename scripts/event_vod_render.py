@@ -358,8 +358,10 @@ def cmd_render(args) -> int:
         attempt = int(part.get("render_attempts") or (1 if part.get("render_job") else 0)) + 1
         part["render_attempts"] = attempt
         job_id = "{}-p{}".format(plan["slug"][:52], n) + ("-r{}".format(attempt) if attempt > 1 else "")
-        name = "{} [1440p]{}{}.mp4".format(plan["event"], " part {}".format(n) if many else "",
-                                          " r{}".format(attempt) if attempt > 1 else "")
+        base = "{} [1440p]{}".format(plan["event"], " part {}".format(n) if many else "")
+        # The worker never overwrites: keep the plain name unless it (or its unfinished .partial) is taken.
+        taken = any((RO_MOUNT / plan["event"] / (base + ext)).exists() for ext in (".mp4", ".partial.mp4"))
+        name = base + (" r{}".format(attempt) if taken else "") + ".mp4"
         cmd = ["reconstruct", "--id", job_id, "--clean", part["clean_game"]["dest"],
                "--timeline", part["check"]["timeline"],
                "--output", str(PurePosixPath("VODs") / plan["event"] / name)]

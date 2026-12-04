@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -140,6 +141,25 @@ class PartialTests(Base):
         (folder / "status.json").write_text(json.dumps({"state": "failed"}))
         self.w.Worker().sweep_partials()
         self.assertFalse(partial.exists())
+
+
+class StopTests(Base):
+    def test_an_ffmpeg_that_ignores_terminate_is_killed(self):
+        proc = subprocess.Popen([sys.executable, "-c", "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"])
+        time.sleep(0.3)
+        started = time.monotonic()
+        self.w.stop([proc], grace=1)
+        self.assertIsNotNone(proc.poll())
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_startup_closes_jobs_left_running(self):
+        folder = self.w.JOBS / "lost"
+        folder.mkdir(parents=True)
+        (folder / "job.json").write_text(json.dumps(self.job(id="lost")))
+        (folder / "status.json").write_text(json.dumps({"state": "running"}))
+        self.w.kill_strays = lambda: None
+        self.w.Worker().sweep_partials()
+        self.assertEqual(json.loads((folder / "status.json").read_text())["state"], "failed")
 
 
 class SshTests(Base):
