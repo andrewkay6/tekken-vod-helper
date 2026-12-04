@@ -393,8 +393,46 @@ def _frames_for(frames, games, limit, max_offset=5.0):
     return out
 
 
+def _track_between(run_tracker, observations, cuts, kwargs):
+    # type: (Any, List[Dict[str, Any]], Sequence[float], Dict[str, Any]) -> Dict[str, Any]
+    """Track each stretch between consecutive ``cuts`` on its own and join the results.
+
+    The tracker counts rounds into games across whatever it is given, so over a whole recording the last
+    game of one set can absorb the first rounds of the next (BB12: a "game" ran 13:55-19:11, across a set
+    end at 15:44 and the next start at 17:55). Cutting at every published set start and end means no
+    game can cross a boundary the run already published; the stretches between sets are tracked too, so
+    nothing is dropped.
+    """
+    points = sorted({float(c) for c in cuts if c is not None})
+    if not points:
+        return run_tracker(observations, **kwargs)
+    edges = [float("-inf")] + points + [float("inf")]
+    merged = None  # type: Optional[Dict[str, Any]]
+    for lo, hi in zip(edges, edges[1:]):
+        part = [o for o in observations if lo <= float(o.get("timestamp") or 0.0) < hi]
+        if not part:
+            continue
+        result = run_tracker(part, **kwargs)
+
+        def inside(item, lo=lo, hi=hi):
+            start = _num(item.get("start")) if isinstance(item, dict) else None
+            return start is None or lo <= start < hi
+        if merged is None:
+            merged = dict(result)
+            for key in ("rounds", "games", "sets", "unresolved"):
+                merged[key] = [i for i in result.get(key) or [] if inside(i)]
+            merged["segments"] = []
+        else:
+            for key in ("rounds", "games", "sets", "unresolved"):
+                merged[key].extend(i for i in result.get(key) or [] if inside(i))
+        merged["segments"].append({"start": part[0].get("timestamp"), "end": part[-1].get("timestamp"),
+                                   "games": len(result.get("games") or []),
+                                   "accounting": result.get("accounting")})
+    return merged if merged is not None else run_tracker([], **kwargs)
+
+
 def recover_games(rows, *, tracker=None, rounds_per_game=None, games_per_set=None,
-                  crop_probe=None, extra_requests=0, out_dir=None, frames=None,
+                  crop_probe=None, extra_requests=0, out_dir=None, frames=None, cuts=None,
                   **tracker_options):
     # type: (Sequence[Dict[str, Any]], Any, Optional[int], Optional[int], Any, int, Any, Optional[Sequence[Dict[str, Any]]], Optional[Dict[str, Any]], Any) -> Dict[str, Any]
     """Run game recovery over a detect run's own readings, within a request allowance.
@@ -406,9 +444,15 @@ def recover_games(rows, *, tracker=None, rounds_per_game=None, games_per_set=Non
     and a probe that runs out of allowance leaves its games nameless -- which becomes ``needs_review`` in
     :func:`attach_games` rather than failing the run.
 
+    ``cuts`` (the published set starts and ends) keeps every game inside one set; see :func:`_track_between`.
+
     Returns ``{"tracked": ..., "reads": {...}, "evidence_base": ...}``.
     """
-    run_tracker = tracker or boundary_games.track_games
+    base_tracker = tracker or boundary_games.track_games
+    cut_list = list(cuts or [])
+
+    def run_tracker(observations, **kw):
+        return _track_between(base_tracker, observations, cut_list, kw)
     kwargs = dict(tracker_options)
     if rounds_per_game is not None:
         kwargs["rounds_per_game"] = int(rounds_per_game)

@@ -472,7 +472,7 @@ def _games_crop_probe(endpoint, model, out):
 
 
 def games_stage(out, refined, client, samples_manifest=None, games_requests=24, games_crops=False,
-                rounds_per_game=3, games_per_set=3, endpoint="", model="", attach_options=None):
+                rounds_per_game=3, games_per_set=3, endpoint="", model="", attach_options=None, matches=None):
     # type: (Path, List[Dict[str, Any]], Any, Optional[str], int, bool, int, int, str, str, Optional[Dict[str, Any]]) -> Dict[str, Any]
     """Recover the games inside this run's own readings, inside whatever requests the run has left.
 
@@ -491,7 +491,8 @@ def games_stage(out, refined, client, samples_manifest=None, games_requests=24, 
     payload = set_games.recover_games(
         refined, crop_probe=(_games_crop_probe(endpoint, model, out) if allowance else None),
         extra_requests=allowance, out_dir=out, frames=_run_frames(out, samples_manifest),
-        rounds_per_game=rounds_per_game, games_per_set=games_per_set)
+        rounds_per_game=rounds_per_game, games_per_set=games_per_set,
+        cuts=[t for m in (matches or []) for t in (m.get("start"), m.get("end"))])
     payload["options"] = dict(attach_options or {})
     payload["requests"] = int((payload.get("reads") or {}).get("used") or 0)
     return payload
@@ -668,7 +669,8 @@ def detect(source, output_dir, duration=None, interval=5, fine_step=1,
                 games_requests=games_requests, games_crops=games_crops,
                 rounds_per_game=games_rounds_per_game, games_per_set=games_games_per_set,
                 endpoint=endpoint, model=model,
-                attach_options={"aliases": dict(games_aliases or {})} if games_aliases else None)
+                attach_options={"aliases": dict(games_aliases or {})} if games_aliases else None,
+                matches=matches)
             games_calls = int(games_payload.get("requests") or 0)
         except Exception as exc:  # noqa: BLE001 -- reported in the artifacts, never raised over a done run
             games_payload, games_error = None, str(exc)

@@ -245,8 +245,13 @@ def main():
         ids = sorted({a["start_id"], b["start_id"]}, key=lambda i: int(i.split("_")[1]))
         starts = [timeline[int(i.split("_")[1])] for i in ids]
         end = timeline[int(a["end_id"].split("_")[1])]
-        sets.append(dict(start=starts[0]["timestamp"], end=end["timestamp"], player1=starts[0].get("player1") or "",
-                         player2=starts[0].get("player2") or "", character1="", character2="", games=[],
+        lo, hi = starts[0]["timestamp"], end["timestamp"]
+        # The tracker's games for a set no window published land in games_unassigned; offer the ones inside.
+        own = [{k: g[k] for k in ("end", "winner", "needs_review") if k in g} | {"basis": "the tracker named no winning side"
+               if g.get("winner") is None else g.get("basis", "")}
+               for g in det.get("games_unassigned") or [] if lo - 2 <= float(g.get("end") or -1) <= hi + 5]
+        sets.append(dict(start=lo, end=hi, player1=starts[0].get("player1") or "",
+                         player2=starts[0].get("player2") or "", character1="", character2="", games=own,
                          notes=["Two analysis windows disagreed on the start: {}. The end is the last read at {}. "
                                 "Pick the start in the middle of the stage select.".format(
                                     " or ".join(fmt(s["timestamp"]) for s in starts), fmt(end["timestamp"]))]))
@@ -284,11 +289,19 @@ def main():
         used_pair[pair] = k + 1
         round_name = (rows[k].get("round_name") or "") if k < len(rows) else ""
         final_score = bracket_score(rows[k] if k < len(rows) else None)
-        chars = set_characters(timeline, s["start"], s["end"], p1, p2,
-                               {p1: reverse_alias.get(p1, []), p2: reverse_alias.get(p2, [])})
-        c1, c2 = chars[p1], chars[p2]
+        if p1 and p2 and p1.lower() != p2.lower():
+            chars = set_characters(timeline, s["start"], s["end"], p1, p2,
+                                   {p1: reverse_alias.get(p1, []), p2: reverse_alias.get(p2, [])})
+            c1, c2 = chars[p1], chars[p2]
+        else:
+            # No names yet (a run without the overlay JSON): read the characters by screen side instead, or a
+            # blank name would match both sides and give each player the same character.
+            sided = [dict(e, player1="left player", player2="right player") for e in timeline
+                     if s["start"] <= e["timestamp"] <= s["end"]]
+            chars = set_characters(sided, s["start"], s["end"], "left player", "right player")
+            c1, c2 = chars["left player"], chars["right player"]
         spots, notes = [], list(s["notes"])
-        for player, v in ((p1, c1), (p2, c2)):
+        for player, v in ((p1 or "left player", c1), (p2 or "right player", c2)):
             if v["kind"] == "switch":
                 notes.append("{} switched characters mid-set: {} (in play order). Check the jump spots.".format(
                     player, v["character"]))

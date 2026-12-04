@@ -657,3 +657,17 @@ class ApplyFinalScoresTests(unittest.TestCase):
         self.assertIn("3 games found", notes[0])
         out, notes = set_games.apply_final_scores(self.project("2-1", [None, None, 2]))
         self.assertIn("contradict", notes[0])
+
+
+def test_cuts_keep_a_game_from_crossing_a_published_set_boundary():
+    # BB12: tracked over the whole recording, set 2's last game ran 13:55-19:11, into set 3 (17:55).
+    def one_game_per_call(observations, **kwargs):
+        ts = [o["timestamp"] for o in observations]
+        return {"games": [{"start": ts[0], "end": ts[-1]}], "sets": [], "rounds": [], "unresolved": []}
+    rows = [{"timestamp": float(t)} for t in range(830, 1160, 5)]
+    import tekken_vod_helper.set_games as sg
+    obs = [dict(r) for r in rows]
+    merged = sg._track_between(one_game_per_call, obs, [662.0, 945.0, 1075.0, 1382.0], {})
+    assert [(g["start"], g["end"]) for g in merged["games"]] == [(830.0, 940.0), (945.0, 1070.0), (1075.0, 1155.0)]
+    assert len(merged["segments"]) == 3
+    assert sg._track_between(one_game_per_call, obs, [], {})["games"] == [{"start": 830.0, "end": 1155.0}]
