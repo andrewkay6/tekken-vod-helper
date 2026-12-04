@@ -45,6 +45,29 @@ def fmt(s):
     return "{}:{:02d}:{:04.1f}".format(h, m, sec) if h else "{:02d}:{:04.1f}".format(m, sec)
 
 
+# Rough order a double-elimination night plays its rounds in, for ranking suggestions by where a card falls.
+PLAY_ORDER = {name: i for i, name in enumerate([
+    "Winners Round 1", "Losers Round 1", "Winners Round 2", "Winners Quarter-Final", "Losers Round 2",
+    "Losers Round 3", "Winners Semi-Final", "Losers Round 4", "Losers Quarter-Final", "Losers Semi-Final",
+    "Winners Final", "Losers Final", "Grand Final", "Grand Final Reset"])}
+
+
+def suggest_sets(bracket_sets, games, position, limit=4):
+    """Indices of the bracket sets most likely to be this card: same score as the games read, then nearest in
+    the night's round order to where the card sits (``position`` 0..1). The page hides sets already used."""
+    sides = [part.rsplit("=", 1)[-1].strip().upper() for part in str(games).split(";") if "=" in part]
+    wins = sorted([sides.count("A"), sides.count("B")])
+    rounds = [PLAY_ORDER.get(s["round_name"], 50) for s in bracket_sets]
+    top = max(rounds) or 1
+
+    def rank(i):
+        s = bracket_sets[i]
+        score = sorted(int(x) for x in s["score"].split("-")) if s["score"] else None
+        fit = 0 if score == wins and any(wins) else (1 if score and sum(score) and max(score) == max(wins) else 2)
+        return fit, abs(rounds[i] / top - position)
+    return sorted(range(len(bracket_sets)), key=rank)[:limit + 4]
+
+
 def canon_names(raw_names, bracket_names, aliases):
     """Map every name the OCR produced onto one spelling (bracket spelling when it's close)."""
     out = {}
@@ -384,12 +407,15 @@ def main():
     known = set(bracket_names) if bracket_names else set(lists.get("players", []))
     lists = dict(lists, players=sorted(known | set(proj["players"]), key=str.lower), rounds=lists.get("rounds", ROUNDS))
     if bracket:
-        order = {r: i for i, r in enumerate(ROUNDS)}
+        played = [r for r in bracket if r.get("player1") and r.get("player2")]
+        played.sort(key=lambda r: (PLAY_ORDER.get(r.get("round_name"), 50), r["player1"].lower()))
         lists["bracket_sets"] = [
-            {"label": "{} vs {} ({})".format(r["player1"], r["player2"], r.get("round_name") or "?"),
-             "player1": r["player1"], "player2": r["player2"], "round_name": r.get("round_name") or ""}
-            for r in sorted(bracket, key=lambda r: (order.get(r.get("round_name"), 99), r["player1"].lower()))
-            if r.get("player1") and r.get("player2")]
+            {"label": "{} vs {}".format(r["player1"], r["player2"]), "round_name": r.get("round_name") or "",
+             "score": bracket_score(r) or "", "player1": r["player1"], "player2": r["player2"]} for r in played]
+        set_cards = [q for q in queue if q.get("kind") == "set"]
+        for n, q in enumerate(set_cards):
+            q["bracket_suggest"] = suggest_sets(lists["bracket_sets"], q["fields"].get("games") or "",
+                                                n / max(1, len(set_cards) - 1))
     manifest = {"source": args.master, "project": str((args.out / "draft.tvh.json").resolve()), "provisional": True,
                 "operator_accepted": False, "independently_validated": False,
                 "limitations": ["Times and characters from the TVH analysis; names and rounds from start.gg."],

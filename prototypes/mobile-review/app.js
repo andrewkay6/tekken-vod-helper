@@ -1152,12 +1152,90 @@
     return ((state.data && state.data.review_run && state.data.review_run.lists) || {}).bracket_sets || [];
   }
   function bracketPicker() {
-    const sets = bracketSets();
-    if (!sets.length) return "";
-    return "<div class='q-field'><div class='q-field-head'><span>Bracket set</span></div>"
-      + "<select class='q-input' data-bracket><option value=''>Pick the start.gg set…</option>"
-      + sets.map((st, i) => "<option value='" + i + "'>" + escapeHtml(st.label) + "</option>").join("")
-      + "</select></div>";
+    if (!bracketSets().length) return "";
+    return "<div class='q-field q-bfield'><button class='q-bhead' data-bracket-toggle><span>Bracket set</span>"
+      + "<span class='q-bsum'></span><span class='q-chev' aria-hidden='true'>▾</span></button>"
+      + "<div class='q-bbody'><div class='q-bsuggest'></div>"
+      + "<button class='btn btn-mini btn-quiet' data-bracket-browse>Browse the whole bracket</button>"
+      + "<div class='bpick' hidden></div></div></div>";
+  }
+  // Sets already given to another saved card, by player pair, so a pick never lands twice.
+  function usedSets(currentKey) {
+    const used = {};
+    queue().forEach((other) => {
+      const ans = answerFor(other);
+      if (!ans || qkey(other) === currentKey || !ans.fields) return;
+      const pair = [ans.fields.player1, ans.fields.player2].map((n) => String(n || "").toLowerCase()).sort().join("|");
+      bracketSets().forEach((st, i) => {
+        if ([st.player1, st.player2].map((n) => n.toLowerCase()).sort().join("|") === pair) used[i] = other.title || qkey(other);
+      });
+    });
+    return used;
+  }
+  function setCardHtml(st, i, used, current) {
+    return "<button class='bset" + (current ? " current" : "") + "' data-bset='" + i + "'" + (used ? " data-used='1'" : "") + ">"
+      + "<span class='bset-names'>" + escapeHtml(st.player1) + " <i>vs</i> " + escapeHtml(st.player2) + "</span>"
+      + "<span class='bset-meta'>" + escapeHtml(shortRound(st.round_name)) + (st.score ? " " + escapeHtml(st.score) : "")
+      + (used ? " · " + escapeHtml(used) : "") + "</span></button>";
+  }
+  function shortRound(name) {
+    return String(name || "").replace("Winners ", "W ").replace("Losers ", "L ").replace("Quarter-Final", "QF")
+      .replace("Semi-Final", "SF").replace("Round ", "R").replace("Grand Final", "GF");
+  }
+  function isCurrent(st, draft) {
+    const a = [draft.fields.player1, draft.fields.player2].map((n) => String(n || "").toLowerCase()).sort().join("|");
+    return a === [st.player1, st.player2].map((n) => n.toLowerCase()).sort().join("|");
+  }
+  function applyBracketSet(draft, st) {
+    // start.gg's player order isn't the seating: Player 1 is the left seat, so Swap stays one tap away.
+    Object.assign(draft.fields, { player1: st.player1, player2: st.player2, round_name: st.round_name });
+    draft.bracketOpen = false;
+    state.q.builtFor = null; renderQuestion();
+    say("Filled from the bracket. Check the seats on the webcam and swap if needed.");
+  }
+  function renderSuggestions(item, draft) {
+    const box = els["q-set"].querySelector(".q-bsuggest");
+    if (!box) return;
+    const used = usedSets(qkey(item)), sets = bracketSets();
+    const picks = (item.bracket_suggest || []).filter((i) => sets[i] && !used[i]).slice(0, 4);
+    box.innerHTML = picks.map((i) => setCardHtml(sets[i], i, null, isCurrent(sets[i], draft))).join("")
+      || "<p class='hint'>No suggestion left. Browse the bracket.</p>";
+    const field = box.closest(".q-bfield");
+    const named = !!(draft.fields.player1 && draft.fields.player2);
+    const open = draft.bracketOpen !== undefined ? draft.bracketOpen : !named;
+    field.classList.toggle("collapsed", !open);
+    field.querySelector(".q-bsum").textContent = open ? "" : (named ? draft.fields.player1 + " vs " + draft.fields.player2 : "tap to pick");
+  }
+  function openBracketBrowser(item, draft, panel) {
+    if (!panel.hidden) { panel.hidden = true; return; }
+    const sets = bracketSets(), used = usedSets(qkey(item));
+    let tab = "all", needle = "";
+    panel.hidden = false;
+    panel.innerHTML = "<input class='q-input' type='search' placeholder='Filter by player or round' data-filter>"
+      + "<div class='q-seg bpick-tabs'>" + [["all", "All"], ["w", "Winners"], ["l", "Losers"]].map(([id, label]) =>
+        "<button class='q-seg-btn' data-tab='" + id + "'>" + label + "</button>").join("") + "</div><div class='bpick-list'></div>";
+    const draw = () => {
+      panel.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.tab === tab)));
+      const groups = [];
+      sets.forEach((st, i) => {
+        const losers = /^Losers/.test(st.round_name);
+        if ((tab === "w" && losers) || (tab === "l" && !losers)) return;
+        if (needle && !(st.player1 + " " + st.player2 + " " + st.round_name).toLowerCase().includes(needle)) return;
+        let g = groups.find((x) => x.round === st.round_name);
+        if (!g) groups.push(g = { round: st.round_name, items: [] });
+        g.items.push(setCardHtml(st, i, used[i], isCurrent(st, draft)));
+      });
+      panel.querySelector(".bpick-list").innerHTML = groups.map((g) => "<h4>" + escapeHtml(g.round || "Round") + "</h4>"
+        + g.items.join("")).join("") || "<p class='hint'>No set matches.</p>";
+    };
+    panel.onclick = (event) => {
+      const b = event.target.closest("button");
+      if (!b) return;
+      if (b.dataset.tab) { tab = b.dataset.tab; draw(); }
+      else if (b.dataset.bset !== undefined) { panel.hidden = true; applyBracketSet(draft, sets[Number(b.dataset.bset)]); }
+    };
+    panel.querySelector("[data-filter]").oninput = (e) => { needle = e.target.value.trim().toLowerCase(); draw(); };
+    draw();
   }
 
   function renderSetCard(item, draft) {
@@ -1198,15 +1276,19 @@
         + "<p class='hint'>Pick who won each game. Go to plays the last few seconds before it ends.</p></div></div>";
       els["q-set"].querySelectorAll("[data-set-choice]").forEach((b) => b.addEventListener("click", () => {
         draft.choice = b.dataset.setChoice; renderQuestion(); }));
-      const picker = els["q-set"].querySelector("[data-bracket]");
-      if (picker) picker.addEventListener("change", () => {
-        const set = bracketSets()[Number(picker.value)];
-        if (!set) return;
-        // start.gg's player order isn't the seating: the sides come from the webcam, so Swap stays one tap away.
-        Object.assign(draft.fields, { player1: set.player1, player2: set.player2, round_name: set.round_name });
-        picker.value = "";
-        state.q.builtFor = null; renderQuestion();
-        say("Filled from the bracket. Check the sides on the webcam and swap if needed.");
+      const suggest = els["q-set"].querySelector(".q-bsuggest");
+      if (suggest) suggest.addEventListener("click", (event) => {
+        const b = event.target.closest("[data-bset]");
+        if (b) applyBracketSet(draft, bracketSets()[Number(b.dataset.bset)]);
+      });
+      const browse = els["q-set"].querySelector("[data-bracket-browse]");
+      if (browse) browse.addEventListener("click", () =>
+        openBracketBrowser(item, draft, els["q-set"].querySelector(".bpick")));
+      const toggle = els["q-set"].querySelector("[data-bracket-toggle]");
+      if (toggle) toggle.addEventListener("click", () => {
+        const field = toggle.closest(".q-bfield");
+        draft.bracketOpen = field.classList.contains("collapsed");
+        renderQuestion();
       });
       els["q-set"].querySelectorAll("[data-field]").forEach((input) => {
         input.value = draft.fields[input.dataset.field] || "";
@@ -1274,6 +1356,7 @@
       row.classList.toggle("changed", changed);
     });
     renderGames(draft);
+    renderSuggestions(item, draft);
     const orig = item.fields || {};
     const groups = { start: ["start"], end: ["end"], players: ["player1", "player2", "character1", "character2"],
                      round_name: ["round_name"], games: ["games"] };
