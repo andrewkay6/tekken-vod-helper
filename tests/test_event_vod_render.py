@@ -98,5 +98,24 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(ev.project_offset({"video_path": "a [clean-game].mkv"}), 0.0)
 
 
+class ChapterTests(unittest.TestCase):
+    def row(self, n, start, p1="A", p2="B", rnd="Winners Round 1"):
+        return {"set": n, "start": start, "player1": p1, "player2": p2, "round": rnd}
+
+    def test_chapters_start_at_zero_and_skip_too_close_sets(self):
+        rows = [self.row(1, 4.0, "Lap Sap", "SgHen", "Losers Round 1"), self.row(2, 662.7),
+                self.row(3, 668.0), self.row(4, 3945.9, "googy", "LtHusky", "Grand Final")]
+        self.assertEqual(ev.chapters(rows), ["0:00 Lap Sap vs SgHen (Losers Round 1)",
+                                             "11:02 A vs B (Winners Round 1)",
+                                             "1:05:45 googy vs LtHusky (Grand Final)"])
+
+    def test_late_first_set_gets_a_stream_start_and_short_lists_are_dropped(self):
+        rows = [self.row(1, 300.0), self.row(2, 900.0, rnd="")]
+        self.assertEqual(ev.chapters(rows), ["0:00 Stream start", "5:00 A vs B (Winners Round 1)", "15:00 A vs B"])
+        self.assertEqual(ev.chapters(rows[:1]), [])
+        self.assertEqual(ev.description_text(rows[:1], "Footer\n"), "Footer\n")
+        self.assertTrue(ev.description_text(rows, "Footer").endswith("15:00 A vs B\n\nFooter\n"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -203,6 +203,38 @@ def report_markdown(plan: dict, part: dict, rows: list) -> str:
     return "\n".join(lines) + "\n"
 
 
+def chapter_clock(seconds: float) -> str:
+    seconds = int(seconds)
+    if seconds >= 3600:
+        return "{}:{:02d}:{:02d}".format(seconds // 3600, seconds % 3600 // 60, seconds % 60)
+    return "{}:{:02d}".format(seconds // 60, seconds % 60)
+
+
+def chapters(rows: list, min_gap: float = 10.0) -> list:
+    """YouTube chapter lines for the full VOD, one per set, from the reviewed match JSON (no scores: spoilers).
+
+    YouTube only shows chapters when the list starts at 0:00, has at least three entries and each lasts at least
+    10 s, so a first set that starts later gets a "Stream start" entry and one that starts within 10 s is
+    moved to 0:00. Fewer than three usable entries gives an empty list (the description goes out without them).
+    """
+    out = []
+    for r in rows:
+        names = " vs ".join(n for n in (r["player1"], r["player2"]) if n) or "Set {}".format(r["set"])
+        title = "{} ({})".format(names, r["round"]) if r["round"] else names
+        at = max(0.0, float(r["start"]))
+        if out and at - out[-1][0] < min_gap:
+            continue
+        if not out and at >= min_gap:
+            out.append((0.0, "Stream start"))
+        out.append((0.0 if not out else at, title))
+    return ["{} {}".format(chapter_clock(at), title) for at, title in out] if len(out) >= 3 else []
+
+
+def description_text(rows: list, footer: str) -> str:
+    lines = chapters(rows)
+    return ("\n".join(lines) + "\n\n" if lines else "") + footer.strip() + "\n"
+
+
 # ------------------------------------------------------------------------------------------- commands
 
 def load_plan(path: str) -> dict:
@@ -284,6 +316,11 @@ def cmd_check(args) -> int:
         md = report_markdown(plan, part, rows)
         (out / "check-part{}.md".format(n)).write_text(md, encoding="utf-8")
         print(md)
+        footer = Path(args.footer).read_text(encoding="utf-8") if args.footer else ""
+        desc = out / "description-part{}.txt".format(n)
+        desc.write_text(description_text(rows, footer), encoding="utf-8")
+        print("YouTube description (chapters from these sets): {}\n".format(desc))
+        print(desc.read_text(encoding="utf-8"))
         blocking = rc.project_games_problems(project)
         part["check"] = {"timeline": str(out / "timeline-part{}.json".format(n)), "project": str(args.project),
                          "patches": args.patches or [], "states": len(timeline), "blocking": blocking,
@@ -357,6 +394,8 @@ def main(argv=None) -> int:
                            help='fixes by set number: [{"set": 3, "games": [{"end": s, "winner": 1}, ...]}]')
             p.add_argument("--bracket", help="startgg-sets.json: fills each set's final_score to verify the games")
             p.add_argument("--description", help="scoreboard title, e.g. 'Basement Brawl #12'; default from the project")
+            p.add_argument("--footer", default=str(REPO / "docs" / "full-vod-description-footer.txt"),
+                           help="text under the chapters in the full VOD's YouTube description")
         if name == "render":
             p.add_argument("--approved", action="store_true", help="Andy has verified the check report")
             p.add_argument("--mic-gain-db", type=float, help="mix the mic from the combined file")
