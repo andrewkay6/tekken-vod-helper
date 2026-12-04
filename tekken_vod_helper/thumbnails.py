@@ -53,12 +53,22 @@ def make_thumbnail(
 
     # Each line shrinks until it fits its column; long event names and team-tagged players used to run off
     # the frame.
+    if event_name or round_name:
+        # A soft band behind the title block keeps it readable over bright backgrounds (light rays, sky).
+        top = 128 if event_name else 236
+        bottom = 345 if round_name else 250
+        for i in range(24):  # feathered edges
+            a = int(130 * (i + 1) / 24)
+            draw.rectangle((0, top + i, 1280, top + i), fill=(10, 12, 16, a))
+            draw.rectangle((0, bottom - i, 1280, bottom - i), fill=(10, 12, 16, a))
+        draw.rectangle((0, top + 24, 1280, bottom - 24), fill=(10, 12, 16, 130))
     if event_name:
-        _outlined_text(draw, (640, 36), event_name, _fit_font(draw, event_name, 56, True, 1220),
+        # Title and round sit in the middle of the open area above the player panel, large, rather than
+        # hugging the top edge and leaving most of the frame as bare background (BB12).
+        _outlined_text(draw, (640, 150), event_name, _fit_font(draw, event_name, 84, True, 1220),
                        (255, 255, 255), anchor="ma")
     if round_name:
-        # 44 px stays readable at YouTube's small thumbnail size and still sits under the 56 px bold title (BB12).
-        _outlined_text(draw, (640, 104), round_name, _fit_font(draw, round_name, 44, False, 1220),
+        _outlined_text(draw, (640, 265), round_name, _fit_font(draw, round_name, 60, False, 1220),
                        (238, 238, 238), anchor="ma")
 
     # A slot with two portraits is wider, so its text column moves toward the centre divider.
