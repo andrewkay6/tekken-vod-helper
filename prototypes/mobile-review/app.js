@@ -1118,6 +1118,18 @@
     renderQuestionClock();
   }
 
+  function bracketSets() {
+    return ((state.data && state.data.review_run && state.data.review_run.lists) || {}).bracket_sets || [];
+  }
+  function bracketPicker() {
+    const sets = bracketSets();
+    if (!sets.length) return "";
+    return "<div class='q-field'><div class='q-field-head'><span>Bracket set</span></div>"
+      + "<select class='q-input' data-bracket><option value=''>Pick the start.gg set…</option>"
+      + sets.map((st, i) => "<option value='" + i + "'>" + escapeHtml(st.label) + "</option>").join("")
+      + "</select></div>";
+  }
+
   function renderSetCard(item, draft) {
     const key = qkey(item);
     const src = item.sources || {};
@@ -1140,6 +1152,7 @@
         + "<div class='q-set-body'>"
         + timeRow("start", "Start", "Middle of the stage select.")
         + timeRow("end", "End", "Where the set's clip should finish.")
+        + bracketPicker()
         + "<div class='q-field'><div class='q-field-head'><span>Players and characters</span>"
         + tag("players") + "</div><div class='q-sides'>"
         + "<div class='q-side'><span class='q-side-label'>Player 1 (left)</span>" + text("player1", "dl-players", "player")
@@ -1151,6 +1164,16 @@
         + text("round_name", "dl-rounds", "e.g. Winners Final") + "</div></div>";
       els["q-set"].querySelectorAll("[data-set-choice]").forEach((b) => b.addEventListener("click", () => {
         draft.choice = b.dataset.setChoice; renderQuestion(); }));
+      const picker = els["q-set"].querySelector("[data-bracket]");
+      if (picker) picker.addEventListener("change", () => {
+        const set = bracketSets()[Number(picker.value)];
+        if (!set) return;
+        // start.gg's player order isn't the seating: the sides come from the webcam, so Swap stays one tap away.
+        Object.assign(draft.fields, { player1: set.player1, player2: set.player2, round_name: set.round_name });
+        picker.value = "";
+        state.q.builtFor = null; renderQuestion();
+        say("Filled from the bracket. Check the sides on the webcam and swap if needed.");
+      });
       els["q-set"].querySelectorAll("[data-field]").forEach((input) => {
         input.value = draft.fields[input.dataset.field] || "";
         input.addEventListener("input", () => { draft.fields[input.dataset.field] = input.value; renderQuestion(); });

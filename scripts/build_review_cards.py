@@ -379,8 +379,17 @@ def main():
                 players=sorted({m[k] for m in matches for k in ("player1", "player2") if m[k]}, key=str.lower))
     (args.out / "draft.tvh.json").write_text(json.dumps(proj, indent=2, ensure_ascii=False))
     lists = json.loads(args.template.read_text())["review_run"]["lists"] if args.template.exists() else {}
-    lists = dict(lists, players=sorted(set(lists.get("players", [])) | set(proj["players"]) | set(bracket_names), key=str.lower),
-                 rounds=lists.get("rounds", ROUNDS))
+    # With a bracket, the players are this event's entrants only (an older event's names are just noise), and
+    # each card offers the bracket's sets so one pick fills both players and the round.
+    known = set(bracket_names) if bracket_names else set(lists.get("players", []))
+    lists = dict(lists, players=sorted(known | set(proj["players"]), key=str.lower), rounds=lists.get("rounds", ROUNDS))
+    if bracket:
+        order = {r: i for i, r in enumerate(ROUNDS)}
+        lists["bracket_sets"] = [
+            {"label": "{} vs {} ({})".format(r["player1"], r["player2"], r.get("round_name") or "?"),
+             "player1": r["player1"], "player2": r["player2"], "round_name": r.get("round_name") or ""}
+            for r in sorted(bracket, key=lambda r: (order.get(r.get("round_name"), 99), r["player1"].lower()))
+            if r.get("player1") and r.get("player2")]
     manifest = {"source": args.master, "project": str((args.out / "draft.tvh.json").resolve()), "provisional": True,
                 "operator_accepted": False, "independently_validated": False,
                 "limitations": ["Times and characters from the TVH analysis; names and rounds from start.gg."],
