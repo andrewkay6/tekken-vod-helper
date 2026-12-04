@@ -334,7 +334,7 @@ def main():
             spots += [dict(sp, label="{}: {}".format(player, sp["label"])) for sp in v["spots"]]
         # The scoreboard the render draws, put on the card to verify: the games the analysis recovered,
         # start.gg's number beside them, and any disagreement called out instead of quietly resolved.
-        game_lines = game_rows(s["games"], p1, p2)
+        game_lines = game_rows(s["games"], p1 or "left player", p2 or "right player")
         wins = [sum(1 for g in s["games"] if g.get("winner") == n) for n in (1, 2)]
         open_games = sum(1 for g in s["games"] if g.get("winner") not in (1, 2))
         if not game_lines:
@@ -349,7 +349,7 @@ def main():
         elif final_score and not open_games and final_score != "{}-{}".format(*wins):
             notes.append("The games give {}-{} but start.gg says {}. One of them is wrong: jump to each game "
                          "and correct the Games field.".format(wins[0], wins[1], final_score))
-        spots += [dict(at=g["at"], label="Game {}: {}".format(g["number"], g["winner"] or "? no winner"))
+        spots += [dict(at=g["at"], label="Game {}: {}".format(g["number"], g["winner"] + " won" if g["winner"] else "open"))
                   for g in game_lines]
         fields = {"start": round(s["start"], 3), "end": round(s["end"], 3), "player1": p1, "player2": p2,
                   "character1": c1["character"] or s["character1"], "character2": c2["character"] or s["character2"],
