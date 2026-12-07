@@ -27,6 +27,7 @@ requires-python = ">=3.13"
 dynamic = ["version"]
 dependencies = [
   "fastapi>=0.165,<0.166",
+  "opentelemetry-api<1.46",
   "uvicorn>=0.54,<0.55",
   "Pillow>=12,<13",
   "websocket-client>=1.8,<2",
