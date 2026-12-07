@@ -8140,3 +8140,69 @@ Owner review round 1 — one blocker and four should-fixes, all addressed (2026-
     mode's size applies again once the window is back to a size it owns. Per-mode sizing still
     overrides a manual resize on an ordinary window — that consistency is the requirement — and
     a window without the query methods is resized as normal.
+
+## Packet 24 acceptance — headless server mode (2026-12-04)
+
+- Added: `tests/e2e/test_server_mode.py`, the server-only acceptance suite packet 24 names. It
+  starts the real entry points as real subprocesses — `python -m tekken_vod_helper.server` and
+  `python -m tekken_vod_helper.launcher --no-browser` — with `tkinter`, `_tkinter`,
+  `customtkinter` and `vlc` refused for the whole life of each interpreter by a
+  `sitecustomize.py` on the child's `PYTHONPATH`, then talks to them the way a browser does:
+  loopback HTTP, the one-use bootstrap credential, the session cookie, the CSRF header, and
+  grants instead of paths. Ten tests, no skips; an unmet precondition (a missing frontend build)
+  is a named failure, never a skip.
+- What it pins, one test per promise:
+  1. A blocked interpreter still boots the server, reports a listening loopback URL, serves
+     `/api/v1/health` and the built SPA (`/`, `/editor`, `/live`, `/upload`,
+     `/window/bracket-picker`), and answers unknown `/api/v1/*` paths with the frozen JSON 404 —
+     never the SPA's `index.html`. A probe test guards the blocker itself, so the boots cannot
+     pass while proving nothing.
+  2. Configured roots over a real socket: the bootstrap credential is one-use (replay, wrong and
+     missing tokens are one indistinguishable `bootstrap_invalid`), writes without the CSRF
+     header or with a foreign Origin are refused in the frozen order, a grant inside the allowed
+     root serves its bytes from `/api/v1/media/{grant_id}` (whole, `HEAD`, byte range), and a
+     symlink escape plus traversal/absolute shapes are refused with no location in any answer.
+  3. Reconnect: a project is loaded, edited and saved through the real API, the client
+     disconnects, and a fresh client holding only the session cookie reads back exactly the
+     envelope the saving client last saw — same `project_id`, same revision, same state and
+     matches — while a cookieless read is back at the session wall.
+  4. Background jobs: a real metadata-only export job is submitted over `/api/v1/export`, watched
+     to clean completion through `/api/v1/jobs/{job_id}`, its log read through the log route, its
+     outcome through `/api/v1/export/{job_id}/result`, and cancelling it afterwards is the lane's
+     own `409 job_finished`. Metadata-only keeps the acceptance run honest without FFmpeg: the
+     lane, the log, the cancellation and the outcome are real; only the cut — the one step that
+     would need FFmpeg — is not asked for.
+  5. SIGTERM: the launcher exits 0 inside a bounded wait, its bound port is immediately
+     rebindable, and it leaves no child process and nothing whose command line names the run's
+     data directory. The bare server module is pinned to the same clean stop: its exit status is
+     asserted as uvicorn's re-raised signal (or 0), uvicorn's graceful-shutdown lines are present
+     on stderr, and no traceback appears in either stream — a crash on the signal fails even
+     though the port would still be released (below).
+  6. Non-loopback refusal: neither entry point has a `--host`; `--host 0.0.0.0` exits non-zero
+     with argparse's `unrecognized arguments` and binds nothing (no credential line, no bound
+     address, no sign-in address). And the bootstrap credential never reaches the access log: the
+     one request line that carries it is logged as `token=[redacted]`, the raw token appears
+     exactly once in the process's whole output — its own start-up line — and never on stderr.
+- Two findings the suite now states rather than trips over:
+  - uvicorn's `capture_signals` re-raises the signal it shut down on, so
+    `python -m tekken_vod_helper.server` exits with the signal itself (−15 on POSIX) after a
+    graceful stop. The launcher's `_quiet_termination` is what makes `tvh` answer SIGTERM with a
+    clean 0; packet 24's exit-code promise is therefore pinned on the launcher, and the server
+    module's stop is pinned as a clean stop without a code: the re-raised signal (or 0), the
+    graceful-shutdown log lines on stderr, and no traceback in either stream. Every other stop in
+    the suite — including the boot and redaction tests' — is checked the same way, so a server
+    that served its promises and then fell over on the signal still fails.
+  - uvicorn's access-log handler writes to stdout, not stderr, so the redaction contract is
+    asserted on the stream that actually carries the request lines.
+- How to run: build the UI first (`python3 frontend/.offline-npm/run.py ci` and
+  `... run build`, or point `TVH_FRONTEND_DIST` at an existing build), then
+  `TVH_FRONTEND_DIST=frontend/dist python3 -m pytest -q tests/e2e/test_server_mode.py`. The suite
+  reads the build from `TVH_FRONTEND_DIST` or `frontend/dist` and fails loudly when neither
+  exists.
+- Environment recorded for this run: Python 3.13, `opentelemetry-api` 1.45.3 (the pinned
+  `<1.46` boundary), fastapi 0.165.1, uvicorn 0.54.0, starlette 1.10.0, pytest 8.4.2, node on
+  PATH for the offline frontend build, no FFmpeg/ffprobe installed (the export test needs none),
+  no network. Result: 10 passed, 0 skipped; the existing headless-import, boot, access and
+  launcher suites pass alongside it.
+- Scope: `tests/e2e/test_server_mode.py` and this file only. No production code, no existing
+  test, no frontend change.
