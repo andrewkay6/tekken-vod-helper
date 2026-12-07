@@ -472,6 +472,11 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
         "/api/v1/jobs/{job_id}/cancel",
         "/api/v1/capabilities",
         "/api/v1/media/{grant_id}",
+        # Packet 12b: the playback preparation family - one submission, one grant's state,
+        # and the cached artifact delivery beside packet 06's media route.
+        "/api/v1/playback/artifacts/{cache_key}",
+        "/api/v1/playback/prepare",
+        "/api/v1/playback/{grant_id}",
         # Packet 18a: the overlay family the Live screen owns.
         "/api/v1/overlay",
         "/api/v1/overlay/capture",
@@ -540,6 +545,11 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
     assert routes["/api/v1/project/commands"] == ["POST"]
     # Packet 06: one grant-addressed media route, read by whole body or byte range.
     assert routes["/api/v1/media/{grant_id}"] == ["GET", "HEAD"]
+    # Packet 12b: a preparation is submitted as a POST, its state is read per grant, and
+    # the cached artifact is delivered by GET/HEAD under packet 06's byte-range contract.
+    assert routes["/api/v1/playback/prepare"] == ["POST"]
+    assert routes["/api/v1/playback/artifacts/{cache_key}"] == ["GET", "HEAD"]
+    assert routes["/api/v1/playback/{grant_id}"] == ["GET"]
     # Packet 22a: a detection is submitted, and its proposal is read, applied or rejected.
     assert routes["/api/v1/detection"] == ["POST"]
     assert routes["/api/v1/detection/{job_id}/proposal"] == ["GET"]

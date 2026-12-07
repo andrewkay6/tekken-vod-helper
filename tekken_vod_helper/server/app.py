@@ -43,6 +43,7 @@ from ..models import ObsSettings
 from ..obs_client import ObsClient
 from ..overlay_server import OverlayServer
 from ..runtime.jobs import JobContext, JobService, JobStore
+from ..runtime.playback import MediaProbe, PlaybackCache
 from ..services.brackets import BracketService
 from ..services.credentials import CredentialProvider, CredentialStore
 from ..services.detection import DetectionService
@@ -57,6 +58,12 @@ from .integration_routes import add_integration_routes
 from .job_routes import add_job_routes
 from .live_routes import add_live_routes
 from .media_routes import add_media_routes
+from .playback_routes import (
+    CACHE_DIRECTORY_NAME,
+    DEFAULT_CACHE_BYTES,
+    PlaybackService,
+    add_playback_routes,
+)
 from .project_routes import PROJECT_RECOVERY_FILENAME, ProjectWorkspace, add_project_routes
 from .schemas import ErrorBody, Grant, GrantRequest, Health, Root, Session
 from .security import (
@@ -141,7 +148,7 @@ class ServerSettings:
     """The injected runtime paths and identity of one application instance.
 
     ``credential_provider`` is an ``InitVar`` pseudo-field rather than a sixth field, and
-    so are the eight wiring seams below it: each is accepted by the constructor and readable
+    so are the wiring seams below it: each is accepted by the constructor and readable
     on the instance like any other setting, but ``dataclasses.fields()`` keeps naming
     exactly the five fields packets 02 and 03 froze, which is what
     :mod:`tekken_vod_helper.server.integration_routes` and the two route inventories depend
@@ -176,6 +183,9 @@ class ServerSettings:
     youtube_uploader_factory: InitVar[
         Callable[[CredentialStore], YouTubeWriteClient] | None
     ] = None
+    playback_probe: InitVar[Callable[[Path], MediaProbe] | None] = None
+    playback_runner: InitVar[Any | None] = None
+    playback_cache_bytes: InitVar[int | None] = None
 
     def __post_init__(
         self,
@@ -188,6 +198,9 @@ class ServerSettings:
         export_executor: Callable[[JobContext], None] | None,
         youtube_client_factory: Callable[[CredentialStore], YouTubeReadClient] | None,
         youtube_uploader_factory: Callable[[CredentialStore], YouTubeWriteClient] | None,
+        playback_probe: Callable[[Path], MediaProbe] | None,
+        playback_runner: Any | None,
+        playback_cache_bytes: int | None,
     ) -> None:
         # Frozen, so the assignment has to bypass ``__setattr__``; this is the documented
         # way an InitVar keeps a value the application reads back off the settings.
@@ -202,6 +215,9 @@ class ServerSettings:
         object.__setattr__(self, "export_executor", export_executor)
         object.__setattr__(self, "youtube_client_factory", youtube_client_factory)
         object.__setattr__(self, "youtube_uploader_factory", youtube_uploader_factory)
+        object.__setattr__(self, "playback_probe", playback_probe)
+        object.__setattr__(self, "playback_runner", playback_runner)
+        object.__setattr__(self, "playback_cache_bytes", playback_cache_bytes)
 
 
 class _CleanupRegistry:
@@ -624,6 +640,35 @@ def create_app(settings: ServerSettings) -> FastAPI:
     export.register()
     app.state.export = export
 
+    # Packet 12b: the playback preparation lane, over the same data directory, the same
+    # grant policy and the same job lane as everything else above. The artifact cache lives
+    # under the data directory and keeps within its budget; the probe and the media tool are
+    # seams because a preparation is FFmpeg over the operator's own recording: an application
+    # built with no injection prepares playback exactly as the desktop app always could, and
+    # one built by a test never spawns it. The executor is registered here for the reason
+    # packets 22a and 15a state -- a route must not be the only way a job can ever run.
+    playback_cache = PlaybackCache(
+        data_dir / CACHE_DIRECTORY_NAME,
+        max_bytes=(
+            DEFAULT_CACHE_BYTES
+            if settings.playback_cache_bytes is None
+            else int(settings.playback_cache_bytes)
+        ),
+    )
+    # Debris an earlier process's crash or refusal left behind is swept before the first
+    # request, so it cannot eat into this process's budget from the start.
+    playback_cache.purge_incomplete()
+    playback = PlaybackService(
+        jobs,
+        app.state.file_grants,
+        playback_cache,
+        probe=settings.playback_probe,
+        runner=settings.playback_runner,
+    )
+    playback.register()
+    app.state.playback = playback
+    app.state.add_cleanup(playback_cache.purge_incomplete)
+
     # Packet 20: the credentials. One store over the injected provider - ``None`` being
     # the legacy one, which is the Windows Credential Manager on Windows and the mode-600
     # JSON file elsewhere, so a token saved by the desktop app is read here and vice
@@ -694,6 +739,7 @@ def create_app(settings: ServerSettings) -> FastAPI:
     add_project_routes(app)
     add_detection_routes(app)
     add_export_routes(app)
+    add_playback_routes(app)
     add_integration_routes(app)
     add_live_routes(app)
     add_upload_routes(app)

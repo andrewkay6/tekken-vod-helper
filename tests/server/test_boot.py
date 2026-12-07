@@ -657,6 +657,11 @@ def test_the_only_routes_are_health_and_the_static_build(data_dir, static_dir):
         "/api/v1/overlay/start",
         "/api/v1/overlay/stop",
         "/api/v1/overlay/swap",
+        # Packet 12b: the playback preparation family - one submission, one grant's state,
+        # and the cached artifact delivery beside packet 06's media route.
+        "/api/v1/playback/artifacts/{cache_key}",
+        "/api/v1/playback/prepare",
+        "/api/v1/playback/{grant_id}",
         "/api/v1/project",
         "/api/v1/project/commands",
         "/api/v1/project/load",

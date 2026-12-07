@@ -1638,3 +1638,63 @@ class UploadSubmissionResultView(BaseModel):
     counts: UploadSubmissionCountsView
     rows: list[UploadSubmissionRowView]
     error: JobError | None
+
+
+# ------------------------------------------------------------------ packet 12b: playback
+
+
+class PlaybackPrepareRequest(BaseModel):
+    """The one argument a playback preparation takes: a granted recording.
+
+    A grant id, never a path: :meth:`FileGrants.resolve` is the only way a source path
+    enters the playback lane, so a body that named a location would be a 422 about a
+    field that does not exist.
+    """
+
+    grant_id: str = Field(min_length=1)
+
+
+class PlaybackSourceTimeMapping(BaseModel):
+    """How preview seconds turn back into source seconds, as a response may say it.
+
+    ``source_start_time`` is the timestamp origin of the original recording and
+    ``artifact_origin`` the origin of the playable file as measured from that file -
+    the source's own for direct playback, the built artifact's for a remux or proxy.
+    A preview mark at ``p`` therefore names source time
+    ``p - artifact_origin + source_start_time``. ``is_vfr`` is the source's own
+    variable-frame-rate verdict; the exact review frames always come from the
+    original source, which this mapping points back at without ever naming it.
+    """
+
+    source_start_time: float
+    artifact_origin: float
+    is_vfr: bool
+
+
+class PlaybackStateView(BaseModel):
+    """One grant's prepared playback state, the same shape from a submission and a read.
+
+    ``status`` is this family's own vocabulary over the lane's six states:
+    ``not_prepared`` (no preparation has run), ``queued``/``running`` (a job owns the
+    lane for this grant), ``ready`` (the strategy is decided and the playable file
+    exists), ``failed`` and ``cancelled`` (the job ended without a playable file).
+    ``strategy`` is ``direct``, ``remux`` or ``proxy`` once decided and ``null``
+    before. ``playback_url`` is ``/api/v1/media/{grant_id}`` for a direct source and
+    ``/api/v1/playback/artifacts/{cache_key}`` for a cached artifact once ready, and
+    ``null`` otherwise. ``source_time_mapping`` travels with it, ``null`` until the
+    file is ready. ``error`` is the failed job's own pair, ``null`` for every other
+    state. Nothing here is a filesystem location: the state is addressed by the grant
+    id and the artifact by its cache key, and the explanation is the preparation's
+    own reason in fixed, redacted text.
+    """
+
+    grant_id: str
+    status: Literal[
+        "not_prepared", "queued", "running", "ready", "failed", "cancelled"
+    ]
+    strategy: Literal["direct", "remux", "proxy"] | None
+    explanation: str
+    playback_url: str | None
+    source_time_mapping: PlaybackSourceTimeMapping | None
+    job_id: str | None
+    error: JobError | None

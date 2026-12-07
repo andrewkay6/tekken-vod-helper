@@ -8269,3 +8269,210 @@ Owner review round 1 — one blocker and four should-fixes, all addressed (2026-
   offline, runs the suite under `xvfb-run` with `TVH_FRONTEND_DIST`,
   `TVH_REQUIRE_FRONTEND_BUILD=1` and `TVH_CHROMIUM_BIN`, requires >= 6 passed and 0 skipped,
   and re-runs `tests/server/test_overlay_routes.py` and `tests/server/test_startgg_routes.py`.
+
+## Packet 12b — playback preparation HTTP routes and cached byte-range delivery (2026-12-07)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. The "Media and file UX" gate now has its
+  HTTP door: packet 12's runtime module - strategy selection, the budgeted artifact cache, the
+  source-time mapping, the cancellation gates - is consumed by the server for the first time.
+  The VOD Editor can prepare an MKV or unsupported-codec recording for browser/Electron
+  playback through `/api/v1/playback/*` instead of playing the raw granted file, and exports
+  keep reading the original source untouched. What is still not implemented is the screen that
+  calls these routes (packet 13's editor is the first caller), and the plan's 3-second/1-second
+  acceptance budgets stay the owner's measured claim, not this packet's.
+
+Current runtime/library versions:
+  CPython 3.13.5 (Linux), pytest 8.4.2, fastapi 0.165.2, starlette 1.10.0, pydantic 2.14.4 -
+  re-read live rather than cited. `server/playback_routes.py` imports stdlib only (json, re,
+  stat, threading, dataclasses, pathlib, typing, collections.abc), runtime.jobs,
+  runtime.playback, services.detection (for `redact_text` only), services.files, and the
+  server layer it translates (schemas, security, and media_routes' frozen range contract -
+  the range parser, header set, 416 answer and chunked reader are imported from it, not
+  copied). `server/app.py` gains three wiring seams, one cache, one service and one
+  attach; `server/schemas.py` gains three models. No requirements file was touched and no new
+  dependency, native library or service is needed: ../job-logs/dependency-report.json records
+  state ready, Python 3.13, 30 wheels and 88 Debian packages, and this packet asks for nothing
+  packets 06, 10-12 and 15a did not already need. **Internet is disabled and nothing wants
+  it**: the probe and the media tool are constructor seams, so no test invokes FFmpeg or
+  ffprobe - the prober and the runner are fakes over tiny temp files.
+
+Packet/subpacket:
+  12b, per the owner-loop brief ("playback preparation HTTP routes and cached byte-range
+  delivery"). The runtime half was packet 12; nothing in `runtime/playback.py` was touched.
+
+Prerequisites and input commits:
+  Packets 00-03, 06-12, 13a-13c, 14, 15a, 16, 17, 18a-18c, 19, 20, 21a/21b, 22a/22b, 23a/23b
+  and 24 at b0eb232 ("Imported pinned source baseline"). No commit is made by this task: the
+  owner reviews and applies.
+
+Test-contract commit and expected red result:
+  tests/server/test_playback_routes.py - 20 checks, all running, none skipped. Red before
+  implementation was `ModuleNotFoundError: No module named
+  'tekken_vod_helper.server.playback_routes'`, plus the two route inventories' exact-route-set
+  assertions, which enumerate every registered path; the inventory additions are the only
+  change those two files received, and no existing test was modified. Two of the 20 - the
+  full-stream hold release and the pre-`http.response.start` disconnect hold release - were
+  added in review round 1 (below) to pin the artifact-hold fix.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - server/playback_routes.py: `PlaybackService` (the lane translation: submission with
+    active-job reuse, the registered executor, the in-memory per-grant record behind a lock,
+    the read-side reconciliation against the lane's own row, and the per-run construction of
+    the runtime policy service over the injected probe/runner seams); `_PreparationRecord` and
+    the state vocabulary (`not_prepared`/`queued`/`running`/`ready`/`failed`/`cancelled`);
+    `_ArtifactHold` and `_HeldStreamingResponse` (the artifact hold: a once-releasing cache
+    reference serialized through one service lock, released by the streaming generator's
+    `finally` and, when the body never starts, by a `StreamingResponse` subclass whose
+    `__call__` wraps `super().__call__` in its own `finally`); and `add_playback_routes`,
+    which registers the three routes behind packet 03's `require_session`.
+  - Routes and their answers:
+    `POST /api/v1/playback/prepare` (body `{"grant_id": ...}`) -> 202 `PlaybackStateView` with
+    the job and the state it started from; 404 `grant_not_found`; 409 `job_conflict` naming
+    the active job; 422 `invalid_request` for a malformed body, read by hand after the access
+    checks. A grant whose job is still queued or running is answered with that job and queues
+    nothing; a busy lane is the lane's own conflict.
+    `GET /api/v1/playback/{grant_id}` -> 200 `PlaybackStateView` (the strategy, the
+    explanation, the `playback_url`, the source-time mapping, the job id and the error, or
+    `not_prepared` for a granted file that has never been prepared); 404 `grant_not_found`.
+    `GET`/`HEAD /api/v1/playback/artifacts/{cache_key}` -> 200/206 with packet 06's frozen
+    header set and byte-range behaviour (suffix, clamped ends, `Accept-Ranges: bytes`,
+    `Cache-Control: no-store`, HEAD header parity), 404 `artifact_not_found` for an unknown,
+    unfinalized or malformed key, and 416 `range_not_satisfiable` with
+    `Content-Range: bytes */<total>`.
+  - server/schemas.py: `PlaybackPrepareRequest`, `PlaybackSourceTimeMapping`
+    (`source_start_time`/`artifact_origin`/`is_vfr`) and `PlaybackStateView`, the one shape
+    both the submission and the read answer with.
+  - server/app.py: `ServerSettings` keeps its five frozen dataclass fields and gains three
+    `InitVar` seams beside the rest - `playback_probe`, `playback_runner`,
+    `playback_cache_bytes` - the same pseudo-field rule `export_media`/`export_executor`
+    established. `create_app` builds `PlaybackCache(data_dir / "playback_cache", ...)` (10 GiB
+    default budget), purges incomplete builds at startup, constructs the `PlaybackService`
+    over the lane, the grant policy and the cache, registers its executor inside
+    `create_app` (a route is not the only way a job can run), attaches
+    `add_playback_routes`, and registers `purge_incomplete` as a shutdown cleanup.
+  - tests/server/test_playback_routes.py: 20 checks over a real `create_app` with the probe
+    and the media tool faked through the seams and real tiny temp files - direct playback with
+    zero cache copy and an identity mapping; the MKV remux job lifecycle (202 -> job state and
+    log -> ready with an artifact URL and a non-zero 2.0s/12.5s mapping); the unsupported-codec
+    proxy; the cache hit on a repeat prepare (no second build, the hit in the job's log); the
+    queued and mid-build cancellations through `/api/v1/jobs/{job_id}/cancel`; the full
+    GET/HEAD/206/suffix/416 delivery contract on the artifact route; unknown, unfinalized and
+    malformed key refusals; the streaming hold (active mid-stream, released on close, a
+    double release is a no-op, and eviction refused with `disk_full` while a hold is active
+    and reclaimed once it ends); a full TestClient stream returning the hold to zero; the
+    BLOCKER regression - a response driven with a send that fails on `http.response.start`
+    (the client gone before the body starts, the generator never runs) leaving the hold at
+    zero; the unknown-grant 404s; the session/CSRF/origin/host refusals on all three routes;
+    malformed bodies; the failed build's clean sanitized code; a full redaction sweep of every
+    body, error and log line of a full and a failed run; and the frozen settings/schemas
+    shapes.
+
+Decisions worth recording:
+  1. One grant, one active job. The lane is single-active by construction, so a second
+     prepare for a grant whose job is still queued or running reuses that job instead of
+     queueing a duplicate; the state route reconciles the in-memory record against the lane's
+     row before answering, so a cancellation delivered through the job routes is visible
+     without passing through this service. The lane stays the authority on a job's state.
+  2. A warm prepare queues a fresh job on purpose. The runtime re-probes, so a source that
+     changed - or came to deserve a different strategy - is rebuilt rather than answered from
+     a record that has not looked at the file; on an unchanged source the job is a cache hit
+     (probe and lookup, no build), which is what the repeat-prepare check pins. While that
+     re-prepare runs the state briefly reads queued/running with a null playback_url and the
+     artifact URL returns when it completes; serving the stale ready view through it was
+     considered and set aside, because a changed source must be re-probed and hiding the
+     in-flight job would leave the client polling a job it cannot see. The transient is
+     documented in the `submit` docstring and the module docstring.
+  3. The artifact hold. The streaming answer acquires the cache's active reference before its
+     first existence check and releases it exactly once when the stream ends - however it
+     ends - so LRU eviction can never take a file out from under a player. The release is
+     shared between the streaming generator's `finally` (the earliest correct moment for a
+     stream that runs, and the mid-body-disconnect case) and a `StreamingResponse` subclass
+     whose `__call__` wraps `super().__call__` in a `finally`: Starlette sends
+     `http.response.start` before it iterates the body, so a client gone at that moment - or
+     a task cancelled before the first chunk - leaves the generator never started, and a
+     generator that never starts never runs its `finally`; the wrapper is what makes the
+     release unconditional there, and the hold's once-only flag turns whichever caller gets
+     there second into a no-op. Every acquire and release is serialized through one service
+     lock, because `PlaybackCache`'s hold count is an unlocked read-modify-write and a sync
+     iterator is consumed on a threadpool worker while the acquire ran on the event loop; a
+     lost update would either leak a hold (the key unevictable for the life of the process,
+     and enough of those starving the LRU budget into `disk_full`) or drop one (eviction
+     taking a file that is still streaming). The range parser, the header set, the 416 answer
+     and the chunked reader are packet 06's own helpers, imported rather than copied.
+  4. Nothing this packet answers is a location. The grant id is the only address, the artifact
+     the sha256 cache key; explanations are the runtime's fixed reason text, errors the
+     runtime's sanitized pairs, and every job log line is redacted before it is stored.
+  5. The per-grant `_records` dict grows by one entry per grant ever prepared and is never
+     pruned. For a single-operator desktop process that is bounded by the recordings an
+     operator opens in one run, and the lane's own job store - not this record - is the
+     durable history; a long-lived server would want a cap or a sweep. Noted in the
+     `_PreparationRecord` docstring rather than solved now, since pruning would have to be
+     careful not to evict the record a running job is mirroring into.
+
+Baseline exceptions (unchanged/resolved/new):
+  - Unchanged: `tests/server/test_editor_contract.py` fails at collection on this snapshot -
+    it requires `frontend/src/features/editor/__fixtures__` and the snapshot carries no
+    `frontend/` directory at all. It is not in the check's pinned set and was not touched.
+  - New observation (pre-existing): `tests/server/test_startgg_routes.py::
+    test_no_route_of_this_family_starts_a_thread` is an order-dependent flake - it reproduced
+    1 of 3 full-file runs on the pristine tree with this packet's changes stashed (it
+    snapshots `threading.active_count()` around a route sweep). Not in the check's pinned
+    set; not touched.
+  - The 7 skips in `tests/server/test_frontend_build.py` are environmental
+    (`TVH_FRONTEND_DIST` unset), as they have always been. New: none.
+
+Review round 1 (2026-12-07) - one BLOCKER fixed, four minors addressed:
+  - BLOCKER (fixed): an artifact hold leaked if the client disconnected before the stream
+    body started. `_read_artifact` acquired the hold and handed it to the streaming
+    generator, but Starlette sends `http.response.start` before it iterates the body, so a
+    send that fails there - or a response task cancelled before the first chunk - leaves the
+    generator never started, and a Python generator that is never started never runs its
+    `finally`. The hold was then held for the life of the process, making the key unevictable
+    and, in aggregate, starving the LRU budget into `disk_full`. Fix: `_HeldStreamingResponse`
+    wraps `super().__call__` in a `try/finally` that releases the hold unconditionally, shared
+    with the generator through the hold's once-only flag so a normally-completed stream is not
+    released twice. Two regression tests pin it: a full TestClient stream returns the hold to
+    zero, and a response driven with a send that fails on `http.response.start` (the reviewer's
+    reproduction) leaves `active_count == 0`.
+  - Minor 1 (fixed): the hold count is serialized. `PlaybackCache._holds` is an unlocked
+    read-modify-write and a sync iterator is consumed on a threadpool worker, so the release
+    can race the acquire on the event loop; `_ArtifactHold` now takes every acquire/release
+    through one `PlaybackService._hold_lock`, so a lost update can neither leak a hold nor drop
+    one (letting eviction take a streaming file).
+  - Minor 2 (documented): re-preparing a ready grant queues a fresh job and the state briefly
+    reads queued/running with a null playback_url while the (usually cache-hit) job runs. Kept
+    on purpose - a changed source must be re-probed - and documented in the `submit` and module
+    docstrings and in decision 2 above.
+  - Minor 3 (fixed): this entry no longer claims `playback_routes.py` imports `job_routes'
+    view`; it does not. The import list now names only what the module imports.
+  - Minor 4 (noted): the per-grant `_records` dict grows unboundedly; noted in the
+    `_PreparationRecord` docstring and decision 5 above rather than solved now.
+
+Targeted/affected checks and results:
+  - `python3 _sandbox_checks/fullstack_playback_routes_check.py` - the pinned set
+    (runtime playback/jobs, boot, access, media ranges, export routes, headless imports) plus
+    `tests/server/test_playback_routes.py` (>= 10 passed, 0 skipped) and the scope/line
+    rules. Round-2 run after the hold fix: 909 pinned passed + 20 packet tests passed,
+    `FULLSTACK_PLAYBACK_ROUTES_CHECK_PASSED`.
+  - Wider local sweep: `python3 -m pytest -q tests/server/ --ignore=tests/server/test_editor_contract.py
+    tests/runtime/test_playback.py tests/runtime/test_jobs.py tests/test_headless_imports.py`
+    -> 1632 passed, 7 skipped (the environmental frontend-build skips), 0 failed on the
+    round-2 recorded run; the one intermittent startgg failure above did not reproduce.
+  - The BLOCKER regression test was verified sensitive to the fix: with the response
+    wrapper's release temporarily disabled it fails with `active_count == 1` (the leak the
+    reviewer reproduced), and passes again once the wrapper release is restored.
+
+How to run:
+  `python3 -c "import hashlib;from pathlib import Path;p=Path('_sandbox_checks/fullstack_playback_routes_check.py');b=p.read_bytes();assert hashlib.sha256(b).hexdigest()=='69b44d226f3863cbc57f548035ba7e4fd3c3bec112b6b7057e2fbd917daf8de3';exec(compile(b,str(p),'exec'))"`
+  from the repository root. No network, no FFmpeg, no credentials.
+
+Scope: `tekken_vod_helper/server/{playback_routes,app,schemas}.py`,
+`tests/server/test_playback_routes.py`, the additive route-inventory lines in
+`tests/server/{test_boot,test_access}.py`, and this file. `runtime/playback.py`,
+`runtime/jobs.py`, `runtime/processes.py`, `services/files.py`, `server/export_routes.py`,
+`server/media_routes.py`, the root `app.py`, `models.py` and every other existing test are
+byte-identical.
