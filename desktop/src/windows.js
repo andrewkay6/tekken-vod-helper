@@ -17,6 +17,64 @@ function windowPath(name) {
 }
 
 /**
+ * The main window's size in each of the three modes.
+ *
+ * `frontend/src/windows.ts` owns the same table — it is the frontend's `MODE_SIZES`, and
+ * `test/windows.test.js` reads that file as text and fails when the two disagree — so switching
+ * modes resizes the main window to one opinion of the geometry, wherever the switch came from.
+ * The overlay is the narrow window the proof of concept drew it at; the editor is the roomy one
+ * the shell has always opened at; the upload queue sits between.
+ */
+const MAIN_MODE_SIZES = {
+  live: { width: 920, height: 800 },
+  editor: { width: 1280, height: 820 },
+  upload: { width: 1080, height: 740 },
+};
+
+/** The main window is never resized below this, whatever a mode asks for. */
+const MAIN_WINDOW_MIN_SIZE = { width: 880, height: 620 };
+
+/** One mode's size from the table, or `null` when the mode is not one of the three. */
+function modeSize(mode) {
+  return Object.prototype.hasOwnProperty.call(MAIN_MODE_SIZES, mode)
+    ? MAIN_MODE_SIZES[mode]
+    : null;
+}
+
+/**
+ * Resizes a window to a mode's table size, never below the minimum bounds.
+ *
+ * The clamp is the "without clipping" half: a mode whose size sat below the window's minimum
+ * would be lifted to the minimum rather than handed to the window manager as a size it would
+ * refuse anyway. A window that is not there, or a mode that is not a mode, changes nothing — and
+ * neither does a maximized or full screen window: resizing under the window manager's own
+ * geometry fights it for the size the operator asked for, so the mode's size waits until the
+ * window comes back to a size it owns. A window without the query methods (a bare fake, or a
+ * window the platform does not give) is resized as normal.
+ */
+function resizeToModeSize(window, mode, min = MAIN_WINDOW_MIN_SIZE) {
+  const size = modeSize(mode);
+  if (
+    size === null ||
+    window === null ||
+    window === undefined ||
+    typeof window.setSize !== "function"
+  ) {
+    return { ok: false, reason: "no such mode, or no window to size" };
+  }
+  if (typeof window.isMaximized === "function" && window.isMaximized()) {
+    return { ok: false, reason: "the window is maximized" };
+  }
+  if (typeof window.isFullScreen === "function" && window.isFullScreen()) {
+    return { ok: false, reason: "the window is full screen" };
+  }
+  const width = Math.max(size.width, min.width);
+  const height = Math.max(size.height, min.height);
+  window.setSize(width, height);
+  return { ok: true, width, height };
+}
+
+/**
  * The six dialogs, in the order `windows.ts` lists them.
  *
  * No heading here on purpose: a heading is the page's, drawn inside the window, while the
@@ -176,9 +234,13 @@ function createWindowManager(options = {}) {
 }
 
 module.exports = {
+  MAIN_MODE_SIZES,
+  MAIN_WINDOW_MIN_SIZE,
   SECONDARY_WINDOWS,
   WINDOW_PREFIX,
   createWindowManager,
+  modeSize,
+  resizeToModeSize,
   windowEntry,
   windowForPath,
   windowNames,

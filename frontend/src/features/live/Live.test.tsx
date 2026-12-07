@@ -658,6 +658,89 @@ describe("the legacy layout", () => {
   });
 });
 
+describe("the shell's View menu toggle", () => {
+  /**
+   * A bridge that holds the page's listener the way the shell's channel does, so a check can
+   * fire the menu's toggle at the screen and watch what the screen reports back.
+   */
+  function bridge() {
+    const listeners = new Set<(shown: boolean) => void>();
+    const setAdvancedData = vi.fn();
+    window.tvhDesktop = {
+      openWindow: vi.fn(),
+      onToggleAdvancedData: vi.fn((callback: (shown: boolean) => void) => {
+        listeners.add(callback);
+        return () => listeners.delete(callback);
+      }),
+      setAdvancedData,
+    };
+    return {
+      listeners,
+      setAdvancedData,
+      fromMenu: (shown: boolean) => {
+        act(() => {
+          for (const listener of [...listeners]) {
+            listener(shown);
+          }
+        });
+      },
+    };
+  }
+
+  function technical(): HTMLDetailsElement {
+    return document.querySelector("details.live__technical") as HTMLDetailsElement;
+  }
+
+  it("opens and closes Technical Settings when the menu toggles it", async () => {
+    const shell = bridge();
+    await ready(new TestLiveServer());
+    expect(technical().open).toBe(false);
+
+    shell.fromMenu(true);
+    expect(technical().open).toBe(true);
+
+    shell.fromMenu(false);
+    expect(technical().open).toBe(false);
+  });
+
+  it("reports the disclosure back to the shell when the operator toggles it", async () => {
+    const user = userEvent.setup();
+    const shell = bridge();
+    await ready(new TestLiveServer());
+
+    // A fresh load tells the shell the section is collapsed, so the checkbox tells the truth.
+    expect(shell.setAdvancedData).toHaveBeenCalledWith(false);
+
+    await user.click(screen.getByText("Technical Settings"));
+    expect(technical().open).toBe(true);
+    expect(shell.setAdvancedData).toHaveBeenLastCalledWith(true);
+
+    await user.click(screen.getByText("Technical Settings"));
+    expect(technical().open).toBe(false);
+    expect(shell.setAdvancedData).toHaveBeenLastCalledWith(false);
+  });
+
+  it("does not echo a menu-driven change back to the shell", async () => {
+    const shell = bridge();
+    await ready(new TestLiveServer());
+    shell.setAdvancedData.mockClear();
+
+    shell.fromMenu(true);
+    expect(technical().open).toBe(true);
+    expect(shell.setAdvancedData).not.toHaveBeenCalled();
+  });
+
+  it("keeps the disclosure working with no shell to report to", async () => {
+    const user = userEvent.setup();
+    await ready(new TestLiveServer());
+
+    await user.click(screen.getByText("Technical Settings"));
+    expect(technical().open).toBe(true);
+    await user.click(screen.getByText("Technical Settings"));
+    expect(technical().open).toBe(false);
+  });
+});
+
 describe("the listener", () => {
   it("starts the listener at the revision this screen read", async () => {
     const server = await ready(new TestLiveServer());

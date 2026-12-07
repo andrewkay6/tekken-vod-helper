@@ -38,7 +38,7 @@ import {
 
 import { ApiClient, ApiError } from "../../api/client";
 import { ErrorNotice } from "../../ErrorNotice";
-import { openWindow } from "../../windows";
+import { onOpenVideo, openWindow } from "../../windows";
 import { BoundaryReview } from "../detection/BoundaryReview";
 import { type DetectionApi, HttpDetectionApi } from "../detection/api";
 import { Export, type ExportMode } from "../export/Export";
@@ -882,12 +882,20 @@ export function Editor({ api, createVideoAdapter, detectionApi, exportApi }: Edi
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
+  /**
+   * Opens one of the picker's forms, with a path already in it when there is one to put.
+   *
+   * The shell's File → Open Video… picker hands a chosen path to `openPickedFile` below, which
+   * opens this same form with that path in the box: the grant route names a shared folder and a
+   * path under it, so the pick is a head start on the path, not a grant of its own — the
+   * operator confirms the folder, and the existing submit is the only thing that writes.
+   */
   const openPicker = useCallback(
-    async (kind: PickerKind) => {
+    async (kind: PickerKind, initialPath = "") => {
       setPicker(kind);
       setActionError(null);
       setNotice(null);
-      setPath("");
+      setPath(initialPath);
       try {
         const list = await api.roots();
         setRoots(list);
@@ -905,6 +913,28 @@ export function Editor({ api, createVideoAdapter, detectionApi, exportApi }: Edi
     setPicker(null);
     setPath("");
   }, []);
+
+  /**
+   * The shell's File → Open Video… hands a chosen path here.
+   *
+   * A project file opens through the project form and anything else through the video form. The
+   * pick is an absolute path, and the grant route names a shared folder plus a path *under* it —
+   * it refuses an absolute path outright — so what goes in the box is the picked file's name,
+   * which is the whole path when the file sits directly under a shared folder and the head start
+   * it is when it does not. The notice says what to do with it; the existing submit is the only
+   * thing that grants. With no shell there is no message, and the picker stays as it was.
+   */
+  useEffect(() => {
+    const stop = onOpenVideo((filePath) => {
+      const kind = filePath.toLowerCase().endsWith(".tvh.json") ? "project" : "video";
+      const name = filePath.split(/[\\/]/).pop() ?? filePath;
+      void openPicker(kind, name);
+      setNotice(
+        `The desktop picker chose ${name}. The app grants a file by a path under one of its shared folders, so check the folder and the name, then open it.`,
+      );
+    });
+    return stop ?? undefined;
+  }, [openPicker]);
 
   const submitPicker = useCallback(
     async (event: FormEvent) => {

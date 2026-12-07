@@ -72,6 +72,40 @@ export const DESKTOP_WINDOWS: readonly DesktopWindow[] = [
 /** The address bar's prefix for a secondary window. */
 export const WINDOW_PREFIX = "/window/";
 
+/** The three main-window modes, keyed the way the shell's Mode menu knows them. */
+export type ModeKey = "live" | "editor" | "upload";
+
+/** One main-window size: what the shell makes the main window when this mode is showing. */
+export interface ModeSize {
+  width: number;
+  height: number;
+}
+
+/**
+ * The main window's size in each mode — the table the shell mirrors.
+ *
+ * The overlay is the narrow window the proof of concept drew it at, the editor is the roomy one
+ * the shell has always opened at, and the upload queue sits between. `desktop/src/windows.js`
+ * carries the same numbers and `desktop/test/windows.test.js` reads this file as text and fails
+ * when the two disagree, so switching modes resizes the main window to one opinion of the
+ * geometry whether the switch came from the shell's menu or from a message this page sent.
+ *
+ * The literal's format is part of the contract: the parity check parses this object as text, so
+ * keep one mode per line in `name: { width: N, height: M }` shape.
+ */
+export const MODE_SIZES: Readonly<Record<ModeKey, ModeSize>> = {
+  live: { width: 920, height: 800 },
+  editor: { width: 1280, height: 820 },
+  upload: { width: 1080, height: 740 },
+};
+
+/** One mode's size, or `undefined` when the mode is not one of the three. */
+export function modeSize(mode: string): ModeSize | undefined {
+  return Object.prototype.hasOwnProperty.call(MODE_SIZES, mode)
+    ? MODE_SIZES[mode as ModeKey]
+    : undefined;
+}
+
 /** One window by name, or `undefined` when the shell does not know that window. */
 export function desktopWindow(name: string): DesktopWindow | undefined {
   return DESKTOP_WINDOWS.find((entry) => entry.name === name);
@@ -90,9 +124,25 @@ export function windowForPath(path: string): DesktopWindow | undefined {
   return desktopWindow(path.slice(WINDOW_PREFIX.length).replace(/\/$/, ""));
 }
 
-/** What the Electron preload bridge will offer a page; only opening a window is ours to ask. */
+/** What the Electron preload bridge offers a page.
+
+  Every method after `openWindow` is optional: a shell built before a message existed simply
+  does not carry it, and each helper below checks for the method before asking. A page never
+  reaches Electron directly — the bridge is `window.tvhDesktop` and nothing else.
+*/
 export interface TvhDesktopBridge {
+  /** Asks the shell for one of the table's secondary windows. */
   openWindow(name: string, query?: Record<string, string>): void;
+  /** Asks the shell to close this window; only a secondary window's own page may. */
+  closeWindow?(): void;
+  /** Listens for a path the shell's File → Open Video… picker chose; returns the unsubscribe. */
+  onOpenVideo?(callback: (filePath: string) => void): () => void;
+  /** Listens for the View menu's advanced-data toggle; returns the unsubscribe. */
+  onToggleAdvancedData?(callback: (shown: boolean) => void): () => void;
+  /** Tells the shell where this page's advanced-data disclosure stands. */
+  setAdvancedData?(shown: boolean): void;
+  /** Asks the shell to size the main window for a mode, from the `MODE_SIZES` table. */
+  setModeSize?(mode: ModeKey): void;
 }
 
 declare global {
@@ -124,4 +174,81 @@ export function openWindow(name: string, query?: Record<string, string>): void {
   const path = suffix === "" ? windowPath(entry.name) : `${windowPath(entry.name)}?${suffix}`;
   const features = `width=${entry.width},height=${entry.height}`;
   window.open(path, entry.name, features);
+}
+
+/**
+ * Closes the window this page is in, asking the shell when there is one to ask.
+ *
+ * A secondary window in the shell closes its own native window through the bridge; a browser
+ * tab falls back to `window.close()`, which only works for a window a script opened — the same
+ * limitation the rest of the browser fallback lives with.
+ */
+export function closeCurrentWindow(): void {
+  const desktop = window.tvhDesktop;
+  if (desktop !== undefined && typeof desktop.closeWindow === "function") {
+    desktop.closeWindow();
+    return;
+  }
+  window.close();
+}
+
+/**
+ * Tells the shell where the page's advanced-data disclosure stands.
+ *
+ * The View menu's checkbox and Overlay Control's Technical Settings section are one state, and
+ * the page is its source: every change this page makes is reported, so the checkbox tells the
+ * truth about what the operator is looking at. In a browser there is no menu to tell.
+ */
+export function setAdvancedData(shown: boolean): void {
+  const desktop = window.tvhDesktop;
+  if (desktop !== undefined && typeof desktop.setAdvancedData === "function") {
+    desktop.setAdvancedData(shown);
+  }
+}
+
+/**
+ * Listens for the View menu's advanced-data toggle, when the shell carries one.
+ *
+ * Returns the unsubscribe, or `null` when there is no shell to listen to — the caller's effect
+ * can hand either straight back as its cleanup.
+ */
+export function onToggleAdvancedData(callback: (shown: boolean) => void): (() => void) | null {
+  const desktop = window.tvhDesktop;
+  if (desktop === undefined || typeof desktop.onToggleAdvancedData !== "function") {
+    return null;
+  }
+  return desktop.onToggleAdvancedData(callback);
+}
+
+/**
+ * Listens for a path the shell's File → Open Video… picker chose, when the shell has one.
+ *
+ * Returns the unsubscribe, or `null` when there is no shell to listen to. The path is the
+ * shell's to pick and the page's to open: what arrives here has already been through the
+ * shell's own picker and its own bounds check.
+ *
+ * Subscribing also tells the shell the page is listening, so a pick that landed while this
+ * window was still loading — its Editor not yet mounted, its screen not yet subscribed — is
+ * delivered the moment this call registers, not lost to the load event that fired first.
+ */
+export function onOpenVideo(callback: (filePath: string) => void): (() => void) | null {
+  const desktop = window.tvhDesktop;
+  if (desktop === undefined || typeof desktop.onOpenVideo !== "function") {
+    return null;
+  }
+  return desktop.onOpenVideo(callback);
+}
+
+/**
+ * Asks the shell to size the main window for a mode.
+ *
+ * The shell resizes on every mode change it sees anyway; this is the page's way to ask for the
+ * same geometry when the page made the change itself. A browser has no window to size, and the
+ * call asks for nothing there.
+ */
+export function setModeSize(mode: ModeKey): void {
+  const desktop = window.tvhDesktop;
+  if (desktop !== undefined && typeof desktop.setModeSize === "function") {
+    desktop.setModeSize(mode);
+  }
 }

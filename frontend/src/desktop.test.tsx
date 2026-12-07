@@ -17,7 +17,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App, type AppApiClient } from "./App";
 import { type Capabilities, type Health, type Session } from "./api/client";
-import { DESKTOP_WINDOWS, desktopWindow, openWindow, windowPath } from "./windows";
+import {
+  DESKTOP_WINDOWS,
+  MODE_SIZES,
+  desktopWindow,
+  modeSize,
+  onOpenVideo,
+  onToggleAdvancedData,
+  openWindow,
+  setAdvancedData,
+  setModeSize,
+  windowPath,
+} from "./windows";
 
 const HEALTH: Health = {
   status: "ok",
@@ -308,5 +319,134 @@ describe("the no-caption rule", () => {
     await screen.findByRole("heading", { name: "Upload Manager", level: 2 });
 
     expect(decorativeFurniture(document.body)).toHaveLength(0);
+  });
+});
+
+describe("the shell's close-window message", () => {
+  const realClose = window.close;
+
+  afterEach(() => {
+    window.close = realClose;
+  });
+
+  it("gives the character picker a Close button that asks the shell to close its own window", async () => {
+    const user = userEvent.setup();
+    const closeWindow = vi.fn();
+    window.tvhDesktop = { openWindow: vi.fn(), closeWindow };
+    window.history.replaceState(null, "", windowPath("character-picker"));
+    render(<App client={readyClient()} />);
+
+    await screen.findByRole("heading", { name: "Choose Character", level: 1 });
+    await user.click(screen.getByRole("button", { name: "Close" }));
+
+    // The message carries no name: the shell works out which window the sender is.
+    expect(closeWindow).toHaveBeenCalledTimes(1);
+    expect(closeWindow).toHaveBeenCalledWith();
+  });
+
+  it("closes its own browser window when there is no shell to ask", async () => {
+    const user = userEvent.setup();
+    const close = vi.fn();
+    window.close = close;
+    window.history.replaceState(null, "", windowPath("character-picker"));
+    render(<App client={readyClient()} />);
+
+    await screen.findByRole("heading", { name: "Choose Character", level: 1 });
+    await user.click(screen.getByRole("button", { name: "Close" }));
+
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("draws the Close button on the character picker alone, and never in the main window", async () => {
+    for (const entry of WINDOW_TABLE) {
+      if (entry.name === "character-picker") {
+        continue;
+      }
+      window.history.replaceState(null, "", windowPath(entry.name));
+      const { unmount } = render(<App client={readyClient()} />);
+      await screen.findByRole("heading", { name: entry.heading, level: 1 });
+      expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+      unmount();
+    }
+
+    window.history.replaceState(null, "", "/editor");
+    const { unmount } = render(<App client={readyClient()} />);
+    await screen.findByRole("heading", { name: "VOD Editor", level: 2 });
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    unmount();
+  });
+});
+
+describe("the shell's per-mode window sizes", () => {
+  it("holds the three modes, each with a size the shell can mirror", () => {
+    expect(Object.keys(MODE_SIZES)).toEqual(["live", "editor", "upload"]);
+    for (const size of Object.values(MODE_SIZES)) {
+      expect(size.width).toBeGreaterThan(0);
+      expect(size.height).toBeGreaterThan(0);
+    }
+    // The overlay is the narrow window, the editor the roomy one, the queue between.
+    expect(modeSize("live")!.width).toBeLessThan(modeSize("editor")!.width);
+    expect(modeSize("upload")!.width).toBeLessThan(modeSize("editor")!.width);
+    expect(modeSize("nowhere")).toBeUndefined();
+  });
+
+  it("asks the bridge for the size, and asks nothing in a browser", () => {
+    const setModeSizeBridge = vi.fn();
+    window.tvhDesktop = { openWindow: vi.fn(), setModeSize: setModeSizeBridge };
+
+    setModeSize("editor");
+    expect(setModeSizeBridge).toHaveBeenCalledWith("editor");
+
+    delete window.tvhDesktop;
+    expect(() => setModeSize("live")).not.toThrow();
+  });
+});
+
+describe("the shell's open-video and advanced-data listeners", () => {
+  it("hands back the shell's unsubscribe, and null when there is no shell", () => {
+    const videoListener = vi.fn();
+    const advancedListener = vi.fn();
+    const unsubscribes: Array<() => void> = [];
+    const onOpenVideoBridge = vi.fn(() => {
+      const stop = () => {};
+      unsubscribes.push(stop);
+      return stop;
+    });
+    const onToggleAdvancedDataBridge = vi.fn(() => {
+      const stop = () => {};
+      unsubscribes.push(stop);
+      return stop;
+    });
+    window.tvhDesktop = {
+      openWindow: vi.fn(),
+      onOpenVideo: onOpenVideoBridge,
+      onToggleAdvancedData: onToggleAdvancedDataBridge,
+    };
+
+    const stopOne = onOpenVideo(videoListener);
+    const stopTwo = onToggleAdvancedData(advancedListener);
+    expect(onOpenVideoBridge).toHaveBeenCalledWith(videoListener);
+    expect(onToggleAdvancedDataBridge).toHaveBeenCalledWith(advancedListener);
+    expect(stopOne).not.toBeNull();
+    expect(stopTwo).not.toBeNull();
+    stopOne!();
+    stopTwo!();
+    expect(unsubscribes).toHaveLength(2);
+
+    delete window.tvhDesktop;
+    expect(onOpenVideo(videoListener)).toBeNull();
+    expect(onToggleAdvancedData(advancedListener)).toBeNull();
+  });
+
+  it("reports the advanced-data state to the bridge, and to nobody in a browser", () => {
+    const setAdvancedDataBridge = vi.fn();
+    window.tvhDesktop = { openWindow: vi.fn(), setAdvancedData: setAdvancedDataBridge };
+
+    setAdvancedData(true);
+    setAdvancedData(false);
+    expect(setAdvancedDataBridge.mock.calls).toEqual([[true], [false]]);
+
+    delete window.tvhDesktop;
+    expect(() => setAdvancedData(true)).not.toThrow();
   });
 });

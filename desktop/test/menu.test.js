@@ -31,8 +31,14 @@ function item(template, menuLabel, itemLabel) {
   return menu(template, menuLabel).submenu.find((entry) => entry.label === itemLabel);
 }
 
-test("the menu bar is File, Mode, Tools and Help, in that order", () => {
-  assert.deepEqual(buildMenuTemplate(actions()).map((entry) => entry.label), ["File", "Mode", "Tools", "Help"]);
+test("the menu bar is File, Mode, View, Tools and Help, in that order", () => {
+  assert.deepEqual(buildMenuTemplate(actions()).map((entry) => entry.label), [
+    "File",
+    "Mode",
+    "View",
+    "Tools",
+    "Help",
+  ]);
 });
 
 test("File holds Open Video and Quit", () => {
@@ -84,6 +90,42 @@ test("choosing a mode asks for that mode", () => {
   }
 });
 
+test("View holds the Show Advanced Data checkbox, as the legacy Tk app's View menu does", () => {
+  const template = buildMenuTemplate(actions());
+  const view = menu(template, "View");
+  assert.ok(view, "the View menu is missing");
+  assert.equal(view.submenu.length, 1);
+  const checkbox = view.submenu[0];
+  assert.equal(checkbox.label, "Show Advanced Data");
+  assert.equal(checkbox.type, "checkbox");
+});
+
+test("the checkbox is ticked only when advanced data is showing", () => {
+  assert.equal(item(buildMenuTemplate(actions()), "View", "Show Advanced Data").checked, false);
+  assert.equal(
+    item(buildMenuTemplate({ ...actions(), advancedData: true }), "View", "Show Advanced Data").checked,
+    true,
+  );
+});
+
+test("toggling the checkbox asks the shell for the other state", () => {
+  const { log } = actions();
+  const checkbox = item(
+    buildMenuTemplate({ ...actions(log), toggleAdvancedData: () => log.push(["toggleAdvancedData"]) }),
+    "View",
+    "Show Advanced Data",
+  );
+  assert.equal(checkbox.enabled, true);
+  checkbox.click();
+  assert.deepEqual(log, [["toggleAdvancedData"]]);
+});
+
+test("Show Advanced Data is grey when no shell can carry the state", () => {
+  const checkbox = item(buildMenuTemplate(actions()), "View", "Show Advanced Data");
+  assert.equal(checkbox.enabled, false);
+  assert.doesNotThrow(() => checkbox.click());
+});
+
 test("a route is a mode, and nothing else is", () => {
   assert.deepEqual(MODES.map((mode) => modeForPath(mode.route)), ["live", "editor", "upload"]);
   for (const path of ["/", "/window/settings", "/export", "/detection", "", null, undefined]) {
@@ -127,7 +169,7 @@ test("Help holds the codec report, DevTools and About", () => {
 
 test("a menu built with nothing wired still builds, and its clicks do no harm", () => {
   const template = buildMenuTemplate();
-  assert.equal(template.length, 4);
+  assert.equal(template.length, 5);
   for (const top of template) {
     for (const entry of top.submenu) {
       if (typeof entry.click === "function") {

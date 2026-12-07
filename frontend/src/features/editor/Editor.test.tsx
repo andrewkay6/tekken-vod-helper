@@ -1076,6 +1076,84 @@ describe("opening files", () => {
   });
 });
 
+describe("the shell's File → Open Video…", () => {
+  afterEach(() => {
+    delete window.tvhDesktop;
+  });
+
+  /** A bridge that holds the Editor's listener, so a check can deliver a picked path. */
+  function bridge() {
+    let deliver: ((filePath: string) => void) | undefined;
+    window.tvhDesktop = {
+      openWindow: vi.fn(),
+      onOpenVideo: vi.fn((callback: (filePath: string) => void) => {
+        deliver = callback;
+        return () => {
+          deliver = undefined;
+        };
+      }),
+    };
+    return {
+      deliver: (filePath: string) => {
+        act(() => {
+          deliver?.(filePath);
+        });
+      },
+    };
+  }
+
+  it("prefills the video picker with the picked file's name, and the grant follows it", async () => {
+    const user = userEvent.setup();
+    const shell = bridge();
+    const server = new TestServer({ files: { "fightnight.mkv": "video" } });
+    await ready(server);
+
+    shell.deliver("/exports/vods/fightnight.mkv");
+
+    // The pick is an absolute path and the grant route refuses those, so the box gets the file's
+    // name — the whole path when the file sits directly under a shared folder.
+    const picker = await screen.findByLabelText("Path to the video file");
+    expect((picker as HTMLInputElement).value).toBe("fightnight.mkv");
+    expect(screen.getByText(/The desktop picker chose fightnight\.mkv/)).toBeTruthy();
+    expect(screen.getByText(/path under one of its shared folders/)).toBeTruthy();
+
+    // The existing submit is the only thing that grants: the shared folder and the path the
+    // operator confirms, exactly as the control in the Project card sends it.
+    await user.click(screen.getByRole("button", { name: "Play file" }));
+
+    await waitFor(() => expect(sent(server, "/files/grants")).toHaveLength(1));
+    expect(sent(server, "/files/grants")[0].body).toEqual({
+      root_id: "root-vault",
+      path: "fightnight.mkv",
+    });
+  });
+
+  it("prefills the project picker with the picked project's name", async () => {
+    const shell = bridge();
+    const server = new TestServer({
+      rows: [],
+      hasSourcePath: false,
+      files: { "project.tvh.json": "project" },
+    });
+    mountServer(server);
+    await screen.findByRole("table");
+
+    shell.deliver("/exports/vods/project.tvh.json");
+
+    const picker = await screen.findByLabelText("Path to the project file");
+    expect((picker as HTMLInputElement).value).toBe("project.tvh.json");
+    expect(screen.getByRole("heading", { name: "Open a project", level: 4 })).toBeTruthy();
+  });
+
+  it("stays exactly as it was when there is no shell to pick for it", async () => {
+    const server = new TestServer();
+    await ready(server);
+
+    expect(screen.queryByLabelText("Path to the video file")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Play file" })).toBeNull();
+  });
+});
+
 // --------------------------------------------------------------------- commands
 
 describe("timeline commands", () => {

@@ -13,6 +13,7 @@ import type { LiveApi } from "./features/live/api";
 import { Uploads } from "./features/uploads/Uploads";
 import type { UploadsApi } from "./features/uploads/api";
 import { MatchYouTubeVideoWindow } from "./features/uploads/MatchYouTubeVideoWindow";
+import { WindowCloseButton } from "./features/secondary/WindowCloseButton";
 import { CharacterPickerWindow } from "./features/windows/CharacterPickerWindow";
 import { MatchJsonWindow } from "./features/windows/MatchJsonWindow";
 import { RecoverProjectWindow } from "./features/windows/RecoverProjectWindow";
@@ -485,15 +486,28 @@ function DesktopWindowPage({
       <BracketPicker api={bracketApi} />
     ) : null;
   const screen = picker ?? renderWindow(entry.name, windowsApi, uploadsApi);
+  // The character picker is the one window that grew a close affordance of its own: the shell's
+  // `closeWindow` bridge message lets a secondary window ask its own window to close, and the
+  // frame draws the button that sends it. The other five are still the title bar's business.
+  const closeable = entry.name === "character-picker";
   return (
     <main
       className={picker === null ? "window" : "window window--picker"}
       id="tvh-main"
       tabIndex={-1}
     >
-      <h1 className="window__heading" tabIndex={-1}>
-        {entry.heading}
-      </h1>
+      {closeable ? (
+        <div className="window__head">
+          <h1 className="window__heading" tabIndex={-1}>
+            {entry.heading}
+          </h1>
+          <WindowCloseButton />
+        </div>
+      ) : (
+        <h1 className="window__heading" tabIndex={-1}>
+          {entry.heading}
+        </h1>
+      )}
       {screen ?? <p className="window__body">{NOT_AVAILABLE}</p>}
     </main>
   );

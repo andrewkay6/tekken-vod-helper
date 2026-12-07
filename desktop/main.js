@@ -14,13 +14,34 @@
 const path = require("node:path");
 const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require("electron");
 
-const { OPEN_WINDOW_CHANNEL } = require("./src/channels");
+const {
+  ADVANCED_DATA_CHANNEL,
+  CLOSE_WINDOW_CHANNEL,
+  MODE_SIZE_CHANNEL,
+  OPEN_VIDEO_CHANNEL,
+  OPEN_WINDOW_CHANNEL,
+} = require("./src/channels");
 const backend = require("./src/backend");
 const diagnostics = require("./src/diagnostics");
-const { registerOpenWindowIpc } = require("./src/ipc");
+const {
+  OPEN_VIDEO_DIALOG_FILTERS,
+  registerAdvancedDataIpc,
+  registerCloseWindowIpc,
+  registerModeSizeIpc,
+  registerOpenVideoReadyIpc,
+  registerOpenWindowIpc,
+  validateOpenVideoPath,
+} = require("./src/ipc");
 const { MODES, buildMenuTemplate, modeForPath } = require("./src/menu");
 const { createNavigationGuard, isSameOrigin } = require("./src/navigation");
-const { createWindowManager, windowEntry, windowForPath } = require("./src/windows");
+const {
+  MAIN_WINDOW_MIN_SIZE,
+  createWindowManager,
+  modeSize,
+  resizeToModeSize,
+  windowEntry,
+  windowForPath,
+} = require("./src/windows");
 
 const APP_TITLE = "KWTekken VOD Helper";
 const PRELOAD = path.join(__dirname, "preload.js");
@@ -34,6 +55,10 @@ let backendInfo = null;
 let mainWindow = null;
 let currentMode = DEFAULT_MODE;
 let quitting = false;
+/** Where the View menu's checkbox stands; Overlay Control's disclosure mirrors it. */
+let advancedDataShown = false;
+/** A path the picker chose while the window still had to move to the Editor first. */
+let pendingOpenVideo = null;
 
 function log(message) {
   console.log(`[tvh-desktop] ${message}`);
@@ -86,6 +111,9 @@ function showMenu() {
         errorLog(`menu: ${result.error}`);
       }
     },
+    openVideo: openVideoPicker,
+    advancedData: advancedDataShown,
+    toggleAdvancedData: () => setAdvancedDataFromMenu(!advancedDataShown),
     quit: () => app.quit(),
     showCodecSupport,
     toggleDevTools,
@@ -101,7 +129,71 @@ function setMode(mode) {
   }
   currentMode = mode;
   showMenu();
+  // The mode owns the main window's size: `frontend/src/windows.ts` is the table, and every
+  // switch — the menu, a navigation the page made itself, or a `setModeSize` message — lands
+  // on the same geometry.
+  resizeToModeSize(mainWindow, mode);
   mainWindow.loadURL(base() + route);
+}
+
+/** The View menu's checkbox: the shell's half of the advanced-data state, pushed to the page. */
+function setAdvancedDataFromMenu(shown) {
+  advancedDataShown = shown;
+  showMenu();
+  mainWindow?.webContents.send(ADVANCED_DATA_CHANNEL, shown);
+}
+
+/**
+ * File → Open Video…: the native picker, and the path it chose.
+ *
+ * The Editor is the window a video is opened in, so a pick made anywhere else first moves the
+ * main window there. The path is held until the page says it is listening — the Editor's
+ * subscription signals ready, and the shell then flushes the held pick — because the load event
+ * fires before React's screens mount, and a path sent at load time would arrive before anyone
+ * is subscribed to hear it. The shell does nothing else with the file: opening it is the page's
+ * grant flow, and the shell's rule is that it owns windows, menus, dialogs and the backend's
+ * life — nothing more.
+ */
+async function openVideoPicker() {
+  if (!mainWindow) {
+    return;
+  }
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    title: "Open Video",
+    buttonLabel: "Open",
+    properties: ["openFile"],
+    filters: OPEN_VIDEO_DIALOG_FILTERS,
+  });
+  if (canceled || filePaths.length === 0) {
+    return;
+  }
+  const picked = validateOpenVideoPath(filePaths[0]);
+  if (!picked.ok) {
+    errorLog(`menu: ${picked.error}`);
+    return;
+  }
+  pendingOpenVideo = picked.path;
+  if (modeForPath(pathnameOf(mainWindow.webContents.getURL())) === "editor") {
+    // The Editor is already on screen and subscribed, so the pick can go straight down; a page
+    // that was not listening gets the same delivery from the ready signal it sends on mounting.
+    flushPendingOpenVideo();
+    return;
+  }
+  setMode("editor");
+}
+
+/** Hands the held pick to the main window, once; a later ready signal finds nothing to send. */
+function flushPendingOpenVideo() {
+  if (pendingOpenVideo === null || mainWindow === null) {
+    return;
+  }
+  const filePath = pendingOpenVideo;
+  pendingOpenVideo = null;
+  sendOpenVideo(filePath);
+}
+
+function sendOpenVideo(filePath) {
+  mainWindow?.webContents.send(OPEN_VIDEO_CHANNEL, filePath);
 }
 
 async function showCodecSupport() {
@@ -139,8 +231,14 @@ async function showAbout() {
 // ---- windows ------------------------------------------------------------------
 
 function createMainWindow(bootstrapUrl) {
+  // The app opens in Overlay Control, so it opens at Overlay Control's size — the mode table
+  // in `src/windows.js` is the one opinion of the geometry, from the first paint onward.
+  const initialSize = modeSize(DEFAULT_MODE) ?? MAIN_WINDOW_SIZE;
   mainWindow = new BrowserWindow({
-    ...MAIN_WINDOW_SIZE,
+    width: initialSize.width,
+    height: initialSize.height,
+    minWidth: MAIN_WINDOW_MIN_SIZE.width,
+    minHeight: MAIN_WINDOW_MIN_SIZE.height,
     title: APP_TITLE,
     icon: path.join(__dirname, "icon.png"),
     show: false,
@@ -170,12 +268,18 @@ function createMainWindow(bootstrapUrl) {
       setMode(DEFAULT_MODE);
     }
   });
+  // No pending-pick flush here on purpose: the load event fires before React's screens mount,
+  // so a path sent at this moment would arrive before the Editor subscribes to it. The Editor's
+  // subscription signals ready (see `registerOpenVideoReadyIpc` below), and that signal — not
+  // the load — is what releases a held pick.
   for (const event of ["did-navigate", "did-navigate-in-page"]) {
     mainWindow.webContents.on(event, (_changed, url) => {
       const mode = modeForPath(pathnameOf(url));
       if (mode !== null && mode !== currentMode) {
         currentMode = mode;
         showMenu();
+        // A navigation the page made itself still lands on the mode's geometry.
+        resizeToModeSize(mainWindow, mode);
       }
     });
   }
@@ -272,6 +376,52 @@ if (!app.requestSingleInstanceLock()) {
       isKnownWindow: (name) => windowEntry(name) !== undefined,
       isTrustedSender: (url) => isSameOrigin(url, base()),
       openWindow: (name, query) => windows.open(name, query),
+      log,
+    });
+    // A secondary window asking to close itself: the name is the shell's to find, from the
+    // sender's own webContents, and the main window is never the answer.
+    registerCloseWindowIpc({
+      ipcMain,
+      channel: CLOSE_WINDOW_CHANNEL,
+      isTrustedSender: (url) => isSameOrigin(url, base()),
+      findWindow: (contents) =>
+        windows.names().find((name) => windows.current(name)?.webContents === contents) ?? null,
+      closeWindow: (name) => windows.close(name),
+      log,
+    });
+    // The page reporting where its Technical Settings disclosure stands moves the checkbox,
+    // and nothing goes back: the page is the source of this change, not its destination.
+    registerAdvancedDataIpc({
+      ipcMain,
+      channel: ADVANCED_DATA_CHANNEL,
+      isTrustedSender: (url) => isSameOrigin(url, base()),
+      setAdvancedData: (shown) => {
+        advancedDataShown = shown;
+        showMenu();
+      },
+      log,
+    });
+    // A page asking for a mode's geometry: the same table the menu and the navigations use.
+    registerModeSizeIpc({
+      ipcMain,
+      channel: MODE_SIZE_CHANNEL,
+      isTrustedSender: (url) => isSameOrigin(url, base()),
+      modes: MODES.map((entry) => entry.key),
+      resize: (mode) => resizeToModeSize(mainWindow, mode),
+      log,
+    });
+    // The Editor saying it is listening releases a pick the shell held for a page that was
+    // still loading. Only the main window hosts the Editor, the channel's one consumer, so a
+    // signal from any other window is heard but not answered with a path it could not show.
+    registerOpenVideoReadyIpc({
+      ipcMain,
+      channel: OPEN_VIDEO_CHANNEL,
+      isTrustedSender: (url) => isSameOrigin(url, base()),
+      onReady: (sender) => {
+        if (sender === mainWindow?.webContents) {
+          flushPendingOpenVideo();
+        }
+      },
       log,
     });
     showMenu();

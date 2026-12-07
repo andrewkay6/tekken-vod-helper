@@ -75,6 +75,9 @@ class FakeWindow extends EventEmitter {
     this.shown = 0;
     this.closedCount = 0;
     this.destroyedState = false;
+    this.resizeCalls = [];
+    this.maximized = false;
+    this.fullScreen = false;
     this.currentTitle = options.title ?? "";
   }
 
@@ -98,6 +101,18 @@ class FakeWindow extends EventEmitter {
 
   show() {
     this.shown += 1;
+  }
+
+  setSize(width, height) {
+    this.resizeCalls.push([width, height]);
+  }
+
+  isMaximized() {
+    return this.maximized;
+  }
+
+  isFullScreen() {
+    return this.fullScreen;
   }
 
   isMinimized() {
@@ -202,6 +217,34 @@ function frontendWindows() {
   return readWindowTableFrom(path.join(REPO, "frontend", "src", "windows.ts"));
 }
 
+/**
+ * Reads the frontend's `MODE_SIZES` literal out of `frontend/src/windows.ts` as text.
+ *
+ * The same parity rule as the window table applies to the per-mode main window sizes: the
+ * frontend's table is the source of truth, the shell mirrors it, and this parse is what fails
+ * when the two disagree. The table's format is part of the contract — one mode per line, in
+ * `name: { width: N, height: M }` shape — because a check that reads text needs text to read.
+ */
+function parseModeSizes(source) {
+  const declaration = /MODE_SIZES[^=]*=\s*\{([\s\S]*?)\}\s*;/.exec(source);
+  if (declaration === null) {
+    throw new Error("MODE_SIZES was not found in the frontend's window table");
+  }
+  const entries = [
+    ...declaration[1].matchAll(/([A-Za-z][\w$]*):\s*\{\s*width:\s*(\d+),\s*height:\s*(\d+)\s*\}/g),
+  ];
+  if (entries.length === 0) {
+    throw new Error("the frontend's MODE_SIZES holds no modes this parser can read");
+  }
+  return Object.fromEntries(
+    entries.map(([, mode, width, height]) => [mode, { width: Number(width), height: Number(height) }]),
+  );
+}
+
+function frontendModeSizes() {
+  return parseModeSizes(fs.readFileSync(path.join(REPO, "frontend", "src", "windows.ts"), "utf8"));
+}
+
 function frontendConstant(name) {
   const source = fs.readFileSync(path.join(REPO, "frontend", "src", "windows.ts"), "utf8");
   const match = new RegExp(`export const ${name}[^=]*=\\s*"([^"]*)"`).exec(source);
@@ -222,7 +265,9 @@ module.exports = {
   fakeCreateWindow,
   fakeSpawn,
   frontendConstant,
+  frontendModeSizes,
   frontendWindows,
+  parseModeSizes,
   parseWindowTable,
   readWindowTableFrom,
 };

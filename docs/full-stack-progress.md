@@ -7979,3 +7979,164 @@ Next packet and its exact read/write scope:
   and confirm the unified board matches what start.gg shows for that tournament — track order,
   round columns, the feeds the derived connectors draw, and the finals column for a board with
   one — at the window's 1180x700.
+
+## Shell bridge polish — the 23b follow-ups (2026-12-04)
+
+The four follow-ups packet 23b recorded are now four bridge messages. The preload boundary is
+unchanged in kind: `desktop/preload.js` still exposes exactly `window.tvhDesktop`, still loads
+Electron and nothing else, and `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`
+and `requestSingleInstanceLock` are exactly where they were. What the bridge carries grew from one
+message to five, each declared once in `src/channels.js`, validated in `src/ipc.js`, and typed in
+`frontend/src/windows.ts`.
+
+What changed:
+  - **File → Open Video… is live** (23b gap 2, follow-up 2). The menu item keeps its shape and
+    its `CmdOrCtrl+O`; `main.js` now wires it to `dialog.showOpenDialog` with two named filters
+    (Videos: `.mp4`, `.mkv`, `.mov`; TVH projects: `.tvh.json` — plus plain `json` in that group,
+    because an OS file dialog matches a filter by the *final* extension and a `.tvh.json` file's
+    final extension is `json`; the path check stays strict about what may actually arrive),
+    validates the picked path, and moves the main window to `/editor` first when it was showing
+    another mode. **Delivery is by the page's ready signal, not by a load event:** a pick that
+    lands while the window is still moving to the Editor is held (`pendingOpenVideo`), and the
+    Editor's `onOpenVideo` subscription — which the bridge turns into one `"ready"` message on
+    the same channel, the only payload the page may send there — is what releases it. Sending at
+    `did-finish-load` instead would race React's mount: the load event fires before the screen
+    subscribes, and the path would be dropped silently. When the pick lands on `/editor` already,
+    it goes straight down (the Editor is mounted and listening); a late or duplicate ready signal
+    finds the held pick already delivered and sends nothing. The Editor opens its own
+    open-video/open-project form with the picked file's *name* in the box.
+    **Why the pick pre-fills a name instead of granting itself:** the HTTP grant route names a
+    shared folder and a path *under* it — `FileGrants.register` refuses every absolute path — and
+    the native-path entry point `FileGrants.register_native` is deliberately Python-only with no
+    HTTP route (`services/files.py`). So the shell stays free of business logic (registering a
+    grant from `main.js` would be the parallel business logic the plan forbids), the box gets the
+    picked file's name — the whole path when the file sits directly under a shared folder, a head
+    start when it does not — the notice says the grant takes a path under a shared folder and to
+    check the folder and the name, and the existing submit is the only thing that writes. A
+    future packet that adds a native-grant route turns the pre-fill into a submit without moving
+    any other piece.
+  - **View → Show Advanced Data** (the Dec 3 layout fix's open half). The menu is now File,
+    Mode, View, Tools, Help — the legacy Tk order — and the View menu holds the legacy
+    `view_menu.add_checkbutton`'s "Show Advanced Data" checkbox. Overlay Control's Technical
+    Settings `<details>` is now controlled: the menu opens and closes it over
+    `tvh:advanced-data`, and toggling the section there reports the new state back, so the
+    checkbox and the disclosure are one state in both directions. A fresh load reports
+    "collapsed" once, so the checkbox cannot stay ticked over a section that is closed. The
+    page is the state's source; the shell mirrors it. Echo guard: a change the menu made is not
+    reported back as a report of itself.
+  - **`closeWindow`** (13c follow-up 3 / 23b follow-up 4). A secondary window can ask the shell
+    to close its own window. The message carries no window name — a name would be something the
+    page said — so the shell identifies the sender from its own `webContents` against the window
+    table, and the main window is never the answer (a test pins that guard). In a browser the
+    helper falls back to `window.close()`, the same limitation the rest of the browser fallback
+    lives with.
+  - **Per-mode window sizes** (23b gap 3, follow-up 3). `frontend/src/windows.ts` owns the table
+    (`MODE_SIZES`: live 920×800 — the proof of concept's overlay window — editor 1280×820, the
+    size the shell has always opened at, upload 1080×740); `desktop/src/windows.js` mirrors it;
+    `desktop/test/windows.test.js` reads the frontend file as text and fails when the two
+    disagree, the same parity rule the dialog table already has. The main window is created at
+    its opening mode's size with `minWidth`/`minHeight` bounds, and every mode change — the
+    menu, a navigation the page made itself, or a `setModeSize` message — resizes it through one
+    clamp that lifts to the bounds rather than clipping below them.
+
+Scope deviation, reported not buried: the character picker's Close button. The picker screen
+lives in `frontend/src/features/windows/CharacterPickerWindow.tsx`, and this task's owner check
+allows `frontend/src/features/{live,editor,secondary}/**` — `features/windows/` is outside the
+allowlist, so that file was not opened for edit. The Close affordance is implemented where the
+allowlist reaches instead: `App.tsx`'s window frame draws the button beside the character
+picker's heading (the frame is what every secondary window renders through), and the button is
+`features/secondary/WindowCloseButton.tsx`, a new file in an allowed directory, calling
+`window.tvhDesktop.closeWindow()` in the shell and `window.close()` in a browser. The other five
+dialogs draw no Close button and stay the title bar's business, exactly as 23b left them. When
+the owner applies this to the real tree, moving the button into `CharacterPickerWindow.tsx`
+itself is a two-line change; nothing about the bridge depends on where the button is drawn.
+
+Tests (every existing title kept, none skipped or focused):
+  - `desktop/`: 91 → 117 checks, 0 failed, 0 skipped, 0 todo. New: the View menu's checkbox
+    (shape, checked state, click, grey-without-a-shell), the channel names, the
+    close-window secondary-only guard and its untrusted-sender refusal, the advanced-data
+    boolean validation, the mode-size validation against the shell's list, the picked-path
+    bounds, the mode-size table's parity with `windows.ts` and its resize/clamp behaviour, the
+    widened preload surface (six methods, every send channel, every listener removable), and the
+    main.js wiring assertions (every registration exactly once, the picker as the only producer
+    of the open-video message, the ready-flush in place of a load-time flush, the min-size
+    bounds). Round 2 added: the real `IpcMainEvent` sender shape (sender *is* the WebContents,
+    with the older wrapper spelling still readable), the ready-signal validation and its
+    origin check, the dialog-filter shape, and the maximized/full screen resize skip.
+  - `frontend/`: 406 → 420 checks across the same 12 files. New: the character picker's Close
+    button through the bridge and through the browser fallback, and its absence on the other
+    five windows and the main window; the `setModeSize`/`setAdvancedData`/`onOpenVideo`/
+    `onToggleAdvancedData` helpers' bridge-vs-browser behaviour; the View-menu toggle opening
+    and closing Technical Settings, the disclosure reporting back, the no-echo guard, the
+    collapsed-on-load report, and the disclosure working with no shell; the Editor's
+    pre-filled video and project pickers granting through the existing submit, and the Editor
+    staying as it was with no shell.
+  - Owner check `_sandbox_checks/fullstack_shell_bridge_check.py` (sha256
+    f3cb91c6d57015078c8035974f9f79cf85447b480d1923c1925196eeef9f77de verified first, then
+    exec'd) → FULLSTACK_SHELL_BRIDGE_CHECK_PASSED: scope allowlist, the security invariants,
+    `node --check`, the desktop suite (111 pass), every existing frontend test title, no
+    skipped or focused test, then the offline npm ci/test/typecheck/build gates.
+  - `python3 frontend/.offline-npm/run.py run build` → exit 0; the bundle grows by the close
+    button and the two listener helpers, and `dist/build.json` is written as before.
+
+Manual platform evidence:
+  None available and none claimed, exactly as 23b recorded: no display, no Electron installed,
+  no network. What is proved here is every decision the shell makes on fakes; what is not proved
+  is that a real menu tick resizes a real window or that a real picker's path lands in a real
+  Editor. 23c's smoke checklist owns that debt, now including the four new bridge flows.
+
+Decisions or blockers:
+  1. No blocker. Nothing outside the allowlist changed; no Python file, no `tests/` file, no
+     `package.json`/lockfile, and no bracket file was touched.
+  2. Decision: the advanced-data state's owner is the page, and the shell mirrors it. The
+     alternative — the shell owning the state and pushing it on every load — cannot work,
+     because `did-finish-load` fires before the React screen mounts and its message would be
+     missed; a page-owned state reported on mount is the one that cannot drift.
+  3. Decision: `closeWindow` identifies the sender by its `webContents`, not by a name the page
+     sends and not by its URL alone — a window that had navigated somewhere else on this origin
+     is not a secondary window, and the URL check plus the table check together keep the main
+     window uncloseable from any page.
+  4. Decision: the mode sizes cross the seam as a parity-checked mirror, not as a shared module.
+     The shell cannot import TypeScript and the frontend cannot import the shell's `src/`; the
+     text-parity test is the mechanism this repo already uses for the dialog table, and it now
+     covers the mode table too.
+  5. Follow-up left open: the Editor's Project card ("Open project…" / "Open video…" buttons and
+     the manual path box) is still there. 23b's follow-up 2 said it retires "once" the native
+     picker is on; retiring it also needs the folder list the picker draws to stay reachable, so
+     it is left for the owner's call rather than deleted here.
+
+Owner review round 1 — one blocker and four should-fixes, all addressed (2026-12-04):
+  - **Blocker, fixed: `closeWindow` could never succeed in real Electron.** The close-window
+    handler read `findWindow(event?.sender?.webContents)`, but in Electron `IpcMainEvent.sender`
+    *is* the WebContents and has no `.webContents` property, so the real app handed `findWindow`
+    `undefined` and every Close click was refused. The tests missed it because their fakes built
+    the event as `{ sender: { webContents } }` — a shape the real shell never sends. Fixed at the
+    root: the handler passes `event.sender` (the WebContents) to `findWindow`; `senderUrlOf`
+    reads `event.sender.getURL()` first, with the older wrapper spellings kept behind it as
+    fallbacks so a sender is never misread as having no address; the fakes now build the real
+    shape, and the close-window test asserts the sender `findWindow` receives *is* the event's
+    own sender — a test that fails against the old handler.
+  - **Open Video handoff race, fixed.** The held pick was flushed on `did-finish-load`, which
+    fires before React's screens mount — the Editor subscribes later, and the path was dropped
+    silently. Delivery now hangs off the page's ready signal: `onOpenVideo`'s subscription sends
+    one `"ready"` payload on `tvh:open-video` (the only payload the page may send there,
+    validated in `src/ipc.js`), and the shell flushes `pendingOpenVideo` when the main window —
+    the channel's one consumer — signals. A pick landing on `/editor` already goes straight down;
+    a late or duplicate signal finds nothing held. The load-time flush is gone, and a wiring test
+    pins that the flush hangs off the ready handler, not off a load event.
+  - **Pre-filled absolute path always refused, fixed.** `FileGrants._check_relative` rejects
+    absolute paths, so pre-filling the picked path as-is could never grant. The box now gets the
+    picked file's *name* — the whole path when the file sits directly under a shared folder — and
+    the notice says the grant takes a path under a shared folder and to check the folder and the
+    name, instead of implying the picked path is valid. The strictness of `validateOpenVideoPath`
+    is unchanged; a future native-grant route still turns this into a direct submit.
+  - **Dialog filter's `tvh.json` extension, fixed.** OS file dialogs match a filter by the final
+    extension, so `.tvh.json` files could be invisible on Windows/macOS. The dialog now carries
+    two named filters — Videos (`mp4`, `mkv`, `mov`) and TVH projects (`tvh.json`, `json`) —
+    while the path check keeps refusing anything that is not really one of the four (a plain
+    `.json` pick is refused before it goes anywhere).
+  - **Resize under maximized/full screen, fixed.** `resizeToModeSize` now leaves a maximized or
+    full screen window alone instead of fighting the window manager for the mode's size; the
+    mode's size applies again once the window is back to a size it owns. Per-mode sizing still
+    overrides a manual resize on an ordinary window — that consistency is the requirement — and
+    a window without the query methods is resized as normal.

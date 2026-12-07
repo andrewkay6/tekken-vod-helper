@@ -7,9 +7,13 @@ const path = require("node:path");
 const { test } = require("node:test");
 
 const {
+  MAIN_MODE_SIZES,
+  MAIN_WINDOW_MIN_SIZE,
   SECONDARY_WINDOWS,
   WINDOW_PREFIX,
   createWindowManager,
+  modeSize,
+  resizeToModeSize,
   windowEntry,
   windowForPath,
   windowNames,
@@ -19,8 +23,10 @@ const {
 } = require("../src/windows");
 const {
   REPO,
+  FakeWindow,
   fakeCreateWindow,
   frontendConstant,
+  frontendModeSizes,
   frontendWindows,
   parseWindowTable,
 } = require("./fakes");
@@ -74,6 +80,73 @@ test("a parity check that can fail: a table with one different size is a differe
 
 test("the window table file the parity check reads is the frontend's", () => {
   assert.ok(fs.existsSync(path.join(REPO, "frontend", "src", "windows.ts")));
+});
+
+test("the main window's mode sizes are the frontend's, to the pixel", () => {
+  assert.deepEqual(MAIN_MODE_SIZES, frontendModeSizes());
+  assert.deepEqual(Object.keys(MAIN_MODE_SIZES).sort(), ["editor", "live", "upload"]);
+  assert.deepEqual(MAIN_MODE_SIZES.live, { width: 920, height: 800 });
+  assert.deepEqual(MAIN_MODE_SIZES.editor, { width: 1280, height: 820 });
+  assert.deepEqual(MAIN_MODE_SIZES.upload, { width: 1080, height: 740 });
+});
+
+test("a mode finds its size, and nothing else does", () => {
+  assert.deepEqual(modeSize("live"), MAIN_MODE_SIZES.live);
+  assert.equal(modeSize("nowhere"), null);
+  assert.equal(modeSize("Settings"), null);
+  assert.equal(modeSize(null), null);
+  assert.equal(modeSize(undefined), null);
+});
+
+test("a mode resizes the window to the table's size", () => {
+  for (const [mode, size] of Object.entries(MAIN_MODE_SIZES)) {
+    const window = new FakeWindow({});
+    const result = resizeToModeSize(window, mode);
+    assert.deepEqual(result, { ok: true, width: size.width, height: size.height }, mode);
+    assert.deepEqual(window.resizeCalls, [[size.width, size.height]], mode);
+  }
+});
+
+test("a size below the minimum bounds is lifted to them, not clipped", () => {
+  const window = new FakeWindow({});
+  const result = resizeToModeSize(window, "live", { width: 1400, height: 1200 });
+  assert.deepEqual(result, { ok: true, width: 1400, height: 1200 });
+  assert.deepEqual(window.resizeCalls, [[1400, 1200]]);
+  // The table's own sizes all sit at or above the app's minimum, so the default never clips.
+  for (const size of Object.values(MAIN_MODE_SIZES)) {
+    assert.ok(size.width >= MAIN_WINDOW_MIN_SIZE.width);
+    assert.ok(size.height >= MAIN_WINDOW_MIN_SIZE.height);
+  }
+});
+
+test("resizing for a mode that is not a mode, or a window that is not there, changes nothing", () => {
+  const window = new FakeWindow({});
+  assert.equal(resizeToModeSize(window, "nowhere").ok, false);
+  assert.equal(resizeToModeSize(null, "live").ok, false);
+  assert.equal(resizeToModeSize(undefined, "editor").ok, false);
+  assert.equal(resizeToModeSize({ focus() {} }, "live").ok, false);
+  assert.deepEqual(window.resizeCalls, []);
+});
+
+test("a maximized or full screen window keeps its geometry until the window manager lets go", () => {
+  const maximized = new FakeWindow({});
+  maximized.maximized = true;
+  const full = new FakeWindow({});
+  full.fullScreen = true;
+
+  assert.equal(resizeToModeSize(maximized, "editor").ok, false);
+  assert.equal(resizeToModeSize(full, "live").ok, false);
+  assert.deepEqual(maximized.resizeCalls, []);
+  assert.deepEqual(full.resizeCalls, []);
+
+  // And once the window is back to a size it owns, the mode's size applies again.
+  maximized.maximized = false;
+  assert.deepEqual(resizeToModeSize(maximized, "editor"), {
+    ok: true,
+    width: MAIN_MODE_SIZES.editor.width,
+    height: MAIN_MODE_SIZES.editor.height,
+  });
+  assert.deepEqual(maximized.resizeCalls, [[MAIN_MODE_SIZES.editor.width, MAIN_MODE_SIZES.editor.height]]);
 });
 
 test("one name finds one entry, and an unknown name finds nothing", () => {

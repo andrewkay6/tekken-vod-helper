@@ -43,9 +43,12 @@ function noOp() {}
  *
  * `actions` is the whole interface to the shell: `setMode`, `openWindow`, `quit`,
  * `showCodecSupport`, `toggleDevTools`, `showAbout`, and `currentMode` for the radio state.
- * `openVideo` is optional, and its absence is what renders File → Open Video… disabled:
- * a native pick still has no way into the page (see the packet's progress entry), and a
- * control that silently threw a path away would be a worse lie than one that is grey.
+ * `openVideo` is optional, and its absence is what renders File → Open Video… disabled; the
+ * shell wires it to the native picker, and a control that silently threw a path away would be
+ * a worse lie than one that is grey. `toggleAdvancedData` is optional the same way: the View
+ * menu's "Show Advanced Data" checkbox — the legacy Tk app's `view_menu.add_checkbutton` — is
+ * only live when the shell can carry the state to Overlay Control's Technical Settings, and
+ * `advancedData` says whether it is showing.
  */
 function buildMenuTemplate(actions = {}) {
   const {
@@ -53,6 +56,8 @@ function buildMenuTemplate(actions = {}) {
     setMode = noOp,
     openWindow = noOp,
     openVideo,
+    advancedData = false,
+    toggleAdvancedData,
     quit = noOp,
     showCodecSupport = noOp,
     toggleDevTools = noOp,
@@ -81,6 +86,18 @@ function buildMenuTemplate(actions = {}) {
         checked: mode.key === currentMode,
         click: () => setMode(mode.key),
       })),
+    },
+    {
+      label: "View",
+      submenu: [
+        {
+          label: "Show Advanced Data",
+          type: "checkbox",
+          checked: advancedData === true,
+          enabled: typeof toggleAdvancedData === "function",
+          click: typeof toggleAdvancedData === "function" ? () => toggleAdvancedData() : noOp,
+        },
+      ],
     },
     {
       label: "Tools",

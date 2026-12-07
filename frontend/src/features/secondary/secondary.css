@@ -1,0 +1,18 @@
+/* The frame row a secondary window's own page adds beside its heading.
+
+  `.window` in styles.css is a column, so the heading and the window's own Close button sit in
+  one row between them: the heading keeps the left edge it has always had, and the close
+  affordance the shell's bridge now allows sits at the right, clear of the screen's own controls.
+*/
+
+.window__head {
+  align-items: center;
+  display: flex;
+  flex: none;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.window__close {
+  flex: none;
+}

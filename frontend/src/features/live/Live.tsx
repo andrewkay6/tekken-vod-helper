@@ -23,12 +23,12 @@
   credential; removing it is a separate, deliberate action that sends `""`.
 */
 
-import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type SyntheticEvent } from "react";
 
 import { ApiError } from "../../api/client";
 import { ErrorNotice } from "../../ErrorNotice";
 import { onOverlayChange } from "../../overlaySync";
-import { openWindow } from "../../windows";
+import { onToggleAdvancedData, openWindow, setAdvancedData } from "../../windows";
 import {
   type LiveApi,
   type ObsCheckView,
@@ -185,6 +185,12 @@ export function Live({ api }: LiveProps) {
   const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // The Technical Settings disclosure. In a browser this is the section's own business and the
+  // state below is all there is to it; in the shell it is half of one state the View menu's
+  // "Show Advanced Data" checkbox shares, which is what the sync below keeps in step.
+  const [technical, setTechnical] = useState(false);
+  /** The last value the shell and this page agreed on, so neither echoes the other's change. */
+  const technicalSyncRef = useRef(false);
 
   // The writes read the board as it is when the click lands rather than as it was when the
   // handler was built, and an adopted answer has to be visible to the next handler in the tick
@@ -576,6 +582,48 @@ export function Live({ api }: LiveProps) {
     openWindow("bracket-picker");
   }, []);
 
+  /**
+   * Tells the shell where the disclosure stands, once per change.
+   *
+   * The value is compared against the last one the two sides agreed on, so a change the menu
+   * made does not come back as a report of itself, and a report of a value the shell already
+   * holds is not sent twice.
+   */
+  const reportTechnical = useCallback((open: boolean) => {
+    if (technicalSyncRef.current === open) {
+      return;
+    }
+    technicalSyncRef.current = open;
+    setAdvancedData(open);
+  }, []);
+
+  /**
+   * The shell's View menu drives this section, and a fresh load tells the shell the section is
+   * collapsed, so the checkbox and the disclosure cannot disagree across a reload. With no shell
+   * there is nothing to listen to and nothing to tell, and the section is the page's own.
+   */
+  useEffect(() => {
+    const stop = onToggleAdvancedData((shown) => {
+      technicalSyncRef.current = shown;
+      setTechnical(shown);
+    });
+    if (stop === null) {
+      return;
+    }
+    technicalSyncRef.current = false;
+    setAdvancedData(false);
+    return stop;
+  }, []);
+
+  const handleTechnicalToggle = useCallback(
+    (event: SyntheticEvent<HTMLDetailsElement>) => {
+      const open = event.currentTarget.open;
+      setTechnical(open);
+      reportTechnical(open);
+    },
+    [reportTechnical],
+  );
+
   const editObsHost = useCallback((event: ChangeEvent<HTMLInputElement>) => {
     setObsDraft((held) => (held === null ? held : { ...held, host: event.target.value }));
   }, []);
@@ -884,7 +932,11 @@ export function Live({ api }: LiveProps) {
         </div>
       </section>
 
-      <details className="live__technical">
+      <details
+        className="live__technical"
+        open={technical}
+        onToggle={handleTechnicalToggle}
+      >
         <summary className="live__technical-summary">Technical Settings</summary>
         <section className="card live__listener" aria-labelledby={listenerHeading}>
           <h2 className="card__heading" id={listenerHeading}>
