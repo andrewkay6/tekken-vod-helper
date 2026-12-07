@@ -8206,3 +8206,66 @@ Owner review round 1 — one blocker and four should-fixes, all addressed (2026-
   launcher suites pass alongside it.
 - Scope: `tests/e2e/test_server_mode.py` and this file only. No production code, no existing
   test, no frontend change.
+
+## Owner request - legacy-parity real E2E suite (2026-12-04)
+
+- Why: the per-screen unit tests drove the frontend against fakes and let real parity bugs
+  reach first use (Overlay Control refusing an unsaved project; the Bracket Picker's Apply to
+  Overlay neither publishing nor updating Overlay Control). The fix is a suite that runs
+  operator workflows against the REAL backend and the REAL built UI inside REAL headless
+  Chromium, with every expected behavior cited to the legacy `tekken_vod_helper/app.py`.
+- Added (source work in a copy; nothing outside `tests/e2e/` and this ledger was touched):
+  - `tests/e2e/_cdp.py`: a zero-external-dependency Chrome DevTools Protocol helper. It
+    launches real `chromium` (`TVH_CHROMIUM_BIN` or PATH) with `--headless=new --no-sandbox
+    --disable-gpu --remote-debugging-port=0` and a temp `--user-data-dir`, reads the port from
+    `DevToolsActivePort`, and speaks RFC-6455 WebSocket over stdlib `socket` (handshake, masked
+    client frames, fragmented server frames, ping/pong, close). One browser, many tabs sharing
+    the origin, cookie jar and `BroadcastChannel`; navigation, JS evaluation, DOM-condition
+    waiting, real key/mouse input events, cookie reads, clean teardown.
+  - `tests/e2e/_harness.py`: the real application under test. `create_app` served by real
+    uvicorn on an ephemeral loopback port; the real built `frontend/dist`; the real overlay
+    listener on its real port 1337 (only its publish/history directories moved under the test,
+    the seam that exists for exactly that). External providers are injected only at the
+    documented Python service boundaries: the start.gg fetchers, the OBS client, the YouTube
+    read/write clients, the credential provider. A stdlib `http.client` session spends the
+    one-use bootstrap credential once and adopts the same cookie the browser holds.
+  - `tests/e2e/test_legacy_parity.py`: six real E2E tests, no skips, no mocked HTTP inside the
+    browser. (1) Unsaved-project Overlay Control: `/live` on a fresh backend auto-starts the
+    listener (`_start_overlay_server`, app.py:2070), typed names and stepper scores reach
+    `state.json` and the served snapshot without a save click (`_bind_overlay_auto_apply`,
+    app.py:2110), the recovery copy carries the work, and nothing was ever saved. (2)
+    Cross-window Bracket Picker sync: `/window/bracket-picker` selects a tournament and set and
+    clicks Apply to Overlay (`_apply_picker_set_label`, app.py:2986); `state.json` updates at
+    once and the open `/live` tab's DOM updates by itself through the BroadcastChannel, with no
+    reload. (3) Swap/Reset/Capture (`swap_overlay_players` app.py:2204, `reset_overlay_scores`
+    app.py:2200, `_capture_match_from_overlay` app.py:2164): the swap trades names and scores,
+    the capture is timed at the OBS recording clock and lands in the project, the reset zeroes
+    the scoreline on disk, on the read and in the project. (4) VOD Editor full circle: open a
+    project fixture through the real picker, edit match 1 through the real DOM, Apply Details,
+    Save, reload the page and confirm persistence from disk, then a Metadata Only export
+    (`export_clips`' sibling, app.py:3967) through the real panel and the real job lane -- a
+    real tiny recording, real FFmpeg thumbnails, real manifest and sidecars on disk, no clips
+    cut. (5) Upload Manager local review (`_upload_review_rows` app.py:4476,
+    `_save_upload_matches` app.py:4620): load the exported manifest through the real picker,
+    edit the pending title, save locally; the sidecar on disk carries the edit and zero
+    YouTube reads or writes occurred. (6) Launcher `--exit-with-parent`: the real launcher
+    subprocess, bootstrap, overlay listener on 1337, close the stdin pipe, and the backend
+    exits promptly with status 0 and frees both the API port and the overlay port.
+- Parity observations pinned along the way: selecting a tournament fills the description with
+  the tournament name, and the set's own event name only defaults what is left blank; the
+  bootstrap credential is one-use per application instance, so the shell's second window rides
+  the session cookie like an operator's does; the editor swallows a write that lands while the
+  previous command is still settling, so an operator clicks Save until it sticks; queueing an
+  export answers 202 with the queued job, not 200.
+- The Upload Manager's folder picker renders its path field while the shared-folder list is
+  still loading, and that load's completion rewrites the picker state once -- path back to
+  empty -- so typing into the field before the list arrives is typing into a field about to
+  be reset. The suite waits for the root select to carry its option (the final state update)
+  before typing, and `_cdp.Page.type` itself repeats a replace-typing until the field holds
+  exactly the typed text, so an async dialog state landing mid-burst retypes instead of
+  failing. The same swallow-the-click-in-flight rule the editor showed applies to the upload
+  screen's Save This Entry, and the suite clicks it until the row shows the save.
+- Run: `python3 _sandbox_checks/fullstack_legacy_parity_e2e_check.py` builds the frontend
+  offline, runs the suite under `xvfb-run` with `TVH_FRONTEND_DIST`,
+  `TVH_REQUIRE_FRONTEND_BUILD=1` and `TVH_CHROMIUM_BIN`, requires >= 6 passed and 0 skipped,
+  and re-runs `tests/server/test_overlay_routes.py` and `tests/server/test_startgg_routes.py`.
