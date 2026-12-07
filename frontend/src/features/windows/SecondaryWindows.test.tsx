@@ -17,7 +17,7 @@
   packet's api is wired.
 */
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 
@@ -719,6 +719,58 @@ describe("the character picker", () => {
     expect(initials("Jack-8")).toBe("J8");
     expect(initials("ROGER Jr.")).toBe("RJ");
     expect(initials("")).toBe("?");
+  });
+});
+
+describe("the character picker's own Close button", () => {
+  const realClose = window.close;
+
+  afterEach(() => {
+    window.close = realClose;
+  });
+
+  it("draws one Close in its action bar and asks the shell to close its own window", async () => {
+    const user = userEvent.setup();
+    const closeWindow = vi.fn();
+    window.tvhDesktop = { openWindow: vi.fn(), closeWindow };
+    const api = fakeWindows();
+    openWindowAt(windowPath("character-picker"), api);
+
+    await screen.findByRole("heading", { name: "Choose Character", level: 1 });
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(screen.getAllByRole("button", { name: "Close" })).toHaveLength(1);
+
+    // The button belongs to the picker's own action bar, beside the two answers.
+    const bar = close.closest(".window__actions");
+    expect(bar).toBeTruthy();
+    expect(within(bar as HTMLElement).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(within(bar as HTMLElement).getByRole("button", { name: "Apply" })).toBeTruthy();
+
+    await user.click(close);
+    // The message carries no name: the shell works out which window the sender is.
+    expect(closeWindow).toHaveBeenCalledTimes(1);
+    expect(closeWindow).toHaveBeenCalledWith();
+  });
+
+  it("falls back to window.close() when there is no shell to ask", async () => {
+    const user = userEvent.setup();
+    const close = vi.fn();
+    window.close = close;
+    const api = fakeWindows();
+    openWindowAt(windowPath("character-picker"), api);
+
+    await user.click(await screen.findByRole("button", { name: "Close" }));
+
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders exactly one Close button when the real picker is mounted", async () => {
+    const api = fakeWindows();
+    openWindowAt(windowPath("character-picker"), api);
+
+    await screen.findByRole("heading", { name: "Choose Character", level: 1 });
+    // The frame stops drawing its placeholder copy the moment the screen owns the button.
+    expect(screen.getAllByRole("button", { name: "Close" })).toHaveLength(1);
   });
 });
 

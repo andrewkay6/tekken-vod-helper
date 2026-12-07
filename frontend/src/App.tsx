@@ -487,9 +487,11 @@ function DesktopWindowPage({
     ) : null;
   const screen = picker ?? renderWindow(entry.name, windowsApi, uploadsApi);
   // The character picker is the one window that grew a close affordance of its own: the shell's
-  // `closeWindow` bridge message lets a secondary window ask its own window to close, and the
-  // frame draws the button that sends it. The other five are still the title bar's business.
-  const closeable = entry.name === "character-picker";
+  // `closeWindow` bridge message lets a secondary window ask its own window to close. When the
+  // real picker is mounted the screen owns that single button and draws it in its own action
+  // bar, so the frame only draws its copy in the placeholder state - never two at once. The
+  // other five windows stay the title bar's business.
+  const closeable = entry.name === "character-picker" && screen === null;
   return (
     <main
       className={picker === null ? "window" : "window window--picker"}

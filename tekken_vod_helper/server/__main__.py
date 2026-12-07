@@ -22,6 +22,7 @@ from pathlib import Path
 import uvicorn
 
 from .app import BOOTSTRAP_PATH, ServerSettings, StartupError, create_app
+from .integration_routes import YOUTUBE_CALLBACK_PATH
 from .security import REDACTED
 
 #: Loopback only: see the module docstring.
@@ -43,18 +44,29 @@ BOOTSTRAP_TOKEN_MASK = f"token={REDACTED}"
 #: The ``token`` parameter of a query string, wherever it sits in it.
 _TOKEN_QUERY = re.compile(r"([?&]token=)[^&]*")
 
+#: The OAuth callback's one-time authorization ``code`` and the single-use ``state``
+#: that guards the exchange, each wherever it sits in the query string. The values are
+#: URL-encoded and matched as the opaque runs between ``&`` separators, exactly as the
+#: token above is.
+_OAUTH_QUERY = re.compile(r"([?&](?:code|state)=)[^&]*")
+
 
 class BootstrapCredentialFilter(logging.Filter):
-    """Blanks the bootstrap credential out of uvicorn's access-log records.
+    """Blanks the credentials a query string carries out of uvicorn's access-log records.
 
-    The credential is handed over in a query string, so uvicorn's default access log -
-    whose request line is ``GET /api/v1/session/bootstrap?token=...`` - would write it
-    to the operator's log on the one request that carries it. The contract freezes the
+    The bootstrap credential is handed over in a query string, so uvicorn's default
+    access log - whose request line is ``GET /api/v1/session/bootstrap?token=...`` -
+    would write it to the operator's log on the one request that carries it. The
+    YouTube OAuth callback is the same shape: Google redirects the browser to
+    ``/api/v1/integrations/youtube/callback`` with the single-use ``state`` and the
+    one-time authorization ``code`` in the address, and the packet 20 ledger recorded
+    that exposure as a real one (packet 20 contract gap 3). The contract freezes the
     ``uvicorn.run`` arguments, so the fix has to be a filter on the ``uvicorn.access``
     logger rather than a configuration flag: a filter rewrites the ``LogRecord`` before
-    any handler formats it, and it is only invoked for records whose path is bootstrap,
-    so every other request line - including one that legitimately carries some other
-    query string - is logged exactly as it arrived.
+    any handler formats it, and it is only invoked for records whose path is one of the
+    two, so every other request line - including one that legitimately carries a
+    ``token``, ``code`` or ``state`` parameter of its own - is logged exactly as it
+    arrived, with parameter order and every non-sensitive parameter intact.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
@@ -63,10 +75,17 @@ class BootstrapCredentialFilter(logging.Filter):
         # other shape (another emitter, a formatted message with no args) is left be.
         if isinstance(args, tuple) and len(args) > 2 and isinstance(args[2], str):
             path = args[2]
-            if path.partition("?")[0] == BOOTSTRAP_PATH:
+            route = path.partition("?")[0]
+            if route == BOOTSTRAP_PATH:
                 record.args = (
                     *args[:2],
                     _TOKEN_QUERY.sub(rf"\1{REDACTED}", path),
+                    *args[3:],
+                )
+            elif route == YOUTUBE_CALLBACK_PATH:
+                record.args = (
+                    *args[:2],
+                    _OAUTH_QUERY.sub(rf"\1{REDACTED}", path),
                     *args[3:],
                 )
         return True

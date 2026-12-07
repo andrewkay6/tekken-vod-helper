@@ -8618,3 +8618,70 @@ owner review found one BLOCKER and two SHOULD FIX; all three are addressed in th
 Environment (round-2 re-verification): Python 3.13.5 / pytest 8.4.2 as above; no
 `dependency-report.json` is present in this snapshot; no additional native or service need
 beyond what the entry above records.
+
+---
+
+Security & UI polish (2026-12-07) - YouTube OAuth callback access-log redaction and the
+character picker's Close button, both recorded follow-ups closed.
+
+Packet 20 contract gap 3 (README's "until that is masked" note) is fixed at the one place the
+ledger named: `tekken_vod_helper/server/__main__.py`'s `BootstrapCredentialFilter` now rewrites
+`/api/v1/integrations/youtube/callback` request lines too, blanking the one-time authorization
+`code` and the single-use `state` with the same `REDACTED` marker packet 03 chose for the
+bootstrap token. The bootstrap half is byte-for-byte the frozen behaviour (`BOOTSTRAP_TOKEN_MASK`
+still reads `token=[redacted]`, and `test_access.py`'s "another path keeps its query" assertions
+still pass untouched): the callback rewrite is an `elif` on the same route match, the query
+parameter order and every non-sensitive parameter (`scope=...`, `error=...`) survive, URL-encoded
+values are matched as the opaque runs between separators they arrive as, and no other route is
+consulted - `/editor?code=1`, `/api/v1/health?token=keep-me` and every other query string reach
+the operator's console exactly as it arrived. The path constant is imported from
+`server/integration_routes.py` rather than restated, so the two can never drift.
+
+`tests/server/test_log_redaction.py` (8 tests, 0 skips) holds the contract: the bootstrap token
+still dies wherever it sits; the callback blanks `code` and `state` in either order with
+non-secret parameters preserved; a refusal-shaped callback (`error` without `code`) hides only
+what is present; other paths keep their queries; non-tuple and malformed `record.args` shapes
+pass through unguessed; `install_access_log_filter()` stays idempotent; and the end-to-end check
+replays uvicorn's own access-log call through `uvicorn.access` and reads the formatted line, so
+the claim is about the operator's console, not about the regex. No socket is opened and uvicorn
+itself is never imported - the filter rewrites a `LogRecord`, so every check drives the logger
+the way the server does.
+
+The shell-bridge-polish scope deviation is resolved in the direction that entry predicted:
+`frontend/src/features/windows/CharacterPickerWindow.tsx` now renders `<WindowCloseButton />`
+inside its own `.window__actions` bar beside Cancel and Apply, so when the real picker mounts
+the screen owns its single Close button and sends the shell's `closeWindow` bridge message (the
+browser fallback `window.close()` rides along inside the button). `App.tsx`'s `DesktopWindowPage`
+draws its header copy of the button only in the placeholder state
+(`entry.name === 'character-picker' && screen === null`), which is what keeps the frozen
+`desktop.test.tsx` green - it renders `<App client={readyClient()} />` with no `windowsApi`, so
+it sees the placeholder's header button and still sees no Close on the other five windows or on
+`/editor`, and the real picker can never grow a second Close button. No eyebrow labels or static
+subtitles were added anywhere.
+
+Three new checks join `SecondaryWindows.test.tsx` (every existing title kept, none skipped or
+focused): the picker draws one Close inside its action bar beside Cancel and Apply and the
+Electron bridge's `closeWindow()` is called with no arguments; the browser fallback calls
+`window.close()`; and `<App client={...} windowsApi={...} />` at `/window/character-picker`
+renders exactly one Close button, not two.
+
+Targeted checks and results:
+  - `python3 -m pytest -q tests/server/test_log_redaction.py` -> 8 passed, 0 skipped.
+  - `tests/server/test_access.py` access-log/filter tests -> 4 passed (frozen bootstrap contract
+    intact, subprocess dictConfig check included).
+  - `tests/server/test_boot.py tests/server/test_youtube_auth.py
+    tests/distribution/test_launcher.py` -> 275 passed, 0 failed, 0 skipped.
+  - `python3 frontend/.offline-npm/run.py run test src/features/windows/SecondaryWindows.test.tsx
+    src/desktop.test.tsx src/App.test.tsx` -> 101 passed (59 + 24 + 18), 0 failed.
+  - Full owner check: `python3 -c "import hashlib;from pathlib import Path;p=Path('_sandbox_checks/fullstack_security_ui_polish_check.py');b=p.read_bytes();assert hashlib.sha256(b).hexdigest()=='25d7d76959d956f9c2601d7243145d7d7486c7e74dfd1d3a882548c49657af9f';exec(compile(b,str(p),'exec'))"`
+    -> `FULLSTACK_SECURITY_UI_POLISH_CHECK_PASSED`. No network, no credentials.
+
+Note for the owner applying this to the real tree: README.md's credentials section still says
+the callback's `state` and `code` reach the console "until that is masked" - README is outside
+this task's allowlist, so the paragraph should be reworded (or dropped) when this lands.
+
+Scope: `tekken_vod_helper/server/__main__.py`, `tests/server/test_log_redaction.py` (new),
+`frontend/src/App.tsx`, `frontend/src/features/windows/{CharacterPickerWindow.tsx,SecondaryWindows.test.tsx}`,
+and this file. `server/app.py`, `server/integration_routes.py`, `launcher.py`,
+`desktop.test.tsx`, `frontend/package.json`, `WindowCloseButton.tsx`, `windows.css` and every
+other existing test are byte-identical.

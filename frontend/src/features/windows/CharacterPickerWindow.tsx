@@ -16,9 +16,11 @@
     rather apply the pick itself — the Overlay Control mode, or a match row in another page —
     can listen for `tvh:character` without sharing this window's state.
 
-  It never closes itself. Packet 13b settled that closing a window belongs to the shell's title
-  bar, and a page that called `window.close()` would be a page that only works when it happens
-  to have been opened by script.
+  It closes itself the one way a page may now: the `closeWindow` bridge message the shell
+  added asks this window's *own* native window to close, and the button that sends it lives in
+  this window's action bar beside Cancel and Apply - the screen owns its single Close button. In
+  a browser there is no shell to ask, so the button falls back to `window.close()`, which only
+  works for a window a script opened.
 
   Nothing is a portrait: the mockup's avatar circles are drawn with the character's initials,
   because a bundled or fetched image would be an asset this build may not add.
@@ -28,6 +30,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 
 import { ApiError } from "../../api/client";
 import { ErrorNotice } from "../../ErrorNotice";
+import { WindowCloseButton } from "../secondary/WindowCloseButton";
 import { type WindowsApi } from "./api";
 import { DEFAULT_CHARACTERS } from "./roster";
 import type { ProjectEnvelope } from "../editor/api";
@@ -317,6 +320,7 @@ export function CharacterPickerWindow({ api, search }: CharacterPickerWindowProp
         >
           Apply
         </button>
+        <WindowCloseButton />
       </div>
     </div>
   );
