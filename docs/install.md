@@ -224,19 +224,73 @@ spent — which is what a reload does. Stop and restart `tvh` for a new one.
 **Opening the address from another device does not work.** It cannot: the server listens
 on loopback only. That is a current limitation, not a firewall setting to change.
 
-## What this app does not do yet
+## Entry points and the legacy rollback
 
-The Editor is the one finished screen: open a project and a recording, mark, edit, save and
-recover the match list. Not built yet:
+The installed `tvh` runs the default application: the loopback server and its web
+UI, signed in. From a source checkout, the same application and two deliberate
+extras are one command:
 
-- **Export** — no clips or thumbnails are produced by the web app; the legacy desktop app
-  still owns that workflow.
-- **Live** — no scoreboard, no OBS overlay, no start.gg bracket.
-- **Upload** — no upload review or YouTube submission screen, though sign-in is stored.
-- **Detection** — the API runs boundary detection jobs, but there is no review screen.
-- **Portraits** — character art is third-party and is not redistributed with the wheel, so
-  thumbnails that would show one fall back to the plain layout. Installing them, and the
-  export screen that would use them, is open work.
+```sh
+python -m tekken_vod_helper                     # default: loopback web app, browser opens signed in
+python -m tekken_vod_helper serve --data-dir DIR --static-dir DIR   # server-only, operator-owned
+python -m tekken_vod_helper desktop-legacy      # transitional rollback: the Tkinter app
+```
+
+`python -m tekken_vod_helper` accepts the `tvh` options (`--data-dir`,
+`--allowed-root`, `--port`, `--no-browser`, `--exit-with-parent`, `--version`) and
+none of these paths imports Tk, VLC or customtkinter.
+
+`serve` is the explicit server-only mode: `--data-dir` is required, the process is
+yours, and SIGINT/SIGTERM stop it orderly. `--static-dir` serves the built UI;
+omit it for an API-only process.
+
+`desktop-legacy` is the rollback the architecture plan keeps for one transition
+release: it runs the legacy Tkinter desktop app. If its GUI dependencies are
+missing it prints one line and exits 2 instead of a traceback. From an installed
+wheel, add them once with the `[desktop]` extra (`customtkinter`, `python-vlc`;
+Tk itself comes from the interpreter) and the same command rolls back. From a
+clone, `requirements-desktop-legacy.txt` (or plain `requirements.txt`, which
+resolves to the same set it always did) installs them. Your data, exports,
+projects and credentials are shared by both sides — rolling back loses nothing,
+and rolling forward is installing the new wheel URL again.
+
+## What the app does
+
+The web application serves every shipped workspace:
+
+- **VOD Editor** — open a `.tvh.json` project and a recording, play the granted
+  file, mark, edit, reorder and save the match list, with crash recovery. Export
+  and Boundary review live inside the editor window.
+- **Overlay Control** — the live screen and the overlay state OBS consumes,
+  published through the port 1337 listener and read-only overlay routes.
+- **Export** — per-match clips, thumbnails and upload text as jobs with progress,
+  cancellation and retry.
+- **start.gg Bracket Picker** — a secondary window that loads your tournaments,
+  applies selected sets to the project, and populates the player lists.
+- **Boundary review** — review boundary-detection proposals and apply them
+  explicitly to the match list.
+- **Upload Manager** — match exported clips to YouTube videos, review and save
+  metadata edits locally, and submit updates and playlist choices to YouTube.
+- **Settings and secondary windows** — settings, character picker, match JSON and
+  project-recovery windows.
+- **Electron desktop shell** (`desktop/`) — a native window around the same web
+  UI with a menu bar; it holds no application logic.
+
+Credentials are one store shared by the web app, the legacy shell and the API —
+see [Where your files are](#where-your-files-are) above and the
+[README](../README.md).
+
+## Remaining caveats
+
+- **Portraits** — character art is third-party and is not redistributed with the
+  wheel, so thumbnails that would show one fall back to the plain layout.
+- **Loopback only** — the server binds `127.0.0.1` and there is no option to
+  change that; remote use is a separate, unimplemented piece of the plan.
+- **Playback preparation UI** — the preparation API (remux or proxy, with cancel
+  and retry) exists, but wiring it into the editor screen is follow-up work; the
+  editor plays the granted file directly for now.
+- **Electron desktop shell** — the shell is built and its logic is tested without
+  Electron, but the manual Windows and Linux launch/close smokes are open work.
 
 To run the app from a clone instead of an install — which is what you want in order to
 change it — see the [README](../README.md).

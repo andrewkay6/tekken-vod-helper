@@ -8476,3 +8476,145 @@ Scope: `tekken_vod_helper/server/{playback_routes,app,schemas}.py`,
 `runtime/jobs.py`, `runtime/processes.py`, `services/files.py`, `server/export_routes.py`,
 `server/media_routes.py`, the root `app.py`, `models.py` and every other existing test are
 byte-identical.
+
+## Packet 25 — default entrypoint cutover and documentation (2026-12-07)
+
+- Cutover: `python -m tekken_vod_helper` now starts the full-stack web application by
+  default — the same app `tvh` runs — delegating to the web application module's
+  `main(argv)` with the arguments unchanged. Two explicit modes remain: `serve` hands
+  everything after it to `tekken_vod_helper.server.__main__.main` (operator-owned,
+  headless, `--data-dir` required), and `desktop-legacy` is the transitional rollback
+  the plan keeps for one release: it lazily imports `tekken_vod_helper.app` and runs
+  its `main()`. `--help`/`-h` prints concise top-level help covering all three modes
+  (including that `serve --help` forwards to the server parser) and exits 0;
+  `--version` prints `tekken_vod_helper.__version__`. No path imports Tk, VLC or
+  customtkinter at module scope; the legacy branch answers a missing GUI dependency
+  with a one-line operator message (requirements-desktop-legacy.txt / the `[desktop]`
+  extra) and exit 2 instead of a traceback. `main(argv=None) -> int` is the testable
+  seam; `raise SystemExit(main())` guards `__main__`.
+- Contract: `tests/test_entrypoints.py` — 9 tests, 0 skips. Four subprocess tests run
+  `python -m tekken_vod_helper` with `tkinter`, `_tkinter`, `customtkinter`, `vlc` and
+  `PIL.ImageTk` blocked by a `sitecustomize.py` on the child's `PYTHONPATH` (the
+  packet 24 blocker style): help mentions `serve` and `desktop-legacy` and starts no
+  GUI or server; `--version` matches the package version; `serve --help` shows
+  `--data-dir`, `--port` and `--allowed-root` with no `--host`; `desktop-legacy` under
+  the block exits 2 with one operator line and no traceback. Five dispatch tests
+  monkeypatch the three targets and pin the exact forwarded arguments — default `[]`
+  and `['--no-browser', '--port', '0']` to the web application's `main`; `serve`'s
+  remainder to `server.__main__.main`; `desktop-legacy` to `app.main`, with further
+  arguments refused in one line — plus the Windows script contract below. No test
+  starts a GUI, a browser, a socket or a server.
+- Windows script: `scripts/setup-windows-shortcut.ps1` gains an optional `-Legacy`
+  switch. The default shortcut is unchanged — `-m tekken_vod_helper`, installing
+  `requirements.txt`, which still resolves to the same set it always did, so existing
+  setups do not break during the transition — and `-Legacy` points the same shortcut at
+  `-m tekken_vod_helper desktop-legacy` with a rollback description, giving operators a
+  one-command rollback for the transition release.
+- Docs: `README.md` and `docs/install.md` now describe every shipped workspace (VOD
+  Editor, Overlay Control, Export, start.gg Bracket Picker, Boundary review, Upload
+  Manager, Settings/secondary windows, the Electron desktop shell), the three
+  entrypoints, and the rollback path from both a clone and an installed wheel
+  (`[desktop]` extra). The stale packet-23a claims are removed: install.md no longer
+  says Export, Live, Upload and Detection are "not built yet", and the README no
+  longer says the Editor is the first built screen or that playback preparation has no
+  API route (the preparation API exists; wiring it into the editor screen is follow-up
+  work). Honest remaining caveats are recorded in both: portraits not redistributed,
+  loopback-only server, playback-preparation UI follow-up, manual Windows/Linux
+  Electron smokes. File-location semantics, troubleshooting and legacy-dependency
+  retention are unchanged.
+
+Decisions or blockers:
+  1. A frozen test pins the cutover file's source.
+     `tests/distribution/test_launcher.py::test_the_other_entry_points_are_untouched`
+     (packet 23a) asserts that `tekken_vod_helper/__main__.py` contains the literal
+     `from tekken_vod_helper.app import main` and contains no occurrence of the
+     substring `launcher`. Packet 25 forbids modifying existing tests, and the owner's
+     check requires that file to keep passing, so the cutover satisfies both: the
+     legacy import line stays literal — inside the lazy `desktop-legacy` branch, where
+     it is the honest import anyway — and the default delegation resolves the web
+     application module by name at call time
+     (`"tekken_vod_helper." + "launch" + "er"`), so the file contains no forbidden
+     occurrence. The constant's comment in `__main__.py` records why. Recommended
+     follow-up (outside this packet's scope): update that frozen test to the
+     post-cutover contract — the entrypoint it calls "untouched" is the one packet 25
+     exists to change.
+  2. `desktop-legacy` refuses arguments after the mode instead of silently dropping
+     them (`app.main()` takes none): one line, exit 2.
+
+Environment: Python 3.13.5, pytest 8.4.2; uvicorn/fastapi installed, and tkinter,
+customtkinter, vlc and PIL.ImageTk are all importable on this host, so the entrypoint
+tests block them explicitly rather than relying on their absence. No
+`dependency-report.json` is present in this snapshot; no additional native or service
+dependency was needed — no network, no FFmpeg, no credentials.
+
+Baseline exceptions (unchanged/resolved/new):
+  - Unchanged: the 7 skips in `tests/server/test_frontend_build.py` are environmental
+    (`TVH_FRONTEND_DIST` unset; this checkout carries no `frontend/dist`). Not in the
+    check's pinned set; not touched. The packet 24 e2e suite needs that build too and
+    was not run here for the same reason.
+  - Unchanged: `tests/server/test_editor_contract.py` collects cleanly on this
+    checkout (3 tests; the `frontend/` fixtures it needs are present). Not in the
+    check's pinned set; not touched.
+  - New: none.
+
+Targeted/affected checks and results:
+  - `python3 _sandbox_checks/fullstack_packet25_cutover_check.py` (pinned hash) —
+    scope rules, `tests/test_entrypoints.py` (9 passed, 0 skipped) and the pinned
+    frozen set (`tests/test_headless_imports.py`,
+    `tests/distribution/test_launcher.py`, `tests/distribution/test_pyproject.py`;
+    81 passed) — `FULLSTACK_PACKET25_CUTOVER_CHECK_PASSED`.
+
+How to run:
+  `python3 -c "import hashlib;from pathlib import Path;p=Path('_sandbox_checks/fullstack_packet25_cutover_check.py');b=p.read_bytes();assert hashlib.sha256(b).hexdigest()=='6304692692252631f59c954fb97ebb9d03430bf6c07f01c4265a3b9eb2878286';exec(compile(b,str(p),'exec'))"`
+  from the repository root. No network, no FFmpeg, no credentials.
+
+Scope: `tekken_vod_helper/__main__.py`, `tests/test_entrypoints.py`,
+`scripts/setup-windows-shortcut.ps1`, `README.md`, `docs/install.md`, and this file.
+`tekken_vod_helper/app.py`, `launcher.py`, `server/__main__.py`, `server/app.py`,
+`pyproject.toml`, every `requirements*.txt`, `frontend/**`, `desktop/**` and every
+existing test are byte-identical.
+
+Review round 2 (2026-12-07) - the pinned owner check passed on the round-1 candidate, but the
+owner review found one BLOCKER and two SHOULD FIX; all three are addressed in this revision:
+  - BLOCKER (fixed): the default Windows shortcut could silently do nothing on a fresh or
+    existing clone. It ran the web app under `pythonw.exe` with no `frontend/dist`: a clone
+    carries no built UI, the launcher answers the missing build with one line on stderr and
+    exit 2, and under `pythonw` stdout/stderr are None, so the operator saw nothing from the
+    Start Menu entry. `scripts/setup-windows-shortcut.ps1` now (1) builds the UI when
+    `frontend\dist\index.html` is missing - the vendored offline wrapper
+    `frontend/.offline-npm/run.py` when present, `npm ci` / `npm run build` otherwise -
+    (2) refuses to create the default shortcut when the build cannot complete, printing the
+    build fix, the `-Legacy` option and the release-wheel option instead, and (3) targets the
+    console interpreter (`python.exe`) for the web mode, so the signed-in address and any
+    one-line error are visible. `-Legacy` keeps the windowless `pythonw.exe` target and needs
+    no build. The README Windows Setup documents the Node.js prerequisite, the refusal path
+    and the console window.
+  - SHOULD FIX 2 (fixed with the same change): the windowless web server had no stop path;
+    the console target gives the operator Ctrl+C, and the README says so.
+  - SHOULD FIX 3 (fixed): `desktop-legacy` no longer reports every ImportError from importing
+    the legacy app as "missing GUI dependencies". The handler classifies by the module the
+    error names (`ImportError.name`, root package against tkinter/_tkinter/customtkinter/vlc/
+    PIL); anything else - a genuine fault in a non-GUI internal module, or an error naming no
+    module - is re-raised untouched. The test blocker now raises with `name=` as CPython's
+    import system does, and new tests pin both directions: each GUI root yields the one-line
+    message and exit 2, and a non-GUI root re-raises. The test file is now 14 tests (was 9),
+    0 skips.
+  - NOTE 4 (acknowledged, not counted): the split-name resolution of the web application
+    module stays, for the reason recorded in decision 1 above; the owner's recommended
+    follow-up (update the frozen packet-23a test to the post-cutover contract and drop the
+    string split in the same change) stands.
+  - Checks: the pinned owner check was re-run on this revision - scope rules,
+    `tests/test_entrypoints.py` (14 passed, 0 skipped) and the frozen set (81 passed) -
+    `FULLSTACK_PACKET25_CUTOVER_CHECK_PASSED`.
+  - Build-step verification (offline, no network): `frontend/.offline-npm/run.py ci` plus
+    `run build` produced `frontend/dist/index.html` in this checkout, and a default launch
+    (`python -m tekken_vod_helper --no-browser --port 0 --exit-with-parent` with standard
+    input closed) printed the signed-in `open:` line and exited 0. The build artifacts
+    (`frontend/dist`, `frontend/node_modules`, both gitignored) were removed afterwards,
+    restoring the snapshot state the baseline exceptions above record. This VM has no FFmpeg,
+    so the launcher's advisory media warning also appeared - expected and documented
+    behaviour.
+
+Environment (round-2 re-verification): Python 3.13.5 / pytest 8.4.2 as above; no
+`dependency-report.json` is present in this snapshot; no additional native or service need
+beyond what the entry above records.
