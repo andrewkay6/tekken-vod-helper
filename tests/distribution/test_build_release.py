@@ -183,6 +183,7 @@ def test_the_metadata_is_the_installed_contract(built: tuple[Path, list[str]]) -
     assert sorted(required) == sorted(
         [
             "fastapi<0.166,>=0.165",
+            "opentelemetry-api<1.46",
             "pillow<13,>=12",
             "uvicorn<0.55,>=0.54",
             "websocket-client<2,>=1.8",
