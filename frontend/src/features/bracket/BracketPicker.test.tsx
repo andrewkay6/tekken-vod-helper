@@ -7,8 +7,14 @@
   shapes `server/schemas.py` defines — which is what makes a stale write and a recovered one
   distinguishable rather than theoretical.
 
-  The last block puts the window back in the shell, because the rules that matter most here — no
-  mode switch, the window's own title, no decorative furniture — are the frame's, not the
+  The board blocks pin the unified canvas: Winners, Losers and Finals on one surface with no
+  tabs between them, one connector path per feeding pair, the event selector only when a
+  tournament holds more than one event, and the overlay apply announcing itself on the
+  BroadcastChannel — which this file mocks, because jsdom carries no BroadcastChannel and the
+  announcement is the contract, not the channel.
+
+  The last block puts the window back in the shell, because the rules that matter most here —
+  no mode switch, the window's own title, no decorative furniture — are the frame's, not the
   screen's. There is no jest-dom in this project, so every assertion is a plain matcher over a
   real attribute.
 */
@@ -25,6 +31,7 @@ import {
   type HttpMethod,
   type Session,
 } from "../../api/client";
+import { announceOverlayChange } from "../../overlaySync";
 import type { ProjectEnvelope, ProjectMatch, ProjectStateView } from "../editor/api";
 import {
   HttpBracketApi,
@@ -43,6 +50,16 @@ import {
   type StartggTournament,
 } from "./api";
 import { BracketPicker, formatTournamentDate, setSummary } from "./BracketPicker";
+
+// The announce is a same-origin BroadcastChannel write jsdom does not carry, so the channel
+// call is mocked and the assertion lands on the contract: an accepted overlay apply announces.
+vi.mock("../../overlaySync", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../overlaySync")>();
+  return {
+    ...actual,
+    announceOverlayChange: vi.fn(),
+  };
+});
 
 // ----------------------------------------------------------------------- the fixture
 
@@ -146,6 +163,20 @@ const GRAND_FINAL = bracketSet({
   state: 0,
   state_label: "",
 });
+const DOUBLES_FIRST = bracketSet({
+  label: "Tekken 8 Doubles - Winners Round 1 - Ken & Steve vs Lee & Paul",
+  id: "19001",
+  event_name: "Tekken 8 Doubles",
+  round_name: "Winners Round 1",
+  round: 1,
+  identifier: "A1",
+  player1: "Ken & Steve",
+  player2: "Lee & Paul",
+  character1: "",
+  character2: "",
+  state: 1,
+  state_label: "Pending",
+});
 
 const EVENT: StartggEvent = {
   event_name: "Tekken 8 Singles",
@@ -181,6 +212,21 @@ function board(overrides: Partial<StartggSet> = {}): { sets: StartggSet[]; group
         })),
       },
     ],
+  };
+}
+
+/** The same tournament with a second event, which is what makes the event selector appear. */
+function twoEventBoard(): { sets: StartggSet[]; grouped: StartggEvent[] } {
+  const base = board();
+  const doubles: StartggEvent = {
+    event_name: "Tekken 8 Doubles",
+    sections: [
+      { section_name: "Winners", rounds: [{ round_name: "Winners Round 1", sets: [DOUBLES_FIRST] }] },
+    ],
+  };
+  return {
+    sets: [...base.sets, DOUBLES_FIRST],
+    grouped: [...base.grouped, doubles],
   };
 }
 
@@ -458,12 +504,21 @@ function applyMatch(): HTMLButtonElement {
   return screen.getByRole("button", { name: "Apply to Match" }) as HTMLButtonElement;
 }
 
+function connectors(): SVGPathElement[] {
+  return [...document.querySelectorAll<SVGPathElement>("path.bracket__connector")];
+}
+
+function hotConnectors(): SVGPathElement[] {
+  return [...document.querySelectorAll<SVGPathElement>("path.bracket__connector--hot")];
+}
+
 /** The decorative furniture the owner ruled out, recognised by class name and by element. */
 const BANNED = '[class*="eyebrow"], [class*="subtitle"], [class*="tagline"], [class*="caption"]';
 
 afterEach(() => {
   window.history.replaceState(null, "", "/");
   document.title = "";
+  vi.mocked(announceOverlayChange).mockClear();
 });
 
 // ------------------------------------------------------------------------ the routes
@@ -605,31 +660,12 @@ describe("opening the window", () => {
     expect(api.projectCalls).toBe(1);
     expect(api.tournamentCalls).toBe(1);
     expect(api.setsCalls).toEqual([{ slug: BASEMENT.slug, refresh: false }]);
+    // The unified board draws every section at once, so every set is on the canvas.
     expect(
-      screen.getByText("1 event · 8 entrants · 4 of 6 sets shown"),
+      screen.getByText("1 event · 8 entrants · 6 of 6 sets shown"),
     ).toBeTruthy();
     expect(tournamentRows()[0]?.getAttribute("aria-pressed")).toBe("true");
     expect(tournamentRows()[1]?.getAttribute("aria-pressed")).toBe("false");
-  });
-
-  it("groups the board into the sections, rounds and cards the server arranged", async () => {
-    await openPicker(new FakeApi());
-
-    // The Winners tab opens, and it owns its two rounds.
-    expect(
-      screen.getAllByRole("tab").map((tab) => tab.textContent),
-    ).toEqual(["Winners", "Losers", "Finals"]);
-    expect(
-      within(screen.getByRole("group", { name: "Winners Quarter-Final" })).getAllByRole("button"),
-    ).toHaveLength(3);
-    expect(
-      within(screen.getByRole("group", { name: "Winners Semi-Final" })).getAllByRole("button"),
-    ).toHaveLength(1);
-    // A card says who is playing, what the project knows they play, and how far the set got.
-    expect(setCard(/Tetsu vs Mochi/).textContent).toBe("Tetsu vs Mochi16Pending");
-    expect(setCard(/googy vs PWDDA/).textContent).toBe("googy vs PWDDA | ArizNina / Reina14Done");
-    // A set from another section is not drawn here: the tab is the section, not a filter.
-    expect(screen.queryByRole("button", { name: /ARK vs Lowkey/ })).toBeNull();
   });
 
   it("says so when the project points at nothing yet", async () => {
@@ -828,24 +864,134 @@ describe("choosing a tournament", () => {
   });
 });
 
-describe("the board's tabs and filter", () => {
-  it("moves between the sections the bracket has", async () => {
-    const user = userEvent.setup();
-    const api = new FakeApi();
-    await openPicker(api);
+// --------------------------------------------------------------- the unified board
 
-    await user.click(screen.getByRole("tab", { name: "Losers" }));
+describe("the unified board", () => {
+  it("draws Winners, Losers and Finals together, with no tabs to switch between them", async () => {
+    await openPicker(new FakeApi());
 
-    expect(screen.getByRole("tab", { name: "Losers" }).getAttribute("aria-selected")).toBe("true");
+    // One canvas, every section: the whole reason the board is not a row of tabs.
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.getByRole("group", { name: "Winners Quarter-Final" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Winners Semi-Final" })).toBeTruthy();
     expect(screen.getByRole("group", { name: "Losers Round 1" })).toBeTruthy();
-    expect(screen.queryByRole("group", { name: "Winners Quarter-Final" })).toBeNull();
-    expect(setCard(/ARK vs Lowkey/).textContent).toContain("King / Jin");
-    // Switching a section is reading what was already sent.
-    expect(api.setsCalls).toHaveLength(1);
-    expect(screen.getByText("1 event · 8 entrants · 1 of 6 sets shown")).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Grand Final" })).toBeTruthy();
+    expect(
+      within(screen.getByRole("group", { name: "Winners Quarter-Final" })).getAllByRole("button"),
+    ).toHaveLength(3);
+    expect(
+      within(screen.getByRole("group", { name: "Losers Round 1" })).getAllByRole("button"),
+    ).toHaveLength(1);
+    // Each track is named the way start.gg labels one, and the rounds carry their own headings.
+    expect(screen.getByRole("heading", { name: "Winners Bracket", level: 3 })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Losers Bracket", level: 3 })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Finals", level: 3 })).toBeTruthy();
   });
 
-  it("filters sets by player, character, round or state", async () => {
+  it("draws each card as two player slots with the badge, the tags and the state styling", async () => {
+    await openPicker(new FakeApi());
+
+    // Gutter badge first, then the two slots: name and known character per player.
+    expect(setCard(/googy vs PWDDA/).textContent).toBe("14googyNinaPWDDA | ArizReina");
+    expect(setCard(/Kazumi vs Brisk/).textContent).toBe("15KazumiLiliBriskBryan");
+    // A set with no known characters draws the names only, and a TBD side says so.
+    expect(setCard(/Tetsu vs Mochi/).textContent).toBe("16TetsuMochi");
+    expect(setCard(/TBD vs TBD/).textContent).toBe("31TBDTBD");
+    // The state is the card's own styling: a live set pulses, a done set keeps its names,
+    // and a pending or TBD set stays muted.
+    expect(setCard(/googy vs Kazumi/).className).toContain("bracket__set--live");
+    expect(setCard(/googy vs PWDDA/).className).toContain("bracket__set--done");
+    expect(setCard(/Tetsu vs Mochi/).className).toContain("bracket__set--pending");
+    expect(setCard(/TBD vs TBD/).className).toContain("bracket__set--pending");
+  });
+
+  it("keeps the provider's state word on the card's own label", async () => {
+    await openPicker(new FakeApi());
+
+    expect(setCard(/googy vs PWDDA/).getAttribute("aria-label")).toContain("Done");
+    expect(setCard(/googy vs Kazumi/).getAttribute("aria-label")).toContain("Active");
+    expect(setCard(/Tetsu vs Mochi/).getAttribute("aria-label")).toContain("Pending");
+    // A set whose provider state is 0 carries no word at all, and the label says no lie.
+    expect(setCard(/TBD vs TBD/).getAttribute("aria-label")).toBe(
+      "Set 31 · TBD vs TBD · Grand Final",
+    );
+  });
+
+  it("draws one connector per feeding pair, from the round that feeds to the round it feeds", async () => {
+    await openPicker(new FakeApi());
+
+    // The winners' quarter-final folds into the semi-final, and both sides meet in the grand
+    // final: five feeds for this board.
+    expect(connectors()).toHaveLength(5);
+    const pairs = connectors().map(
+      (path) => `${path.getAttribute("data-from")}>${path.getAttribute("data-to")}`,
+    );
+    expect(pairs).toContain(`${QF_GOOGY.label}>${SF_GOOGY.label}`);
+    expect(pairs).toContain(`${QF_KAZUMI.label}>${SF_GOOGY.label}`);
+    expect(pairs).toContain(`${QF_TETSU.label}>${SF_GOOGY.label}`);
+    expect(pairs).toContain(`${SF_GOOGY.label}>${GRAND_FINAL.label}`);
+    expect(pairs).toContain(`${LOSERS_FIRST.label}>${GRAND_FINAL.label}`);
+    // Every path is an orthogonal run from one card edge to the next.
+    for (const path of connectors()) {
+      expect(path.getAttribute("d")).toMatch(/^M \d+ \d+ H \d+ V \d+ H \d+$/);
+    }
+  });
+
+  it("highlights the connectors of the selected set, and of the set under the pointer", async () => {
+    const user = userEvent.setup();
+    await openPicker(new FakeApi());
+
+    await user.click(setCard(/googy vs PWDDA/));
+    // The selected set's own feed lights up; the board's other four stay neutral.
+    expect(hotConnectors()).toHaveLength(1);
+    expect(hotConnectors()[0]?.getAttribute("data-from")).toBe(QF_GOOGY.label);
+
+    const losersCard = setCard(/ARK vs Lowkey/);
+    fireEvent.mouseEnter(losersCard);
+    // The pointer wins while it is on the board: the hovered set's feed lights instead.
+    expect(hotConnectors()).toHaveLength(1);
+    expect(hotConnectors()[0]?.getAttribute("data-from")).toBe(LOSERS_FIRST.label);
+
+    fireEvent.mouseLeave(losersCard);
+    // And the selection's highlight comes back when the pointer leaves.
+    expect(hotConnectors()[0]?.getAttribute("data-from")).toBe(QF_GOOGY.label);
+  });
+
+  it("hides the event selector when the tournament holds one event", async () => {
+    await openPicker(new FakeApi());
+
+    expect(screen.queryByRole("combobox", { name: "Event" })).toBeNull();
+  });
+
+  it("switches the unified board to the chosen event when there is more than one", async () => {
+    const user = userEvent.setup();
+    const api = new FakeApi();
+    api.bracket = twoEventBoard();
+    await openPicker(api);
+
+    const selector = screen.getByRole("combobox", { name: "Event" }) as HTMLSelectElement;
+    expect([...selector.options].map((option) => option.value)).toEqual([
+      "Tekken 8 Singles",
+      "Tekken 8 Doubles",
+    ]);
+    // The first event is on the canvas, and the second is one pick away — still no tabs.
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(setCard(/googy vs PWDDA/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Ken & Steve/ })).toBeNull();
+    expect(screen.getByText("2 events · 10 entrants · 6 of 7 sets shown")).toBeTruthy();
+
+    await user.selectOptions(selector, "Tekken 8 Doubles");
+
+    expect(setCard(/Ken & Steve vs Lee & Paul/).textContent).toBe("A1Ken & SteveLee & Paul");
+    expect(screen.queryByRole("button", { name: /googy vs PWDDA/ })).toBeNull();
+    expect(screen.getByText("2 events · 10 entrants · 1 of 7 sets shown")).toBeTruthy();
+  });
+});
+
+// ------------------------------------------------------------- filtering the board
+
+describe("the board's filter", () => {
+  it("filters sets by player, character, round or state on the one canvas", async () => {
     const user = userEvent.setup();
     const api = new FakeApi();
     await openPicker(api);
@@ -855,32 +1001,23 @@ describe("the board's tabs and filter", () => {
     expect(screen.getAllByRole("button", { name: /Kazumi/ })).toHaveLength(2);
     expect(screen.queryByRole("button", { name: /Tetsu vs Mochi/ })).toBeNull();
     expect(screen.getByText("1 event · 8 entrants · 2 of 6 sets shown")).toBeTruthy();
+    // The rounds that lost every set lost their columns, and the connectors followed.
+    expect(connectors()).toHaveLength(1);
+    expect(
+      connectors()[0]?.getAttribute("data-from"),
+    ).toBe(QF_KAZUMI.label);
 
     await user.clear(filter);
     await user.type(filter, "grand final");
-    // The tab owns the view: a Finals set is not drawn under Winners.
-    expect(await screen.findByText("No set matches that filter.")).toBeTruthy();
-    await user.click(screen.getByRole("tab", { name: "Finals" }));
+    // There is no tab owning the view: the Grand Final is right there on the one canvas.
     expect(screen.getAllByRole("button", { name: /TBD vs TBD/ })).toHaveLength(1);
+    expect(screen.getByText("1 event · 8 entrants · 1 of 6 sets shown")).toBeTruthy();
 
-    await user.click(screen.getByRole("tab", { name: "Winners" }));
     await user.clear(filter);
     await user.type(filter, "nobody is playing");
     expect(await screen.findByText("No set matches that filter.")).toBeTruthy();
+    expect(connectors()).toHaveLength(0);
     expect(api.setsCalls).toHaveLength(1);
-  });
-
-  it("shows the provider's state word when it sent one and says Unknown when it did not", async () => {
-    const user = userEvent.setup();
-    await openPicker(new FakeApi());
-
-    expect(setCard(/Kazumi vs Brisk/).textContent).toContain("Done");
-    expect(setCard(/googy vs Kazumi/).textContent).toContain("Active");
-    expect(setCard(/Tetsu vs Mochi/).textContent).toContain("Pending");
-
-    // A set whose provider state is 0 has no word at all, and the card has to say so.
-    await user.click(screen.getByRole("tab", { name: "Finals" }));
-    expect(setCard(/TBD vs TBD/).textContent).toContain("Unknown");
   });
 });
 
@@ -911,11 +1048,12 @@ describe("applying a set", () => {
     expect(applyMatch().disabled).toBe(false);
   });
 
-  it("loads the set onto the scoreboard and says it is on stream", async () => {
+  it("loads the set onto the scoreboard, announces it to the other windows, and says it is on stream", async () => {
     const user = userEvent.setup();
     const api = new FakeApi();
     await openAndPick(api, /googy vs PWDDA/);
 
+    expect(announceOverlayChange).not.toHaveBeenCalled();
     await user.click(applyOverlay());
 
     expect(api.overlayCalls).toEqual([
@@ -933,6 +1071,9 @@ describe("applying a set", () => {
         "Loaded googy vs PWDDA | Ariz (Nina / Reina) onto the scoreboard. It is on stream now.",
       ),
     ).toBeTruthy();
+    // Overlay Control is a different window with no push channel of its own: the picker's
+    // announce on the BroadcastChannel is what makes it follow.
+    expect(announceOverlayChange).toHaveBeenCalledTimes(1);
   });
 
   it("offers the characters it last set as the next apply's current observation", async () => {
@@ -949,6 +1090,7 @@ describe("applying a set", () => {
     expect(api.overlayCalls[1]?.fields.currentCharacter2).toBe("Reina");
     // And the revision the first apply returned is the one the second wrote against.
     expect(api.overlayCalls[1]?.revision).toBe(8);
+    expect(announceOverlayChange).toHaveBeenCalledTimes(2);
   });
 
   it("loads the set into the row the operator chose, with that row's own pairs", async () => {
@@ -976,6 +1118,9 @@ describe("applying a set", () => {
       await screen.findByText("Loaded googy vs PWDDA | Ariz onto match 2 of Tekken 8 Singles."),
     ).toBeTruthy();
     expect(target().value).toBe("m_0002");
+    // The match apply writes one row of the project; it is not the scoreboard, and announces
+    // nothing on the overlay channel.
+    expect(announceOverlayChange).not.toHaveBeenCalled();
   });
 
   it("settles the row it wrote so the next apply offers the pairs it put there", async () => {
@@ -1090,8 +1235,9 @@ describe("a refusal is a screen, not a retry", () => {
     await user.click(applyOverlay());
 
     expect(await screen.findByText(/This project changed in another window/)).toBeTruthy();
-    // Nothing is repeated on the operator's behalf.
+    // Nothing is repeated on the operator's behalf, and nothing announced: the write was refused.
     expect(api.overlayCalls).toHaveLength(1);
+    expect(announceOverlayChange).not.toHaveBeenCalled();
 
     api.applyOverlayError = null;
     await user.click(screen.getByRole("button", { name: "Reload project" }));
@@ -1103,6 +1249,7 @@ describe("a refusal is a screen, not a retry", () => {
     await user.click(applyOverlay());
     await waitFor(() => expect(api.overlayCalls).toHaveLength(2));
     expect(api.overlayCalls[1]?.revision).toBe(11);
+    expect(announceOverlayChange).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a refused label an error rather than a conflict", async () => {
@@ -1125,6 +1272,7 @@ describe("a refusal is a screen, not a retry", () => {
     expect(screen.queryByRole("button", { name: "Reload project" })).toBeNull();
     // Not retryable: repeating it would only ask again to be refused.
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(announceOverlayChange).not.toHaveBeenCalled();
   });
 
   it("answers a token that went away mid-session with the same guidance", async () => {
@@ -1137,6 +1285,7 @@ describe("a refusal is a screen, not a retry", () => {
 
     expect(await screen.findByText(/No start\.gg API token is saved/)).toBeTruthy();
     expect(screen.queryByText(/changed in another window/)).toBeNull();
+    expect(announceOverlayChange).not.toHaveBeenCalled();
   });
 
   it("answers a board that cannot be fetched with the server's sentence", async () => {

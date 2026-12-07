@@ -7901,3 +7901,81 @@ Next packet and its exact read/write scope:
   backend exited and 1337 was free within 0.6 s. The same run with the old spawn settings left
   the backend alive and 1337 held. Launcher tests cover the flag, and the desktop test pins the new
   arguments and stdin pipe.
+
+## Bracket picker polish — one unified start.gg-style board (2026-12-04)
+
+- Reported by the owner: the Bracket Picker (`/window/bracket-picker`) should look legitimate and
+  polished, like start.gg's own bracket and set views — the Python/Tk app severely limited what it
+  could look like, and the web UI should not. Critically, Winners and Losers must NOT be split into
+  separate tabs: the bracket is one unified canvas, the way start.gg presents a double-elimination
+  bracket.
+- Scope: `frontend/src/features/bracket/**` and this file only. No Python file, no schema, no
+  route, no service, no `package.json`/`package-lock.json`, no `theme.css` and no other feature
+  folder was touched; every packet 18a API call, `BracketPickerProps`, `setSummary` and the
+  revision/409/503 rules are intact.
+- Changed:
+  - New `frontend/src/features/bracket/layout.ts`: the unified canvas's geometry as pure,
+    deterministic functions of the server's own `event -> section -> round -> set` grouping —
+    no DOM measurement, so the cards and the SVG connectors are drawn from the same numbers.
+    Sections become tracks by name (winners-shaped on top, losers-shaped below, finals-shaped in
+    a column aligned right and centred between the tracks, anything else as tracks of its own in
+    the server's order), which covers both the real provider data — where packet 17 groups
+    "Grand Final" into the Winners section, so the finals rounds are the winners track's last
+    columns — and boards that carry a Finals section. Each later round centres on the sets that
+    feed it under `floor(j * n / k)`, the mapping an elimination bracket always resolves by: a
+    full bracket halves, byes fold onto the set that receives them, and the count is finite for
+    any counts a filter can leave behind. Connector paths are orthogonal runs
+    (`M x1 y1 H mid V y2 H x2`) between card edges.
+  - `BracketPicker.tsx`: the section tabs are gone. One scrollable/pannable canvas draws every
+    section of the selected event together — Winners Bracket track on top, Losers Bracket below,
+    the Finals column to the right — with section headings, round column headings over every
+    round, and one SVG connector path per feeding pair, highlighted in the accent for the
+    selected set and, while the pointer is on the board, the hovered one. A tournament with more
+    than one event keeps an event selector (shown only when there is more than one) — the board's
+    one selector, because Winners and Losers are one canvas and never tabs. The filter now takes
+    sets out of the grouping itself, so a round that loses every set loses its column and the
+    connectors follow. Everything else on the screen is unchanged: the tournament sidebar with
+    its search, dates and Refresh; the Refresh sets button; the action bar with the selected-set
+    summary, Apply to Overlay (publishes, announces on the BroadcastChannel and says it is on
+    stream), Apply to Match with the `?match_id=`-seeded target selector, Close, the 409
+    recovery screen, the 503 missing-token guidance and the API error notices.
+  - start.gg-caliber set cards: a compact two-row slot per player (top = Player 1, bottom =
+    Player 2) with the characters this project remembers as tags beside the names, the set
+    identifier as a badge in the left gutter, and the state carried by the card's own styling —
+    an accent border and pulse for a live set, an ok edge for a done one, muted names for a
+    pending or TBD one — plus the provider's state word on the card's accessible label. Clicking
+    a card selects it with the accent ring.
+  - `bracket.css`: the board's own geometry rebuilt for the canvas (absolutely-positioned cards
+    over the connector layer, the pulse, the state edge, the event selector) out of the
+    theme.css tokens; no eyebrow labels, no static taglines, no remote assets.
+  - Tests: `BracketPicker.test.tsx` rewritten for the unified board — 46 checks, zero skips —
+    covering the no-tabs rendering (Winners, Losers and Finals groups on one canvas), the
+    connector paths (five feeds on the fixture board, orthogonal runs, selected/hovered
+    highlight), filtering on the one canvas, selection, the event selector, Apply to Overlay
+    including the `announceOverlayChange` call (mocked, because jsdom 27 carries no
+    BroadcastChannel and the announcement is the contract), Apply to Match via `?match_id=`, the
+    409 conflict recovery, the 503 missing-token guidance, the error states and the shell frame.
+    New `layout.test.ts` (14 checks) pins the geometry as pure functions: section roles and
+    headings, round stacking and centring, the bye fold, the connector shape, the finals column
+    placement and its cross feeds, the winners-grouped grand final chain, the empty layout and
+    determinism. No other frontend test file was touched; all 424 frontend checks pass.
+- Contract gaps (reported, not papered over):
+  1. `StartggSetView` carries no score and no winner, so no score column and no winner
+     emphasis is drawn — packet 18c's gap 3, unchanged; the "done" styling is the most the
+     frozen view can honestly say.
+  2. The grouping carries no set-to-set links, so the feeds between rounds are derived from
+     round adjacency (`floor(j * n / k)`), which is what an elimination bracket resolves by but
+     is a derivation, not data. A real cross-bracket losers draw can pair sets differently than
+     the derivation assumes; the lines are geometry, and the sets, players and states remain
+     the provider's own.
+  3. A section's role is read off its name (as packet 17's `_section_name` does), so a provider
+     that named a winners section something with no "winner" in it would draw it as its own
+     track rather than the top one.
+- Verification: offline `npm ci`, `run test` (424 passed across 13 files, none skipped),
+  `run typecheck` (clean) and `run build` through the vendored runner; the owner check
+  `python3 _sandbox_checks/fullstack_bracket_polish_check.py` -> `FULLSTACK_BRACKET_POLISH_CHECK_PASSED`.
+  No native or service dependency was added; nothing here needs the network.
+- Manual check still required of the owner: open `/window/bracket-picker` against a real token
+  and confirm the unified board matches what start.gg shows for that tournament — track order,
+  round columns, the feeds the derived connectors draw, and the finals column for a board with
+  one — at the window's 1180x700.

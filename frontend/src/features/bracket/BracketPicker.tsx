@@ -1,32 +1,35 @@
 /** The start.gg Bracket Picker window: a tournament, its bracket, and the two ways in.
 
-  The layout is `#bracket` in `prototypes/desktop-mockups/mockups.html` and the legacy Tk bracket
-  window it stands for: the tournament list with its search on the left, the section tabs, the
-  round columns of set cards, and the action bar across the bottom. Everything the window asks is
-  a packet 18a route, so it holds no bracket logic of its own — the board arrives from `grouped`
-  already arranged event -> section -> round -> set, and a set is addressed by the label the
-  provider gave it rather than by anything this screen could invent.
+  The board is one start.gg-style canvas, not a row of tabbed columns: the Winners Bracket
+  track on top, the Losers Bracket track below it, the Finals column aligned to the right and
+  centred between the two, round column headings over every round, and SVG connector paths
+  joining each feeding set to the set it feeds — the way a double-elimination bracket is
+  actually read, and the way start.gg presents one. The geometry of that canvas is computed in
+  `layout.ts` as pure functions of the server's own `event -> section -> round -> set`
+  grouping, so the cards and the connectors are drawn from the same numbers.
 
-  Three rules shape the rest.
+  Everything the window asks is a packet 18a route, and a set is addressed by the label the
+  provider gave it rather than by anything this screen could invent. Three rules shape the rest.
 
   **The revision is borrowed, never held.** Every write carries the revision this window last
-  read, and every answer returns the one to write against next — including `GET .../sets`, which
-  moves it when loading a bracket grew the player roster. A `409 revision_conflict` is a screen
-  rather than a message, and it retries nothing: a set applied twice because a reload was quick
-  enough is a scoreboard nobody asked for.
+  read, and every answer returns the one to write against next — including `GET .../sets`,
+  which moves it when loading a bracket grew the player roster. A `409 revision_conflict` is
+  a screen rather than a message, and it retries nothing: a set applied twice because a reload
+  was quick enough is a scoreboard nobody asked for.
 
   **Nothing is repeated for the user.** No path, no token, no provider payload. A start.gg
-  failure comes back as the server's own sentence and code, and a missing credential comes back
-  as guidance toward Settings, because the token lives in the desktop app's keyring and the most
-  this page can do is point at it.
+  failure comes back as the server's own sentence and code, and a missing credential comes
+  back as guidance toward Settings, because the token lives in the desktop app's keyring and
+  the most this page can do is point at it.
 
-  **The two applies are not the same action.** Overlay fills the scoreboard and publishes
-  nothing — Apply on the Overlay Control mode is the click that means it — while Match writes
-  into one row of the open project. Each therefore offers its own evidence: the characters this
+  **The two applies are not the same action.** Overlay fills the scoreboard, publishes it, and
+  announces the change on the BroadcastChannel so Overlay Control follows; Match writes into
+  one row of the open project. Each therefore offers its own evidence: the characters this
   window last put beside the two names, and the pairs currently sitting on the target row.
 */
 
 import {
+  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -46,6 +49,7 @@ import {
   type StartggSet,
   type StartggTournament,
 } from "./api";
+import { CARD_H, CARD_W, layoutBracket } from "./layout";
 import "./bracket.css";
 
 /** The mockup's refresh glyph, drawn by both icon buttons. */
@@ -56,14 +60,6 @@ interface Board {
   slug: string;
   sets: StartggSet[];
   grouped: StartggEvent[];
-}
-
-/** One rendered column of the board: a round, already narrowed by the tab and the filter. */
-interface Column {
-  key: string;
-  event: string;
-  round: string;
-  sets: StartggSet[];
 }
 
 export interface BracketPickerProps {
@@ -114,20 +110,12 @@ function namesOn(entry: OverlayStateView): string {
   return `${entry.p1name || "TBD"} vs ${entry.p2name || "TBD"}`;
 }
 
-/** The line the mockup puts in its status bar: which set this is, in the operator's words. */
+/** The line the action bar puts under the board: which set this is, in the operator's words. */
 export function setSummary(entry: StartggSet): string {
   const which = entry.identifier !== "" ? `Set ${entry.identifier}` : `Set ${entry.id}`;
   const round =
     entry.round_name !== "" ? entry.round_name : entry.round > 0 ? `Round ${entry.round}` : "";
   return [which, playersOf(entry), round].filter((part) => part !== "").join(" · ");
-}
-
-/** The characters this project remembers for the two names, or nothing when it knows neither. */
-function charactersOf(entry: StartggSet): string {
-  if (entry.character1 === "" && entry.character2 === "") {
-    return "";
-  }
-  return `${entry.character1 || "?"} / ${entry.character2 || "?"}`;
 }
 
 const MONTHS = [
@@ -177,17 +165,6 @@ function matchesNeedle(entry: StartggSet, needle: string): boolean {
   return haystack.includes(needle);
 }
 
-/** The provider's state word, coloured the way the mockup colours a finished set. */
-function statePill(entry: StartggSet): string {
-  if (entry.state === 3) {
-    return "pill ok";
-  }
-  if (entry.state === 2) {
-    return "pill acc";
-  }
-  return "pill";
-}
-
 /** One option of the target selector, numbered the way the editor's table numbers its rows. */
 function matchOption(row: ProjectMatch, index: number): string {
   return `${index + 1} · ${
@@ -200,17 +177,47 @@ function openedForMatch(): string {
   return new URLSearchParams(window.location.search).get("match_id") ?? "";
 }
 
-/** The section names in bracket order, first appearance winning, straight off the server's board. */
-function sectionNamesOf(board: Board | null): string[] {
-  const found: string[] = [];
-  for (const event of board?.grouped ?? []) {
-    for (const section of event.sections) {
-      if (!found.includes(section.section_name)) {
-        found.push(section.section_name);
-      }
-    }
+/**
+ * One card of the board: the set at the spot `layout.ts` computed for it.
+ *
+ * The card is a start.gg-style two-row slot — top slot Player 1, bottom slot Player 2 — with
+ * the identifier badge in the left gutter, the characters this project remembers as tags
+ * beside the names, and the provider's state carried by the card's own styling (an accent
+ * border and pulse for a live set, an ok edge for a done one, muted names for a pending or
+ * TBD one) and by its accessible label, which is the set summary with the state word behind
+ * it. The frozen view carries no score and no winner, so neither is drawn.
+ */
+function setCardLabel(entry: StartggSet): string {
+  return entry.state_label === "" ? setSummary(entry) : `${setSummary(entry)} · ${entry.state_label}`;
+}
+
+function setCardClass(entry: StartggSet, isSelected: boolean): string {
+  const classes = ["bracket__set"];
+  if (entry.state === 2) {
+    classes.push("bracket__set--live");
+  } else if (entry.state === 3) {
+    classes.push("bracket__set--done");
+  } else {
+    classes.push("bracket__set--pending");
   }
-  return found;
+  if (isSelected) {
+    classes.push("bracket__set--sel");
+  }
+  return classes.join(" ");
+}
+
+/** One player slot of a card: the name, the known character if there is one, TBD if not. */
+function playerSlot(entry: StartggSet, slot: 1 | 2) {
+  const name = slot === 1 ? entry.player1 : entry.player2;
+  const character = slot === 1 ? entry.character1 : entry.character2;
+  return (
+    <span
+      className={name === "" ? "bracket__set-row bracket__set-row--empty" : "bracket__set-row"}
+    >
+      <span className="bracket__set-name">{name === "" ? "TBD" : name}</span>
+      {character === "" ? null : <span className="bracket__set-tag">{character}</span>}
+    </span>
+  );
 }
 
 export function BracketPicker({ api, matchId }: BracketPickerProps) {
@@ -219,7 +226,8 @@ export function BracketPicker({ api, matchId }: BracketPickerProps) {
   const [board, setBoard] = useState<Board | null>(null);
   const [matches, setMatches] = useState<ProjectMatch[]>([]);
   const [selectedLabel, setSelectedLabel] = useState<string | null>(null);
-  const [section, setSection] = useState("");
+  const [hoveredLabel, setHoveredLabel] = useState<string | null>(null);
+  const [eventChoice, setEventChoice] = useState<string | null>(null);
   const [tournamentQuery, setTournamentQuery] = useState("");
   const [filter, setFilter] = useState("");
   const [wantedMatchId, setWantedMatchId] = useState<string>(() => matchId ?? openedForMatch());
@@ -258,7 +266,6 @@ export function BracketPicker({ api, matchId }: BracketPickerProps) {
     (next: Board, nextRevision: number) => {
       setBoard(next);
       hold(nextRevision);
-      setSection("");
       setSelectedLabel((held) =>
         held === null || next.sets.some((entry) => entry.label === held) ? held : null,
       );
@@ -514,38 +521,40 @@ export function BracketPicker({ api, matchId }: BracketPickerProps) {
     [board, selectedLabel],
   );
 
-  const sectionNames = useMemo(() => sectionNamesOf(board), [board]);
-  const activeSection = section === "" ? (sectionNames[0] ?? "") : section;
-
-  const columns = useMemo<Column[]>(() => {
+  /**
+   * The event the canvas draws, narrowed by the filter.
+   *
+   * A tournament with more than one event keeps a selector — the only selector on the board,
+   * because Winners and Losers are one canvas and not tabs — and the filter takes sets out of
+   * the grouping rather than hiding them on screen, so a round that loses every set loses
+   * its column and the connectors follow.
+   */
+  const events = board?.grouped ?? [];
+  const activeEvent = useMemo(
+    () => events.find((entry) => entry.event_name === eventChoice) ?? events[0] ?? null,
+    [events, eventChoice],
+  );
+  const drawnEvent = useMemo(() => {
     const needle = filter.trim().toLowerCase();
-    const built: Column[] = [];
-    for (const event of board?.grouped ?? []) {
-      for (const entry of event.sections) {
-        if (entry.section_name !== activeSection) {
-          continue;
-        }
-        for (const round of entry.rounds) {
-          const sets = round.sets.filter((item) => matchesNeedle(item, needle));
-          if (sets.length === 0) {
-            continue;
-          }
-          built.push({
-            key: `${event.event_name} ${round.round_name} ${sets.map((item) => item.id).join(",")}`,
-            event: event.event_name,
-            round:
-              round.round_name !== ""
-                ? round.round_name
-                : sets[0].round > 0
-                  ? `Round ${sets[0].round}`
-                  : "Unnumbered round",
-            sets,
-          });
-        }
-      }
+    if (activeEvent === null || needle === "") {
+      return activeEvent;
     }
-    return built;
-  }, [activeSection, board, filter]);
+    const sections = activeEvent.sections
+      .map((section) => ({
+        ...section,
+        rounds: section.rounds
+          .map((round) => ({
+            ...round,
+            sets: round.sets.filter((entry) => matchesNeedle(entry, needle)),
+          }))
+          .filter((round) => round.sets.length > 0),
+      }))
+      .filter((section) => section.rounds.length > 0);
+    return { ...activeEvent, sections };
+  }, [activeEvent, filter]);
+
+  const layout = useMemo(() => layoutBracket(drawnEvent), [drawnEvent]);
+  const highlight = hoveredLabel ?? selectedLabel;
 
   const visibleTournaments = useMemo(() => {
     const needle = tournamentQuery.trim().toLowerCase();
@@ -555,7 +564,11 @@ export function BracketPicker({ api, matchId }: BracketPickerProps) {
       : list.filter((entry) => `${entry.name} ${entry.slug}`.toLowerCase().includes(needle));
   }, [tournamentQuery, tournaments]);
 
-  const shownSets = columns.reduce((total, column) => total + column.sets.length, 0);
+  const shownSets = layout.sections.reduce(
+    (total, section) =>
+      total + section.rounds.reduce((rounds, round) => rounds + round.sets.length, 0),
+    0,
+  );
   const entrants = useMemo(() => {
     const names = new Set<string>();
     for (const entry of board?.sets ?? []) {
@@ -569,7 +582,6 @@ export function BracketPicker({ api, matchId }: BracketPickerProps) {
     return names.size;
   }, [board]);
 
-  const multiEvent = new Set(columns.map((column) => column.event)).size > 1;
   const tournament =
     board === null
       ? null
@@ -578,7 +590,6 @@ export function BracketPicker({ api, matchId }: BracketPickerProps) {
         ) ?? null);
   const targetRow = matches.find((entry) => entry.match_id === wantedMatchId) ?? null;
   const canWrite = revision !== null && !busy;
-  const events = board?.grouped.length ?? 0;
 
   return (
     <div className="bracket">
@@ -752,23 +763,25 @@ export function BracketPicker({ api, matchId }: BracketPickerProps) {
                 <span className={board === null ? "dot off" : "dot"} />
                 {board === null
                   ? "Pick a tournament to load its bracket."
-                  : `${events === 1 ? "1 event" : `${events} events`} · ${entrants} entrants · ${shownSets} of ${board.sets.length} sets shown`}
+                  : `${events.length === 1 ? "1 event" : `${events.length} events`} · ${entrants} entrants · ${shownSets} of ${board.sets.length} sets shown`}
               </p>
             </div>
-            {sectionNames.length > 1 ? (
-              <div className="tabs" role="tablist" aria-label="Bracket sections">
-                {sectionNames.map((entry) => (
-                  <button
-                    key={entry}
-                    type="button"
-                    role="tab"
-                    aria-selected={entry === activeSection}
-                    onClick={() => setSection(entry)}
-                  >
-                    {entry}
-                  </button>
-                ))}
-              </div>
+            {events.length > 1 && activeEvent !== null ? (
+              <label className="row bracket__event-select">
+                <span className="l">Event</span>
+                <select
+                  className="input"
+                  aria-label="Event"
+                  value={activeEvent.event_name}
+                  onChange={(event) => setEventChoice(event.target.value)}
+                >
+                  {events.map((entry) => (
+                    <option key={entry.event_name} value={entry.event_name}>
+                      {entry.event_name}
+                    </option>
+                  ))}
+                </select>
+              </label>
             ) : null}
             <button
               type="button"
@@ -800,7 +813,7 @@ export function BracketPicker({ api, matchId }: BracketPickerProps) {
               <p className="status" role="status">
                 Loading the bracket…
               </p>
-            ) : columns.length === 0 ? (
+            ) : layout.sections.length === 0 ? (
               <p className="status">
                 {board === null
                   ? "No tournament is selected."
@@ -809,47 +822,88 @@ export function BracketPicker({ api, matchId }: BracketPickerProps) {
                     : "No set matches that filter."}
               </p>
             ) : (
-              <div className="bracket__rounds">
-                {columns.map((column) => (
-                  <div
-                    key={column.key}
-                    className="bracket__round"
-                    role="group"
-                    aria-label={column.round}
-                  >
-                    <p className="bracket__round-heading">
-                      {multiEvent ? `${column.event} · ${column.round}` : column.round}
-                    </p>
-                    {column.sets.map((entry) => (
-                      <button
-                        key={entry.label}
-                        type="button"
+              <div
+                className="bracket__surface"
+                style={{ height: layout.height, width: layout.width }}
+              >
+                <svg
+                  aria-hidden="true"
+                  className="bracket__links"
+                  focusable="false"
+                  height={layout.height}
+                  width={layout.width}
+                >
+                  {layout.connectors.map((connector, index) => {
+                    const hot =
+                      connector.from === highlight || connector.to === highlight;
+                    return (
+                      <path
                         className={
-                          entry.label === selectedLabel
-                            ? "bracket__set bracket__set--sel"
-                            : "bracket__set"
+                          hot ? "bracket__connector bracket__connector--hot" : "bracket__connector"
                         }
-                        aria-pressed={entry.label === selectedLabel}
-                        title={setSummary(entry)}
-                        onClick={() => setSelectedLabel(entry.label)}
+                        d={connector.d}
+                        data-from={connector.from}
+                        data-to={connector.to}
+                        key={index}
+                      />
+                    );
+                  })}
+                </svg>
+                {layout.sections.map((section) => (
+                  <Fragment key={section.name}>
+                    <h3
+                      className="bracket__section"
+                      style={{ left: section.x, top: section.y }}
+                    >
+                      {section.heading}
+                    </h3>
+                    {section.rounds.map((round) => (
+                      <div
+                        aria-label={round.name}
+                        className="bracket__round"
+                        key={round.key}
+                        role="group"
+                        style={{ left: round.x, top: round.y, width: CARD_W }}
                       >
-                        <span className="bracket__set-players">{playersOf(entry)}</span>
-                        {charactersOf(entry) === "" ? null : (
-                          <span className="bracket__set-characters muted">
-                            {charactersOf(entry)}
-                          </span>
-                        )}
-                        <span className="bracket__set-foot row">
-                          {entry.identifier === "" ? null : (
-                            <span className="mono dim">{entry.identifier}</span>
-                          )}
-                          <span className={statePill(entry)}>
-                            {entry.state_label || "Unknown"}
-                          </span>
-                        </span>
-                      </button>
+                        <p className="bracket__round-heading">{round.name}</p>
+                        {round.sets.map((placed) => {
+                          const entry = placed.set;
+                          const isSelected = entry.label === selectedLabel;
+                          return (
+                            <button
+                              aria-pressed={isSelected}
+                              aria-label={setCardLabel(entry)}
+                              className={setCardClass(entry, isSelected)}
+                              key={entry.label}
+                              onClick={() => setSelectedLabel(entry.label)}
+                              onFocus={() => setHoveredLabel(entry.label)}
+                              onBlur={() => setHoveredLabel(null)}
+                              onMouseEnter={() => setHoveredLabel(entry.label)}
+                              onMouseLeave={() => setHoveredLabel(null)}
+                              style={{
+                                height: CARD_H,
+                                left: placed.x - round.x,
+                                top: placed.y - round.y,
+                                width: CARD_W,
+                              }}
+                              title={setCardLabel(entry)}
+                              type="button"
+                            >
+                              <span className="bracket__set-gutter">
+                                {entry.identifier === "" ? null : (
+                                  <span className="bracket__set-id">{entry.identifier}</span>
+                                )}
+                              </span>
+                              <span className="bracket__set-rows">
+                                {playerSlot(entry, 1)}
+                                {playerSlot(entry, 2)}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     ))}
-                  </div>
+                  </Fragment>
                 ))}
               </div>
             )}
