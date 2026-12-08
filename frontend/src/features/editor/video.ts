@@ -9,7 +9,15 @@
   One subscription carries both events the screen needs. `timeupdate` is as fine a clock as a
   browser offers and `loadedmetadata` is when a duration first becomes true, which is the two
   facts the playhead readout and the seek limits are built from.
+
+  The seconds this interface speaks are source seconds, and `MappedVideoAdapter` is what keeps
+  that true when the playable file is not the recording: it holds packet 12b's source-time
+  map — or null, which is the identity — and turns every read into a source read and every
+  seek into the preview second that names it, so no timeline command knows a map exists.
 */
+
+import type { PlaybackSourceTimeMapping } from "./api";
+import { toPreview, toSource } from "./playback";
 
 /** What the media element says happened. */
 export type VideoEvent =
@@ -118,3 +126,75 @@ export class ElementVideoAdapter implements VideoAdapter {
 /** The production adapter: the element the editor rendered is the whole dependency. */
 export const attachElementVideo: VideoAdapterFactory = (element) =>
   new ElementVideoAdapter(element);
+
+/**
+ * A `VideoAdapter` whose seconds are source seconds.
+ *
+ * The timeline commands never learn a map exists: they read the playhead, mark, nudge and
+ * seek in the recording's own seconds, and this wrapper — holding packet 12b's
+ * source-time map, or null, which is the identity — turns every read into a source read
+ * and every seek into the preview second that names it. The element behind it stays in
+ * preview seconds; the conversion is this class's whole job.
+ *
+ * `setMapping` replaces the map under a running adapter, because the map arrives when the
+ * preparation turns ready — after the element exists — and the clock is re-published so
+ * the playhead readout follows the map the moment it lands.
+ */
+export class MappedVideoAdapter implements VideoAdapter {
+  private readonly listeners = new Set<VideoListener>();
+  private mapping: PlaybackSourceTimeMapping | null;
+
+  constructor(
+    private readonly inner: VideoAdapter,
+    mapping: PlaybackSourceTimeMapping | null = null,
+  ) {
+    this.mapping = mapping;
+    this.inner.subscribe((event) => {
+      if (event.kind === "time") {
+        this.publish({ kind: "time", currentTime: toSource(event.currentTime, this.mapping) });
+      } else {
+        this.publish({ kind: "metadata", duration: toSource(event.duration, this.mapping) });
+      }
+    });
+  }
+
+  /** Replaces the map; the clock is re-published so the readout follows it at once. */
+  setMapping(mapping: PlaybackSourceTimeMapping | null): void {
+    this.mapping = mapping;
+    this.publish({ kind: "time", currentTime: this.currentTime() });
+  }
+
+  currentTime(): number {
+    return toSource(this.inner.currentTime(), this.mapping);
+  }
+
+  duration(): number {
+    return toSource(this.inner.duration(), this.mapping);
+  }
+
+  paused(): boolean {
+    return this.inner.paused();
+  }
+
+  /** Takes source seconds and aims the element at the preview second that names them. */
+  seek(seconds: number): void {
+    this.inner.seek(toPreview(seconds, this.mapping));
+  }
+
+  togglePlay(): void {
+    this.inner.togglePlay();
+  }
+
+  subscribe(listener: VideoListener): VideoUnsubscribe {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private publish(event: VideoEvent): void {
+    for (const listener of [...this.listeners]) {
+      listener(event);
+    }
+  }
+}

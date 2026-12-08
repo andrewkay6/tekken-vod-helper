@@ -40,7 +40,7 @@ import { ApiClient, ApiError } from "../../api/client";
 import { ErrorNotice } from "../../ErrorNotice";
 import { onOpenVideo, openWindow } from "../../windows";
 import { BoundaryReview } from "../detection/BoundaryReview";
-import { type DetectionApi, HttpDetectionApi } from "../detection/api";
+import { type DetectionApi, HttpDetectionApi, type JobError } from "../detection/api";
 import { Export, type ExportMode } from "../export/Export";
 import type { ExportApi } from "../export/api";
 import {
@@ -48,12 +48,16 @@ import {
   type EditorCommand,
   type CommandFields,
   type Grant,
+  type PlaybackSourceTimeMapping,
+  type PlaybackStateView,
+  type PlaybackStatus,
+  type PlaybackStrategy,
   type ProjectEnvelope,
   type ProjectMatch,
   type RecoveryAction,
   type Root,
 } from "./api";
-import { attachElementVideo, type VideoAdapter, type VideoAdapterFactory } from "./video";
+import { MappedVideoAdapter, attachElementVideo, type VideoAdapter, type VideoAdapterFactory } from "./video";
 import "./editor.css";
 
 /** The keys `update_details` may be offered, in the order the form shows them. */
@@ -90,6 +94,49 @@ const VISIBLE_LABEL_FIELDS: readonly DetailField[] = ["player1", "player2", "rou
 
 /** The sentence every control whose screen this packet does not own carries as a tooltip. */
 const NOT_AVAILABLE = "Not available in this build yet.";
+
+/** The three strategies a ready preparation names, in the words the badge shows. */
+const STRATEGY_LABELS: Record<PlaybackStrategy, string> = {
+  direct: "Direct",
+  remux: "Remux",
+  proxy: "Proxy",
+};
+
+/** How often the state of a queued or running preparation is re-read. A test seam, not a
+  setting: the browser asks about once a second, as packet 12b's family expects. */
+const DEFAULT_PLAYBACK_POLL_MS = 1000;
+
+/** Whether this family's state is one a preparation is still happening in. */
+function isPreparationLive(status: PlaybackStatus): boolean {
+  return status === "queued" || status === "running";
+}
+
+/** The job packet 10 named in a `job_conflict`, so the waiting view can name what this
+  preparation waits behind. Same reading packet 15b's panel gives the same detail. */
+function activeJobIdOf(error: ApiError): string | null {
+  const value = error.details.active_job_id;
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+/** The failed job's own pair, as the one error shape this screen shows failures in.
+  The state view arrived over a healthy request, so this is a job outcome rather than a
+  request failure; retrying means preparing again, which is what the Retry offers. */
+function preparationFailure(error: JobError | null): ApiError {
+  if (error !== null) {
+    return new ApiError({
+      status: 0,
+      code: error.code,
+      message: error.message,
+      retryable: true,
+    });
+  }
+  return new ApiError({
+    status: 0,
+    code: "playback_failed",
+    message: "Playback preparation failed.",
+    retryable: true,
+  });
+}
 
 /** What the keyboard leaves alone: text a user is typing, and rows that take Enter/Space. */
 const TYPED_TARGET = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
@@ -169,6 +216,13 @@ export interface EditorProps {
    * shell test that wires no export API go on saying nothing about the export screen.
    */
   exportApi?: ExportApi;
+  /**
+   * How often the state of a queued or running playback preparation is re-read.
+   *
+   * A test seam, not a setting: the browser asks about once a second, and a check that drives
+   * the preparation lifecycle drops it so the timer is a detail rather than a fixture.
+   */
+  pollMs?: number;
 }
 
 /** Elapsed media time as `M:SS` under an hour and `H:MM:SS` past one.
@@ -267,7 +321,13 @@ function writeSavedRevision(projectId: string, revision: number): void {
   }
 }
 
-export function Editor({ api, createVideoAdapter, detectionApi, exportApi }: EditorProps) {
+export function Editor({
+  api,
+  createVideoAdapter,
+  detectionApi,
+  exportApi,
+  pollMs = DEFAULT_PLAYBACK_POLL_MS,
+}: EditorProps) {
   const detection = useMemo(
     () => detectionApi ?? new HttpDetectionApi(new ApiClient()),
     [detectionApi],
@@ -296,6 +356,16 @@ export function Editor({ api, createVideoAdapter, detectionApi, exportApi }: Edi
   const [timeEdits, setTimeEdits] = useState<TimeEdits | null>(null);
   /** Which of the two export controls opened the panel, or null while it is shut. */
   const [exportMode, setExportMode] = useState<ExportMode | null>(null);
+  /** The preparation of the recording this screen is pointing at, as the family states it. */
+  const [playback, setPlayback] = useState<PlaybackStateView | null>(null);
+  /** A prepare or state read that failed on its way — distinct from a preparation the
+   *  lane itself ended in failure, which lives in `playback`. */
+  const [playbackError, setPlaybackError] = useState<ApiError | null>(null);
+  /** True while the screen waits behind a job a `job_conflict` named: the state view on
+   *  screen is the waiting one, not a job this preparation queued itself. */
+  const [playbackWaiting, setPlaybackWaiting] = useState(false);
+  /** Bumped by Retry, which is how a failed or cancelled preparation is asked for again. */
+  const [playbackAttempt, setPlaybackAttempt] = useState(0);
 
   // The async paths below read state as it was when they were clicked, which means the
   // current values have to be reachable from outside a render. The refs are what makes a
@@ -308,6 +378,12 @@ export function Editor({ api, createVideoAdapter, detectionApi, exportApi }: Edi
   const factoryRef = useRef<VideoAdapterFactory>(attachElementVideo);
   const busyRef = useRef(false);
   const promptDecided = useRef(false);
+  /** The state view on screen, so a cancel or a late answer can tell what it was aimed at. */
+  const playbackRef = useRef<PlaybackStateView | null>(null);
+  /** The source-time map the timeline reads and seeks through; null until ready. */
+  const mappingRef = useRef<PlaybackSourceTimeMapping | null>(null);
+  /** The mapping-aware adapter the timeline talks to, once the element exists. */
+  const mappedRef = useRef<MappedVideoAdapter | null>(null);
   pickerRef.current = picker;
   if (createVideoAdapter) {
     factoryRef.current = createVideoAdapter;
@@ -732,6 +808,166 @@ export function Editor({ api, createVideoAdapter, detectionApi, exportApi }: Edi
     setPlaying(!adapter.paused());
   }, []);
 
+  /**
+   * Adopts a preparation state: the screen's playback view, and — when the preparation
+   * is ready — the source-time map every timeline command reads and seeks through.
+   */
+  const adoptPlayback = useCallback((view: PlaybackStateView) => {
+    playbackRef.current = view;
+    setPlayback(view);
+    setPlaybackWaiting(false);
+    if (view.status === "ready") {
+      mappingRef.current = view.source_time_mapping;
+      mappedRef.current?.setMapping(mappingRef.current);
+    }
+  }, []);
+
+  /**
+   * The preparation of the recording this screen is pointing at, and the reads that keep
+   * it current.
+   *
+   * A grant becomes the media by being granted, and it becomes playable by being prepared:
+   * packet 12b's routes answer what the browser can actually play — the original file
+   * directly, or a cached remux or proxy artifact — and this effect is the only place the
+   * screen learns that. It prepares the new grant, adopts the state it is answered with,
+   * and while the preparation is queued or running reads the state about once a second
+   * until it ends ready, failed or cancelled.
+   *
+   * A `409 job_conflict` is not a refusal of this recording: the lane is busy with another
+   * job, and packet 12b's submission queues nothing for this grant in that case, so the
+   * state route has no record to read and answers `not_prepared` until something prepares
+   * the grant. The screen therefore waits by submitting again: each wait tick re-sends the
+   * preparation, which the lane answers with the same conflict while it is busy — naming
+   * whatever owns it now — and with a queued job the moment it is free, which returns the
+   * screen to the ordinary prepare-and-poll cycle. The server's own line is said
+   * throughout, and the job it names is never offered a Cancel: packet 15b's rule for a
+   * run this screen did not start.
+   *
+   * Every answer is checked against the view it was asked for, so a media change or an
+   * unmount drops late answers instead of pointing the new recording at the old
+   * preparation.
+   */
+  useEffect(() => {
+    const playbackApi = api.playback;
+    const grantId = media?.grant_id ?? null;
+    if (playbackApi === undefined || grantId === null) {
+      return;
+    }
+    let active = true;
+    let timer = 0;
+    setPlayback(null);
+    setPlaybackError(null);
+    setPlaybackWaiting(false);
+    playbackRef.current = null;
+    mappingRef.current = null;
+    mappedRef.current?.setMapping(null);
+
+    const schedule = (run: () => Promise<void>) => {
+      timer = window.setTimeout(() => void run(), pollMs);
+    };
+
+    /** The ordinary cycle: read this grant's state until the preparation ends. */
+    const pollState = async () => {
+      try {
+        const view = await playbackApi.playbackState(grantId);
+        if (!active) {
+          return;
+        }
+        adoptPlayback(view);
+        if (isPreparationLive(view.status)) {
+          schedule(pollState);
+        }
+      } catch (caught) {
+        if (active) {
+          setPlaybackError(asApiError(caught));
+        }
+      }
+    };
+
+    /**
+     * One submission, and the wait behind a conflicting job. A `job_conflict` names the
+     * job that owns the lane and queues nothing for this grant, so the wait is kept by
+     * submitting again on each tick: packet 12b's submission is the lane's own answer to
+     * "is the lane free yet" — the same conflict while it is busy, and a queued job the
+     * moment it is free, which resumes the ordinary cycle above.
+     */
+    const submitPrepare = async () => {
+      try {
+        const view = await playbackApi.preparePlayback(grantId);
+        if (!active) {
+          return;
+        }
+        adoptPlayback(view);
+        if (isPreparationLive(view.status)) {
+          schedule(pollState);
+        }
+      } catch (caught) {
+        if (!active) {
+          return;
+        }
+        const error = asApiError(caught);
+        if (error.status === 409 && error.code === "job_conflict") {
+          // A wait, not a refusal: say the server's own line, hold the job it names as
+          // what the preparation waits behind, and submit again on the next tick.
+          const waiting: PlaybackStateView = {
+            grant_id: grantId,
+            status: "queued",
+            strategy: null,
+            explanation: error.message,
+            playback_url: null,
+            source_time_mapping: null,
+            job_id: activeJobIdOf(error),
+            error: null,
+          };
+          playbackRef.current = waiting;
+          setPlayback(waiting);
+          setPlaybackWaiting(true);
+          schedule(submitPrepare);
+          return;
+        }
+        setPlaybackError(error);
+      }
+    };
+
+    void submitPrepare();
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [adoptPlayback, api, media, playbackAttempt, pollMs]);
+
+  /** Stops the job this preparation queued itself, through packet 10's cancel route, and
+   *  lets one state read settle the family's view. A job a `job_conflict` named is not
+   *  offered here — packet 15b's rule for a run this screen did not start. */
+  const cancelPlayback = useCallback(async () => {
+    const view = playbackRef.current;
+    const playbackApi = api.playback;
+    if (view === null || playbackApi === undefined || view.job_id === null) {
+      return;
+    }
+    try {
+      await playbackApi.cancelJob(view.job_id);
+      if (playbackRef.current !== view) {
+        // The media moved on while the cancel was in flight; the late answer is dropped.
+        return;
+      }
+      const next = await playbackApi.playbackState(view.grant_id);
+      if (playbackRef.current === view) {
+        adoptPlayback(next);
+      }
+    } catch (caught) {
+      if (playbackRef.current === view) {
+        setPlaybackError(asApiError(caught));
+      }
+    }
+  }, [adoptPlayback, api]);
+
+  /** Prepares again: the one thing a failed or cancelled preparation offers. */
+  const retryPlayback = useCallback(() => {
+    setPlaybackAttempt((value) => value + 1);
+  }, []);
+
   /** The row this screen is addressing, or null when nothing is selected. */
   const selectedRow = useCallback(() => {
     const current = envelopeRef.current;
@@ -956,6 +1192,14 @@ export function Editor({ api, createVideoAdapter, detectionApi, exportApi }: Edi
           setPlaying(false);
           setPlayhead(0);
           setLength(0);
+          // The new recording has no preparation of its own yet: the effect below asks
+          // for one, and until it answers the video is pointed at nothing.
+          setPlayback(null);
+          setPlaybackError(null);
+          setPlaybackWaiting(false);
+          playbackRef.current = null;
+          mappingRef.current = null;
+          mappedRef.current?.setMapping(null);
         } else if (kind === "project") {
           commit(await api.load(granted.grant_id));
           setConflict(null);
@@ -1041,22 +1285,30 @@ export function Editor({ api, createVideoAdapter, detectionApi, exportApi }: Edi
     await runCommand("update_details", { match_id: draft$.matchId, ...fields }, fields);
   }, [dropDraft, runCommand]);
 
-  /** The element the granted recording plays in, wrapped once for the whole page. */
+  /** The element the granted recording plays in, wrapped once for the whole page.
+   *
+   * What the timeline talks to is the mapping-aware adapter: every command reads and seeks
+   * in source seconds, and packet 12b's source-time map — null until the preparation is
+   * ready, which is the identity — is applied here, once, so no command knows about it.
+   */
   const attachVideo = useCallback((element: HTMLVideoElement | null) => {
     if (element === null) {
       adapterRef.current = null;
+      mappedRef.current = null;
       return;
     }
-    const adapter = factoryRef.current(element);
-    adapter.subscribe((event) => {
+    const mapped = new MappedVideoAdapter(factoryRef.current(element));
+    mapped.subscribe((event) => {
       if (event.kind === "time") {
         setPlayhead(event.currentTime);
       } else {
         setLength(event.duration);
       }
     });
-    adapterRef.current = adapter;
-    setPlaying(!adapter.paused());
+    mappedRef.current = mapped;
+    adapterRef.current = mapped;
+    mapped.setMapping(mappingRef.current);
+    setPlaying(!mapped.paused());
   }, []);
 
   const matches = envelope?.matches ?? [];
@@ -1234,8 +1486,59 @@ export function Editor({ api, createVideoAdapter, detectionApi, exportApi }: Edi
             ref={attachVideo}
             className="editor__video"
             preload="metadata"
-            src={media === null ? undefined : api.mediaUrl(media.grant_id)}
+            src={
+              playback !== null && playback.status === "ready" && playback.playback_url !== null
+                ? playback.playback_url
+                : undefined
+            }
           />
+
+          {media !== null && api.playback !== undefined ? (
+            <div className="editor__playback" role="status">
+              {playbackError !== null ? (
+                <ErrorNotice error={playbackError} alwaysRetry onRetry={retryPlayback} />
+              ) : playback === null ? (
+                <span className="muted">Preparing playback…</span>
+              ) : playback.status === "ready" ? (
+                <>
+                  <span className="editor__badge" title={playback.explanation}>
+                    {STRATEGY_LABELS[playback.strategy ?? "direct"]}
+                  </span>
+                  {playback.source_time_mapping !== null && playback.source_time_mapping.is_vfr ? (
+                    <span className="muted">
+                      Frame-exact review uses the original recording.
+                    </span>
+                  ) : null}
+                </>
+              ) : isPreparationLive(playback.status) ? (
+                <>
+                  <span className="muted">{playback.explanation}</span>
+                  {playback.job_id !== null && !playbackWaiting ? (
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      onClick={() => void cancelPlayback()}
+                    >
+                      Cancel
+                    </button>
+                  ) : null}
+                </>
+              ) : playback.status === "failed" ? (
+                <ErrorNotice
+                  error={preparationFailure(playback.error)}
+                  alwaysRetry
+                  onRetry={retryPlayback}
+                />
+              ) : (
+                <>
+                  <span className="muted">{playback.explanation}</span>
+                  <button type="button" className="btn" onClick={retryPlayback}>
+                    Retry
+                  </button>
+                </>
+              )}
+            </div>
+          ) : null}
 
           <section className="card editor__transport" aria-label="Playback">
             <div className="timeline" aria-hidden="true">

@@ -9,9 +9,16 @@
   Failures are the packet 04 `ApiError` unchanged. The editor needs the status and the code
   — a `409 revision_conflict` is a different screen from a refused edit — and `ApiClient`
   already carries both, so there is no mapping layer here to drift out of date.
+
+  The playback-preparation family packet 12b added rides the same module: `preparePlayback`
+  queues a preparation and `playbackState` reads it, both answered with the one state shape
+  the family speaks, and cancellation is packet 10's jobs route — the path builders are
+  imported from the detection module for the reason it states, because a second module that
+  rebuilt those strings would be a second opinion on `encodeURIComponent`.
 */
 
 import { API_PREFIX, type HttpMethod } from "../../api/client";
+import { jobCancelPath, type JobError, type JobView } from "../detection/api";
 
 /** The part of `ApiClient` this module needs; a test may hand it anything shaped alike. */
 export interface RequestClient {
@@ -96,6 +103,65 @@ export interface ProjectEnvelope {
 /** The four recovery actions packet 09 accepts. */
 export type RecoveryAction = "accept" | "dismiss" | "delete" | "write";
 
+/** The three strategies a ready preparation decided: the original file itself, a
+  stream-copied remux, or a transcoded preview proxy. */
+export type PlaybackStrategy = "direct" | "remux" | "proxy";
+
+/** The playback family's own vocabulary over the lane's six states: `ready` is the only
+  state that carries a playable URL, and there is no `interrupted` — a restart's orphans
+  are reported as failures. */
+export type PlaybackStatus =
+  | "not_prepared"
+  | "queued"
+  | "running"
+  | "ready"
+  | "failed"
+  | "cancelled";
+
+/** `PlaybackSourceTimeMapping`: how preview seconds turn back into source seconds.
+
+  `source_start_time` is the timestamp origin of the original recording and
+  `artifact_origin` the origin of the playable file as measured from that file, so a
+  preview mark at `p` names source time `p - artifact_origin + source_start_time`.
+  `is_vfr` is the source's own variable-frame-rate verdict; the exact review frames
+  always come from the original source.
+*/
+export interface PlaybackSourceTimeMapping {
+  source_start_time: number;
+  artifact_origin: number;
+  is_vfr: boolean;
+}
+
+/** `PlaybackStateView`: one grant's prepared playback state, the same shape a submission
+  and a read answer with. Nothing here is a filesystem location: the state is addressed by
+  the grant id and the artifact by its cache key, and the explanation is the preparation's
+  own reason in fixed, redacted text.
+*/
+export interface PlaybackStateView {
+  grant_id: string;
+  status: PlaybackStatus;
+  strategy: PlaybackStrategy | null;
+  explanation: string;
+  playback_url: string | null;
+  source_time_mapping: PlaybackSourceTimeMapping | null;
+  job_id: string | null;
+  error: JobError | null;
+}
+
+/** Everything the playback-preparation family asks of the server for one grant.
+
+  `preparePlayback` queues a preparation and answers 202 with the state it started from —
+  never with a result; a grant whose job is still queued or running is answered with that
+  job, and a lane busy with other work answers 409 `job_conflict` naming it.
+  `playbackState` reads the state at any moment. Cancellation is not this family's: it is
+  packet 10's jobs route over the same record, so `cancelJob` is the lane's own cancel.
+*/
+export interface PlaybackApi {
+  preparePlayback(grantId: string): Promise<PlaybackStateView>;
+  playbackState(grantId: string): Promise<PlaybackStateView>;
+  cancelJob(jobId: string): Promise<JobView>;
+}
+
 /** The eight commands the project API runs. */
 export type EditorCommand =
   | "mark_start"
@@ -137,6 +203,17 @@ export interface EditorApi {
     fields?: CommandFields,
   ): Promise<ProjectEnvelope>;
   mediaUrl(grantId: string): string;
+  /**
+   * The playback-preparation family, when the caller wires one.
+   *
+   * Optional for the reason packet 13b stated for the export controls: a caller that
+   * wires no playback family gets a screen that prepares nothing and points no video at
+   * anything, which is how a check replays the project contract alone. Every real build
+   * wires one — `HttpEditorApi` always carries it — and then a granted recording is
+   * prepared before the video element is pointed at anything, because the raw granted
+   * file is what an MKV or an unsupported codec cannot play.
+   */
+  playback?: PlaybackApi;
 }
 
 /** The URL a `<video>` element is pointed at for one granted file. */
@@ -155,8 +232,23 @@ export function mediaUrl(grantId: string): string {
 export class HttpEditorApi implements EditorApi {
   private readonly client: RequestClient;
 
+  /** The playback-preparation family, over the same client and the same CSRF rule. */
+  readonly playback: PlaybackApi;
+
   constructor(client: RequestClient) {
     this.client = client;
+    this.playback = {
+      preparePlayback: (grantId) =>
+        this.client.request<PlaybackStateView>("POST", "/playback/prepare", {
+          grant_id: grantId,
+        }),
+      playbackState: (grantId) =>
+        this.client.request<PlaybackStateView>(
+          "GET",
+          `/playback/${encodeURIComponent(grantId)}`,
+        ),
+      cancelJob: (jobId) => this.client.request<JobView>("POST", jobCancelPath(jobId)),
+    };
   }
 
   project(): Promise<ProjectEnvelope> {

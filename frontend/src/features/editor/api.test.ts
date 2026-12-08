@@ -201,3 +201,47 @@ describe("EditorApi media URL", () => {
     expect(mediaUrl("a/b?c=d")).toBe("/api/v1/media/a%2Fb%3Fc%3Dd");
   });
 });
+
+describe("EditorApi playback family", () => {
+  it("prepares a grant through the prepare route, with the CSRF header", async () => {
+    const { api, calls } = harness(ENVELOPE);
+    await api.playback.preparePlayback("g-1");
+    expect(calls).toEqual([
+      {
+        method: "POST",
+        path: "/playback/prepare",
+        body: { grant_id: "g-1" },
+        csrf: "csrf-abc",
+        contentType: "application/json",
+      },
+    ]);
+  });
+
+  it("reads one grant's playback state, and sends no CSRF header on a read", async () => {
+    const { api, calls } = harness(ENVELOPE);
+    await api.playback.playbackState("g-1");
+    expect(calls).toEqual([
+      {
+        method: "GET",
+        path: "/playback/g-1",
+        body: undefined,
+        csrf: undefined,
+        contentType: undefined,
+      },
+    ]);
+  });
+
+  it("cancels a playback job through packet 10's jobs route, with the CSRF header", async () => {
+    const { api, calls } = harness(ENVELOPE);
+    await api.playback.cancelJob("job 1");
+    expect(calls).toEqual([
+      {
+        method: "POST",
+        path: "/jobs/job%201/cancel",
+        body: undefined,
+        csrf: "csrf-abc",
+        contentType: undefined,
+      },
+    ]);
+  });
+});

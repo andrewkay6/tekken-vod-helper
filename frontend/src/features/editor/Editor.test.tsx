@@ -35,6 +35,9 @@ import {
   type EditorApi,
   type EditorCommand,
   type Grant,
+  type PlaybackApi,
+  type PlaybackSourceTimeMapping,
+  type PlaybackStateView,
   type ProjectEnvelope,
   type ProjectMatch,
   type RecoveryAction,
@@ -259,6 +262,8 @@ class TestServer {
   rootsList: Root[];
   files: Record<string, "project" | "video">;
   grants = new Map<string, { path: string; name: string }>();
+  /** The playback states this model has prepared, by grant id. */
+  prepared = new Map<string, PlaybackStateView>();
   copy: ProjectMatch[] | null = null;
   eventName: string;
   /** When set, the next recovery write is refused because the project moved underneath it. */
@@ -377,6 +382,17 @@ class TestServer {
     if (method === "POST" && path === "/project/commands") {
       return this.runCommand(body.expected_revision as number, body.command as EditorCommand, body);
     }
+    if (method === "POST" && path === "/playback/prepare") {
+      return this.preparePlayback(String(body.grant_id));
+    }
+    if (method === "GET" && path.startsWith("/playback/")) {
+      return this.playbackState(decodeURIComponent(path.slice("/playback/".length)));
+    }
+    if (method === "POST" && path.startsWith("/jobs/") && path.endsWith("/cancel")) {
+      // The project family never queues a playback job of its own, so a cancel over this
+      // model has no job to stop; the lifecycle checks below drive a scripted API instead.
+      throw fail(404, "job_not_found", "No job has this id.");
+    }
     throw new Error(`unrouted ${method} ${path}`);
   }
 
@@ -391,6 +407,53 @@ class TestServer {
     const grantId = `g-${++this.granted}`;
     this.grants.set(grantId, { path, name });
     return { grant_id: grantId, name, kind: "file", size: 1024 };
+  }
+
+  /**
+   * The prepared-playback family TestServer answers: a granted recording that is ready to
+   * play directly — the way a direct source or a cache hit would answer.
+   *
+   * These checks are about the project family around a video that plays, so the model
+   * settles the preparation in its answer; the lifecycle itself (queued, running, failed,
+   * cancelled, the `job_conflict` wait, the source-time map) has its own checks below,
+   * over a scripted `PlaybackApi`.
+   */
+  private preparePlayback(grantId: string): PlaybackStateView {
+    if (!this.grants.has(grantId)) {
+      throw fail(404, "grant_not_found", "No grant has this id.");
+    }
+    const view: PlaybackStateView = {
+      grant_id: grantId,
+      status: "ready",
+      strategy: "direct",
+      explanation: "Direct playback: the browser plays the original recording.",
+      playback_url: `${API_PREFIX}/media/${grantId}`,
+      source_time_mapping: { source_start_time: 0, artifact_origin: 0, is_vfr: false },
+      job_id: null,
+      error: null,
+    };
+    this.prepared.set(grantId, view);
+    return view;
+  }
+
+  private playbackState(grantId: string): PlaybackStateView {
+    if (!this.grants.has(grantId)) {
+      throw fail(404, "grant_not_found", "No grant has this id.");
+    }
+    const prepared = this.prepared.get(grantId);
+    if (prepared !== undefined) {
+      return prepared;
+    }
+    return {
+      grant_id: grantId,
+      status: "not_prepared",
+      strategy: null,
+      explanation: "No playback preparation has run for this recording yet.",
+      playback_url: null,
+      source_time_mapping: null,
+      job_id: null,
+      error: null,
+    };
   }
 
   private loadProject(grantId: string): ProjectEnvelope {
@@ -588,6 +651,7 @@ function mount(
   video = new FakeVideo(),
   detectionApi?: DetectionApi,
   exportApi?: ExportApi,
+  pollMs?: number,
 ) {
   const factory: VideoAdapterFactory = () => video;
   const view = render(
@@ -596,6 +660,7 @@ function mount(
       createVideoAdapter={factory}
       detectionApi={detectionApi}
       exportApi={exportApi}
+      pollMs={pollMs}
     />,
   );
   return { video, ...view };
@@ -606,8 +671,9 @@ function mountServer(
   video = new FakeVideo(),
   detectionApi?: DetectionApi,
   exportApi?: ExportApi,
+  pollMs?: number,
 ) {
-  return mount(server.api, video, detectionApi, exportApi);
+  return mount(server.api, video, detectionApi, exportApi, pollMs);
 }
 
 /**
@@ -617,8 +683,13 @@ function mountServer(
  * has to arrive after that: a clock published before the screen owns a video is a clock
  * nothing heard, which is what the playhead would say and what the tests must not rely on.
  */
-async function ready(server: TestServer, detectionApi?: DetectionApi, exportApi?: ExportApi) {
-  const view = mountServer(server, new FakeVideo(), detectionApi, exportApi);
+async function ready(
+  server: TestServer,
+  detectionApi?: DetectionApi,
+  exportApi?: ExportApi,
+  pollMs?: number,
+) {
+  const view = mountServer(server, new FakeVideo(), detectionApi, exportApi, pollMs);
   await screen.findByRole("table");
   view.video.publish({ kind: "metadata", duration: view.video.length });
   return view;
@@ -663,8 +734,32 @@ function stubApi(handlers: Partial<Record<keyof EditorApi, unknown>>, server = n
     recovery: (action, revision) => real.recovery(action, revision),
     command: (revision, command, fields) => real.command(revision, command, fields),
     mediaUrl: (grantId) => real.mediaUrl(grantId),
+    playback: real.playback,
   };
   return { ...fallback, ...handlers } as EditorApi;
+}
+
+/**
+ * The project family of one server's API, with no playback preparation wired.
+ *
+ * This is the arrangement the request-contract fixture replays: its steps are the project
+ * requests, in order, and `tests/server/test_editor_contract.py` replays the same bytes
+ * against the real application — whose playback answers are packet 12b's contract, pinned
+ * by that packet's own route tests, not by this fixture. A screen handed this API prepares
+ * nothing and points no video at anything, which is the whole of the difference.
+ */
+function projectOnly(server: TestServer): EditorApi {
+  const real = server.api;
+  return {
+    project: () => real.project(),
+    roots: () => real.roots(),
+    grant: (rootId, path) => real.grant(rootId, path),
+    load: (grantId) => real.load(grantId),
+    save: (revision, grantId, allowReplace) => real.save(revision, grantId, allowReplace),
+    recovery: (action, revision) => real.recovery(action, revision),
+    command: (revision, command, fields) => real.command(revision, command, fields),
+    mediaUrl: (grantId) => real.mediaUrl(grantId),
+  };
 }
 
 // ------------------------------------------------------------------- time format
@@ -2069,7 +2164,10 @@ describe("the request contract", () => {
       hasSourcePath: false,
       files: { [FIXTURE.project_file]: "project", [FIXTURE.video_file]: "video" },
     });
-    const { video } = mountServer(server);
+    // The fixture is the project contract, and the real application replays these same
+    // bytes; its playback answers belong to packet 12b's own route tests, so this session
+    // is mounted without a playback family — see `projectOnly` for what that means.
+    const { video } = mount(projectOnly(server));
     await screen.findByRole("table");
 
     // The startup read, then the folder, the grant and the load.
@@ -2807,5 +2905,481 @@ describe("the export controls", () => {
     expect(await screen.findByText("Export queued.")).toBeTruthy();
     expect(sent(server, "/project/commands")).toHaveLength(0);
     expect(sent(server, "/project/recovery")).toHaveLength(0);
+  });
+});
+
+// ------------------------------------------------------ the playback preparation
+
+const ARTIFACT_KEY = "a".repeat(64);
+const ARTIFACT_URL = `${API_PREFIX}/playback/artifacts/${ARTIFACT_KEY}`;
+
+/** Packet 12b's own remux mapping, the one its route checks pin: the source starts at
+  2.0s and the built artifact at 12.5s, so a preview second runs ten and a half seconds
+  ahead of its source. */
+const REMUX_MAPPING: PlaybackSourceTimeMapping = {
+  source_start_time: 2,
+  artifact_origin: 12.5,
+  is_vfr: false,
+};
+
+/** One state view in the shape the family answers with; the overrides are the interesting
+  part, and everything else defaults to a ready direct preparation. */
+function playbackView(
+  overrides: Partial<PlaybackStateView> & { grant_id: string },
+): PlaybackStateView {
+  const { grant_id, ...rest } = overrides;
+  return {
+    grant_id,
+    status: "ready",
+    strategy: "direct",
+    explanation: "Direct playback: the browser plays the original recording.",
+    playback_url: `${API_PREFIX}/media/${grant_id}`,
+    source_time_mapping: { source_start_time: 0, artifact_origin: 0, is_vfr: false },
+    job_id: null,
+    error: null,
+    ...rest,
+  };
+}
+
+/** A playback job as packet 10's cancel route answers it. */
+function playbackJob(state: JobView["state"]): JobView {
+  const live = state === "queued" || state === "running";
+  return {
+    job_id: "j-playback",
+    kind: "playback",
+    state,
+    snapshot_digest: "d".repeat(64),
+    snapshot_revision: 1,
+    progress: { phase: null, fraction: null },
+    created_at: 1,
+    started_at: 2,
+    finished_at: live ? null : 3,
+    cancel_requested: false,
+    error: null,
+    artifacts: [],
+    log_count: 0,
+    log_truncated: false,
+  };
+}
+
+interface PlaybackCall {
+  method: "prepare" | "state" | "cancel";
+  grantId?: string;
+  jobId?: string;
+}
+
+type PlaybackAnswer = PlaybackStateView | ApiError;
+
+/** A scripted `PlaybackApi`: the answers the lifecycle checks below feed it, and the
+  record of what the screen asked. A scripted state list is consumed in order and its
+  last entry repeats, so a poll that outlives the script keeps answering what it ended on. */
+function fakePlayback(options: {
+  prepare: PlaybackAnswer | ((attempt: number) => PlaybackAnswer);
+  states?: PlaybackAnswer[];
+}) {
+  const calls: PlaybackCall[] = [];
+  let attempts = 0;
+  let reads = 0;
+  const api: PlaybackApi = {
+    preparePlayback: async (grantId) => {
+      calls.push({ method: "prepare", grantId });
+      const answer =
+        typeof options.prepare === "function" ? options.prepare(attempts) : options.prepare;
+      attempts += 1;
+      if (answer instanceof ApiError) {
+        throw answer;
+      }
+      return answer;
+    },
+    playbackState: async (grantId) => {
+      calls.push({ method: "state", grantId });
+      const scripted = options.states;
+      const answer =
+        scripted === undefined || scripted.length === 0
+          ? playbackView({ grant_id: grantId })
+          : scripted[Math.min(reads, scripted.length - 1)];
+      reads += 1;
+      if (answer instanceof ApiError) {
+        throw answer;
+      }
+      return answer;
+    },
+    cancelJob: async (jobId) => {
+      calls.push({ method: "cancel", jobId });
+      return playbackJob("cancelled");
+    },
+  };
+  return {
+    api,
+    calls,
+    count: (method: PlaybackCall["method"]) => calls.filter((call) => call.method === method).length,
+  };
+}
+
+/** The screen over a scripted playback API, with the poll timer dropped to a detail. */
+async function mountedWithPlayback(
+  prepare: PlaybackAnswer | ((attempt: number) => PlaybackAnswer),
+  server = new TestServer(),
+  states?: PlaybackAnswer[],
+) {
+  const fake = fakePlayback({ prepare, states });
+  const view = mount(
+    stubApi({ playback: fake.api }, server),
+    new FakeVideo(),
+    undefined,
+    undefined,
+    25,
+  );
+  await screen.findByRole("table");
+  return { fake, ...view };
+}
+
+/** Opens a video through the picker, as the checks above do, and returns once it is sent. */
+async function openVideo(
+  user: Awaited<ReturnType<typeof userEvent.setup>>,
+  path = "fightnight.mkv",
+): Promise<void> {
+  await user.click(screen.getByRole("button", { name: "Open video…" }));
+  await user.type(await screen.findByLabelText("Path to the video file"), path);
+  await user.click(screen.getByRole("button", { name: "Play file" }));
+}
+
+/** The video's status strip, as the screen draws it. */
+function playbackStrip(): HTMLElement | null {
+  return document.querySelector(".editor__playback");
+}
+
+function videoElement(): HTMLVideoElement {
+  return document.querySelector("video") as HTMLVideoElement;
+}
+
+/** Wall-clock time, for letting the poll timer run a few of its cycles. */
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+describe("the playback preparation", () => {
+  it("prepares the granted recording as soon as it becomes the media", async () => {
+    const user = userEvent.setup();
+    const server = new TestServer();
+    await ready(server);
+
+    await openVideo(user);
+
+    await waitFor(() => expect(sent(server, "/playback/prepare")).toHaveLength(1));
+    expect(sent(server, "/playback/prepare")[0].body).toEqual({ grant_id: "g-1" });
+    // The element is pointed at what the preparation says is playable, and the strip says
+    // what the preparation decided.
+    await waitFor(() => expect(videoElement().getAttribute("src")).toBe(`${API_PREFIX}/media/g-1`));
+    await waitFor(() => expect(playbackStrip()?.textContent).toContain("Direct"));
+    expect(playbackStrip()?.querySelector(".editor__badge")?.getAttribute("title")).toBe(
+      "Direct playback: the browser plays the original recording.",
+    );
+  });
+
+  it("points the video at the prepared URL only once the preparation is ready", async () => {
+    const user = userEvent.setup();
+    const queued = playbackView({
+      grant_id: "g-1",
+      status: "queued",
+      strategy: null,
+      explanation: "Playback preparation is queued on the job lane.",
+      playback_url: null,
+      source_time_mapping: null,
+      job_id: "j-1",
+    });
+    const readyView = playbackView({
+      grant_id: "g-1",
+      strategy: "remux",
+      explanation: "Stream-copied into a cached MP4 for the browser.",
+      playback_url: ARTIFACT_URL,
+      source_time_mapping: REMUX_MAPPING,
+      job_id: "j-1",
+    });
+    const { fake } = await mountedWithPlayback(queued, new TestServer(), [queued, readyView]);
+
+    await openVideo(user);
+
+    // Queued: the state is on screen with its Cancel, and the element is pointed at
+    // nothing — the raw granted file is what this screen no longer serves.
+    await waitFor(() => expect(playbackStrip()?.textContent).toContain("queued on the job lane"));
+    expect(videoElement().getAttribute("src")).toBeNull();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+
+    // Ready: the artifact URL, and the polling stops the moment it lands.
+    await waitFor(() => expect(videoElement().getAttribute("src")).toBe(ARTIFACT_URL));
+    const reads = fake.count("state");
+    await wait(120);
+    expect(fake.count("state")).toBe(reads);
+  });
+
+  it("wears the strategy the preparation decided, with its explanation", async () => {
+    const user = userEvent.setup();
+
+    const remux = playbackView({
+      grant_id: "g-1",
+      strategy: "remux",
+      explanation: "Stream-copied into a cached MP4 for the browser.",
+      playback_url: ARTIFACT_URL,
+      source_time_mapping: REMUX_MAPPING,
+    });
+    const first = await mountedWithPlayback(remux);
+    await openVideo(user);
+    await waitFor(() => expect(document.querySelector(".editor__badge")?.textContent).toBe("Remux"));
+    expect(document.querySelector(".editor__badge")?.getAttribute("title")).toBe(
+      "Stream-copied into a cached MP4 for the browser.",
+    );
+    first.unmount();
+
+    const proxy = playbackView({
+      grant_id: "g-1",
+      strategy: "proxy",
+      explanation: "Transcoded into a cached preview proxy for the browser.",
+      playback_url: ARTIFACT_URL,
+      source_time_mapping: REMUX_MAPPING,
+    });
+    const second = await mountedWithPlayback(proxy);
+    await openVideo(user);
+    await waitFor(() => expect(document.querySelector(".editor__badge")?.textContent).toBe("Proxy"));
+    expect(document.querySelector(".editor__badge")?.getAttribute("title")).toBe(
+      "Transcoded into a cached preview proxy for the browser.",
+    );
+    second.unmount();
+
+    const direct = playbackView({ grant_id: "g-1" });
+    const third = await mountedWithPlayback(direct);
+    await openVideo(user);
+    await waitFor(() => expect(document.querySelector(".editor__badge")?.textContent).toBe("Direct"));
+    third.unmount();
+  });
+
+  it("says frame-exact review uses the original recording when the source is VFR", async () => {
+    const user = userEvent.setup();
+
+    const vfr = playbackView({
+      grant_id: "g-1",
+      strategy: "remux",
+      playback_url: ARTIFACT_URL,
+      source_time_mapping: { ...REMUX_MAPPING, is_vfr: true },
+    });
+    const first = await mountedWithPlayback(vfr);
+    await openVideo(user);
+    await waitFor(() =>
+      expect(playbackStrip()?.textContent).toContain(
+        "Frame-exact review uses the original recording.",
+      ),
+    );
+    first.unmount();
+
+    // The same recording measured steady-frame says nothing of the kind.
+    const steady = playbackView({
+      grant_id: "g-1",
+      strategy: "remux",
+      playback_url: ARTIFACT_URL,
+      source_time_mapping: REMUX_MAPPING,
+    });
+    const second = await mountedWithPlayback(steady);
+    await openVideo(user);
+    await waitFor(() => expect(document.querySelector(".editor__badge")?.textContent).toBe("Remux"));
+    expect(playbackStrip()?.textContent).not.toContain("Frame-exact");
+    second.unmount();
+  });
+
+  it("cancels a queued preparation through the jobs route", async () => {
+    const user = userEvent.setup();
+    const queued = playbackView({
+      grant_id: "g-1",
+      status: "queued",
+      strategy: null,
+      explanation: "Playback preparation is queued on the job lane.",
+      playback_url: null,
+      source_time_mapping: null,
+      job_id: "j-1",
+    });
+    const cancelled = playbackView({
+      grant_id: "g-1",
+      status: "cancelled",
+      strategy: null,
+      explanation: "Playback preparation was cancelled.",
+      playback_url: null,
+      source_time_mapping: null,
+      job_id: "j-1",
+    });
+    await mountedWithPlayback(queued, new TestServer(), [queued, queued, cancelled, cancelled]);
+
+    await openVideo(user);
+
+    await waitFor(() => expect(playbackStrip()?.textContent).toContain("queued on the job lane"));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // The cancelled state settles in, the element stays pointed at nothing, and the only
+    // way on is to prepare again.
+    await waitFor(() =>
+      expect(playbackStrip()?.textContent).toContain("Playback preparation was cancelled."),
+    );
+    expect(videoElement().getAttribute("src")).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("retries a failed preparation by preparing again", async () => {
+    const user = userEvent.setup();
+    const failed = playbackView({
+      grant_id: "g-1",
+      status: "failed",
+      strategy: null,
+      explanation: "Playback preparation failed.",
+      playback_url: null,
+      source_time_mapping: null,
+      job_id: "j-1",
+      error: { code: "preparation_failed", message: "Playback preparation failed." },
+    });
+    const readyView = playbackView({ grant_id: "g-1" });
+    const { fake } = await mountedWithPlayback((attempt) => (attempt === 0 ? failed : readyView));
+
+    await openVideo(user);
+
+    // The sanitized failure is the app's one error notice, and Retry is the way on.
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Playback preparation failed.");
+    expect(alert.textContent).toContain("preparation_failed");
+    expect(videoElement().getAttribute("src")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => expect(fake.count("prepare")).toBe(2));
+    await waitFor(() => expect(videoElement().getAttribute("src")).toBe(`${API_PREFIX}/media/g-1`));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("waits behind a job_conflict by preparing again when the lane frees", async () => {
+    const user = userEvent.setup();
+    const conflict = new ApiError({
+      status: 409,
+      code: "job_conflict",
+      message: "Another job already owns the worker lane.",
+      details: { active_job_id: "j-other" },
+      retryable: false,
+    });
+    const queued = playbackView({
+      grant_id: "g-1",
+      status: "queued",
+      strategy: null,
+      explanation: "Playback preparation is queued on the job lane.",
+      playback_url: null,
+      source_time_mapping: null,
+      job_id: "j-2",
+    });
+    const readyView = playbackView({ grant_id: "g-1" });
+    // The submission is refused while the lane is busy and answered once it is free. The
+    // state route is read only after a queued job exists: while the conflict stands the
+    // real server has no record to read for this grant, so nothing here may pretend the
+    // state route contributes to the recovery.
+    const fake = fakePlayback({
+      prepare: (attempt) => (attempt < 6 ? conflict : queued),
+      states: [queued, readyView],
+    });
+    mount(stubApi({ playback: fake.api }), new FakeVideo(), undefined, undefined, 25);
+    await screen.findByRole("table");
+    await openVideo(user);
+
+    // The conflict is a wait, not a refusal: the server's own line is on screen, there is
+    // no error, and the job it names is not offered a Cancel this screen did not start.
+    await waitFor(() =>
+      expect(playbackStrip()?.textContent).toContain("Another job already owns the worker lane."),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    // Nothing is read from the state route while the wait stands: the recovery is the
+    // re-submission, not a state answer the real server could never give.
+    expect(fake.count("state")).toBe(0);
+
+    // The lane frees, a wait tick's re-submission is answered with a queued job, the
+    // ordinary cycle carries it to ready, and the video ends up at the playback URL.
+    await waitFor(() => expect(videoElement().getAttribute("src")).toBe(`${API_PREFIX}/media/g-1`));
+    expect(fake.count("prepare")).toBeGreaterThanOrEqual(2);
+    expect(fake.count("state")).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("stops polling when the media changes or the screen unmounts", async () => {
+    const user = userEvent.setup();
+    const queued = playbackView({
+      grant_id: "g-1",
+      status: "queued",
+      strategy: null,
+      explanation: "Playback preparation is queued on the job lane.",
+      playback_url: null,
+      source_time_mapping: null,
+      job_id: "j-1",
+    });
+
+    // Unmount: the timer dies with the screen, and no further state read is sent.
+    const first = await mountedWithPlayback(queued, new TestServer(), [queued]);
+    await openVideo(user);
+    await waitFor(() => expect(first.fake.count("state")).toBeGreaterThanOrEqual(1));
+    first.unmount();
+    const reads = first.fake.count("state");
+    await wait(120);
+    expect(first.fake.count("state")).toBe(reads);
+
+    // A new recording: the second grant is prepared, and the first one's polling is gone.
+    const server = new TestServer({
+      files: { "fightnight.mkv": "video", "encore.mkv": "video" },
+    });
+    const moving = fakePlayback({ prepare: queued, states: [queued] });
+    mount(stubApi({ playback: moving.api }, server), new FakeVideo(), undefined, undefined, 25);
+    await screen.findByRole("table");
+    await openVideo(user, "fightnight.mkv");
+    const firstGrantReads = () =>
+      moving.calls.filter((call) => call.method === "state" && call.grantId === "g-1").length;
+    await waitFor(() => expect(firstGrantReads()).toBeGreaterThanOrEqual(1));
+
+    await openVideo(user, "encore.mkv");
+    await waitFor(() =>
+      expect(
+        moving.calls.filter((call) => call.method === "state" && call.grantId === "g-2").length,
+      ).toBeGreaterThanOrEqual(1),
+    );
+    const before = firstGrantReads();
+    await wait(120);
+    expect(firstGrantReads()).toBe(before);
+    expect(
+      moving.calls.filter((call) => call.method === "prepare").map((call) => call.grantId),
+    ).toEqual(["g-1", "g-2"]);
+  });
+
+  it("reads and seeks in source seconds through a non-identity map", async () => {
+    const user = userEvent.setup();
+    const server = new TestServer();
+    const readyView = playbackView({
+      grant_id: "g-1",
+      strategy: "remux",
+      explanation: "Stream-copied into a cached MP4 for the browser.",
+      playback_url: ARTIFACT_URL,
+      source_time_mapping: REMUX_MAPPING,
+    });
+    const { video } = await mountedWithPlayback(readyView, server);
+
+    await openVideo(user);
+    await waitFor(() => expect(videoElement().getAttribute("src")).toBe(ARTIFACT_URL));
+    await waitFor(() => expect(document.querySelector(".editor__badge")?.textContent).toBe("Remux"));
+
+    // A row's start names source 10s; the element is aimed in preview seconds:
+    // 10 - 2 + 12.5 = 20.5.
+    await user.click(within(tableRows()[0]).getByRole("button", { name: "0:10" }));
+    expect(video.seeks).toEqual([20.5]);
+
+    // The clock at preview 100s names source 89.5s, and the mark carries the source.
+    // The artifact's own length turns through the same map: 1000 preview seconds name
+    // 989.5 source seconds.
+    video.publish({ kind: "metadata", duration: 1000 });
+    video.tick(100);
+    expect(readout()).toBe("0:01:29.500 / 0:16:29.500");
+    await user.click(screen.getByRole("button", { name: "Insert New Match" }));
+    await waitFor(() => expect(sent(server, "/project/commands")).toHaveLength(1));
+    expect(sent(server, "/project/commands")[0].body).toMatchObject({
+      command: "mark_start",
+      start: 89.5,
+    });
   });
 });

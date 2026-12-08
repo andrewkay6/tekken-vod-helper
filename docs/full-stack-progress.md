@@ -9351,3 +9351,226 @@ Review round 3 (2026-12-08) — the one blocking finding, and what changed:
   Result: `tests/distribution/test_bundle.py` 44 passed, 0 skipped (was 41;
   +3 regressions); the 23a distribution set, the desktop suite and the pinned
   owner check re-run green (counts in the round's final report).
+
+## Packet 13d — playback preparation in the VOD Editor (2026-12-08)
+
+Current architecture revision:
+  docs/full-stack-plan.md, unchanged by this packet. The "Media and file UX" gate is now wired
+  end to end in the editor: packet 12b's routes have their first caller. The VOD Editor no
+  longer points its `<video>` at the raw granted file — an MKV or an unsupported codec does
+  not play in the browser or in Electron — it plays what the preparation produced (direct,
+  remux or proxy), with the preparation's state, its Cancel and its Retry on screen, and the
+  source-time mapping applied to every timeline command. The plan's 3-second/1-second
+  acceptance budgets stay the owner's measured claim, not this packet's.
+
+Current runtime/library versions:
+  Node v24.22.1, vite 8.3.8, vitest 4.1.12, React 19 (all re-read live from the offline
+  bundle rather than cited); CPython 3.13.5 for the Python suites. No requirements file was
+  touched and no new dependency, native library or service is needed: this packet adds no
+  import the frontend did not already carry, and ../job-logs/dependency-report.json records
+  state ready, Python 3.13, 30 wheels and 88 Debian packages. **Internet is disabled and
+  nothing wants it**: FFmpeg and ffprobe are still never invoked — the route family's tests
+  fake the prober and the media tool through packet 12b's constructor seams, and the screen's
+  checks fake the API through the same `RequestClient` shape the real client has.
+
+Packet/subpacket:
+  13d, per the owner-loop brief ("playback preparation in the VOD Editor"; the Editor is
+  packet 12b's first caller). Frontend only: no Python file, no `tests/` file, no
+  `frontend/package.json`/`package-lock.json`, no `desktop/**` and no other feature was
+  touched.
+
+Prerequisites and input commits:
+  Packets 00-12b, 13a-13c, 14, 15a/15b, 16-25 at dd10dfc ("Imported pinned source
+  baseline"). No commit is made by this task: the owner reviews and applies.
+
+Test-contract commit and expected red result:
+  No new Python test file: the contracts are the existing ones — `tests/server/test_editor_contract.py`
+  replays `__fixtures__/timeline-session.json` against the real application and passes
+  unchanged, and `tests/server/test_playback_routes.py` (packet 12b, read only here) pins the
+  route family this screen now calls, including its 202/404/409/422 answers. The new checks
+  are frontend-side: `playback.test.ts` (6 over the pure time map), 9 new `Editor.test.tsx`
+  checks over the preparation flow, and 3 new `api.test.ts` checks over the client's request
+  shapes. Expected red before implementation: the playback module did not exist and the
+  editor pointed `<video>` at the raw media route.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - frontend/src/features/editor/api.ts: `PlaybackSourceTimeMapping`, `PlaybackStateView`,
+    `PlaybackStrategy` and `PlaybackStatus`, typed to mirror packet 12b's schemas exactly, and
+    the `PlaybackApi` interface: `preparePlayback` (POST `/playback/prepare`, CSRF like every
+    other write), `playbackState` (GET `/playback/{grant_id}`) and `cancelJob` — packet 10's
+    jobs route, with `jobCancelPath` imported from the detection module rather than rebuilt,
+    for the reason that module states. `EditorApi` carries the family as an optional
+    `playback` member; `HttpEditorApi` always carries it, so every real build prepares.
+    `mediaUrl` stays exported for the code and checks that still name it.
+  - frontend/src/features/editor/playback.ts (new, pure): `toSource(preview, mapping)` =
+    `preview - artifact_origin + source_start_time` and its inverse `toPreview(source,
+    mapping)`, exactly as `PlaybackStateView`'s schema docstring defines them; a null mapping
+    is the identity. No clamping: the runtime clamps where a timeline needs it, the element
+    clamps its own seeks, and the readouts clamp their display.
+  - frontend/src/features/editor/video.ts: `MappedVideoAdapter` — a `VideoAdapter` whose
+    seconds are source seconds. It holds the map (settable, because the map arrives when the
+    preparation turns ready — after the element exists), turns every read and every time and
+    metadata event into a source read, and turns every seek into the preview second that names
+    it. The duration turns through the same map, so the timeline bar stays in source seconds.
+  - frontend/src/features/editor/Editor.tsx: the preparation flow. When a video grant becomes
+    the media, the screen prepares it and adopts the state it is answered with; while the
+    preparation is queued or running it reads the state about once a second (`pollMs` seam,
+    default 1000) until the state ends ready, failed or cancelled, and a media change or an
+    unmount stops the timer and drops late answers. `<video src>` is the preparation's
+    `playback_url` only when ready — never the raw media URL. The strip under the video shows:
+    the state and a Cancel (through packet 10's jobs route, one state read settling the view)
+    while queued/running; on ready, a small strategy badge (Direct / Remux / Proxy) with the
+    preparation's explanation as its tooltip, plus one line saying frame-exact review uses the
+    original recording when `is_vfr`; on failed, the sanitized error in an `ErrorNotice` with a
+    Retry that prepares again; on cancelled, the family's own explanation text with a Retry. A
+    409 `job_conflict` is a wait, not a refusal: the job the conflict names is held as what
+    the preparation waits behind, the server's own lane message is said, and the submission is
+    re-sent on each wait tick until the lane is free — packet 12b's submission is the lane's
+    own answer to "is it free yet" — after which the ordinary prepare-and-poll cycle carries
+    the preparation to ready. Marks, cuts, nudges and
+    saved project times stay in source seconds; direct playback's mapping is the identity, so
+    nothing about today's saved projects changes.
+  - frontend/src/features/editor/editor.css: the `.editor__playback` strip and the
+    `.editor__badge`, from theme tokens like the rest of the window.
+  - Tests: `playback.test.ts` (6: identity/direct, the remux offset both ways with packet 12b's
+    own 2.0s/12.5s numbers, the round trip, the null mapping, a negative or zero origin, and
+    the VFR verdict kept out of the arithmetic); `Editor.test.tsx` +9 (prepare on open with the
+    grant body; the video pointed at the prepared URL only once ready and the polling stopped
+    after; the badge per strategy with its explanation; the VFR line; cancel through the jobs
+    route; retry after failure preparing again; the 409 wait that recovers by preparing again
+    once the lane frees, with the state route contributing nothing to it; polling
+    stopped on unmount and on a media change; a seek and a mark landing in source seconds
+    through a non-identity map); `api.test.ts` +3 (prepare's path, body and CSRF header; the
+    state read sending no CSRF; the cancel on packet 10's route). `TestServer` now answers the
+    playback family with a ready direct preparation — the arrangement change the new flow
+    required — and the request-contract fixture session is mounted without the playback family
+    (`projectOnly`), because the Python replay validates fixture answers against the project
+    models while the playback answers are packet 12b's contract, pinned by
+    `tests/server/test_playback_routes.py`.
+
+Decisions worth recording:
+  1. The fixture session does not prepare. `tests/server/test_editor_contract.py` validates
+     every fixture answer through its answer models (envelope, roots, grant, error), and a
+     `PlaybackStateView` validates as none of them — verified against the real pydantic
+     models: all three raise. The fixture therefore cannot carry a prepare/state step, and
+     the frontend fixture test mounts the screen with the project family alone. That is an
+     arrangement change the new flow required, not a weakening: every path, body, order and
+     count the fixture lists is still asserted exactly, and the fixture file itself is
+     byte-identical. The cost of that arrangement is said here explicitly: a real build's
+     session would follow the video grant with the prepare and state calls this fixture does
+     not list, so the fixture pins the project family and nothing of the playback family —
+     whose wire contract stays pinned by `tests/server/test_playback_routes.py`.
+  2. The playback family is optional on `EditorApi` for packet 13b's reason: a caller that
+     wires no family gets a coherent screen that prepares nothing and points no video at
+     anything. That is what lets the fixture session exist, and it keeps every out-of-scope
+     consumer of the interface untouched (`App`'s `editorApi` prop, `uploads`/`windows`'
+     `Pick<EditorApi, ...>`). `HttpEditorApi` always carries the family, so no real build
+     prepares nothing.
+  3. The map lives in the adapter seam, not in the commands. `MappedVideoAdapter` is the only
+     place preview and source seconds meet, so every timeline command — marks, set/clear end,
+     nudges, the table's start buttons, the boundary review's seeks — reads and seeks in
+     source seconds unchanged, none of them knowing a map exists.
+  4. The 409 wait recovers by re-submission. A `job_conflict` names the job that owns the
+     lane, and packet 12b's submission queues nothing for this grant in that case, so the
+     state route answers `not_prepared` until something prepares the grant: following the
+     state route during the wait would read a record that does not exist, and the round-1
+     review found exactly that dead end. The screen therefore waits by submitting again on
+     each wait tick — the review sanctioned this ("Re-submitting prepare on each wait tick is
+     also acceptable, because prepare reuses this grant's active job and otherwise answers
+     409 again") — and packet 12b's submission is the lane's own answer to "is the lane free
+     yet": the same conflict while it is busy, naming whatever owns it now, and a queued job
+     the moment it is free, which resumes the ordinary prepare-and-poll cycle. No route
+     beyond the family's own three is needed. Following packet 15b's rule for a run this
+     screen did not start, the job the conflict names is never offered a Cancel; a Retry in
+     the waiting view was considered and not added, because the recovery is automatic and a
+     wait tick that fails for any other reason already lands on the `ErrorNotice` with its
+     Retry.
+  5. `TestServer` answers a ready direct preparation: the project-family checks around a
+     video that plays need a settled state, and the lifecycle (queued/running/failed/
+     cancelled, the conflict wait, the map) has its own checks over a scripted `PlaybackApi`
+     (`fakePlayback`). This is the "the fake API now answers prepare" arrangement change.
+
+Contract gaps and interpretations (reported, not silently designed):
+  - The cancelled state carries no error pair (packet 12b's schema: `error` is null for every
+    state but failed), so cancelled shows the family's own explanation text with a Retry
+    rather than an `ErrorNotice`; failed shows the `ErrorNotice` with the job's sanitized
+    pair, and retrying is offered whatever the pair says, because preparing again is the only
+    way on.
+  - A preview second before a remux artifact's origin names a source second below the
+    recording's start (packet 12b's own numbers: preview 0 names source -10.5). The pure map
+    does not clamp — the schema docstring defines it as the two-line turn — the readouts clamp
+    their display as they always have, and what a mark at such a time does stays the editing
+    service's rule.
+
+Baseline exceptions (unchanged/resolved/new):
+  - Unchanged: the order-dependent `test_startgg_routes.py::test_no_route_of_this_family_starts_a_thread`
+    flake recorded in packet 12b's entry; the check deselects it, as that entry records.
+  - Unchanged: the environmental `TVH_FRONTEND_DIST` skips in the broad suite; the check sets
+    the variable and runs the two contract files separately, and both report 0 skipped.
+  - New observation (pre-existing): the thread-enumeration flake of packet 12b's entry is a
+    family, not one test. On the pinned baseline (dd10dfc) the same `..._starts_a_thread`
+    assertion failed in `test_overlay_routes.py` on 1 of 3 full-suite runs of the pristine
+    tree, and in `test_job_routes.py::test_a_client_without_a_context_manager_starts_no_worker`
+    on 2 of 5 runs of this packet's tree; which file takes the hit varies per run, because
+    the race is a winding-down worker thread being enumerated between a test's own thread
+    snapshot and its assertion. The check deselects only the startgg one, so the pinned
+    check can fail intermittently on a sibling - re-run it. No Python file was touched by
+    this packet, and a frontend change has no path to a Python thread.
+  - New otherwise: none.
+
+Review round 1 (2026-12-08) — one BLOCKER fixed, four notes addressed:
+  - BLOCKER (fixed): the 409 `job_conflict` path never recovered. The waiting view stood
+    while the state route was polled, but packet 12b's submission queues nothing for a
+    conflicted grant, so the route kept answering `not_prepared` and nothing ever prepared
+    again after the blocking job ended — the Editor showed the lane's message indefinitely
+    with no video, and the only way out was reopening the file. The round-1 check hid this:
+    its scripted state route answered a queued job for the grant on its own, which the real
+    server never does. Fix: the wait now re-submits the preparation on each wait tick (the
+    review sanctioned exactly this), a fresh 409 continues the wait naming whatever job then
+    owns the lane, and a 202 resumes the ordinary prepare-and-poll cycle. The check was
+    rewritten to the real server's answers: the state route is never consulted while the wait
+    stands, prepare answers the conflict first and a queued job once the lane frees, and it
+    asserts a second prepare is sent and the video ends up at the ready playback URL.
+  - Note 1 (kept, now said explicitly): the fixture session mounts through `projectOnly`
+    with no playback family, so it no longer lists every request a real build sends in that
+    session — a real build's prepare and state calls would follow the video grant. Decision
+    1 now says so explicitly; the playback family's wire contract stays pinned by
+    `tests/server/test_playback_routes.py`.
+  - Note 2 (kept): `EditorApi.playback` stays optional, and without it the video gets no src
+    at all. `HttpEditorApi` always wires it, so production is unaffected; the optionality
+    exists only for callers that wire no family, which is what the fixture session is.
+  - Note 3 (fixed): the strategy badge's colour was a hardcoded `#cfd3dc`; it now uses the
+    `--muted` theme token, the file's subdued-label colour (`.l` and `.status` use it).
+  - Note 4 (accepted as minor, unchanged): `cancelPlayback` drops a cancel error if a poll
+    replaced the view in the meantime (the identity check); the running poll settles the
+    state anyway, as the review recorded.
+
+Targeted/affected checks and results:
+  - `python3 frontend/.offline-npm/run.py ci` -> 116 packages from the vendored cache;
+    `run test` -> 461 passed across 14 files (18 new: 9 Editor, 6 playback, 3 api), 0 failed;
+    `run typecheck` -> clean; `run build` -> clean, `frontend/dist/build.json` carries
+    `build_id` `web-4a8e8326f1ad`.
+  - The pinned owner check, end to end: the scope/no-deletion/title/skip/module/remote-asset
+    rules, the four npm commands, the Python suites (2456 passed, 1 environmental skip,
+    1 deselected flake), `tests/server/test_frontend_build.py` (7 passed, 0 skipped) and
+    `tests/server/test_editor_contract.py` (3 passed, 0 skipped) ->
+    `FULLSTACK_EDITOR_PLAYBACK_13D_CHECK_PASSED`.
+  - Review round 1 re-run, after the 409 recovery fix and the badge token: the editor suite
+    122 passed (the rewritten 409 check included); the full frontend suite 461 passed across
+    14 files; typecheck clean; build clean with `frontend/dist/build.json` carrying `build_id`
+    `web-ba009b554f42`; the pinned owner check end to end ->
+    `FULLSTACK_EDITOR_PLAYBACK_13D_CHECK_PASSED` (Python suites 2456 passed, 1 environmental
+    skip, 1 deselected flake; the two contract files 7 and 3 passed, 0 skipped).
+
+How to run:
+  `python3 -c "import hashlib;from pathlib import Path;p=Path('_sandbox_checks/fullstack_editor_playback_13d_check.py');b=p.read_bytes();assert hashlib.sha256(b).hexdigest()=='ed8f0de7595775a9c6f0ad0e30d60e05839ed40d4bf21472f6a01a1b548e8bcb';exec(compile(b,str(p),'exec'))"`
+  from the repository root. No network, no FFmpeg, no credentials.
+
+Scope: frontend/src/features/editor/{api.ts, api.test.ts, video.ts, Editor.tsx, editor.css,
+playback.ts (new), playback.test.ts (new), Editor.test.tsx} and this file.
+`__fixtures__/timeline-session.json` is byte-identical; every Python file, every `tests/`
+file, `frontend/package.json`, `frontend/package-lock.json`, `desktop/**` and every other
+feature are byte-identical.
