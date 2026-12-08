@@ -37,8 +37,12 @@ TVH_BACKEND=~/.local/bin/tvh npm start
 The shell looks for the backend in this order:
 
 1. `$TVH_BACKEND`
-2. the bundle inside the installed app (`<resources>/backend/tvh`), and `resources/backend/tvh`
-   beside this folder in a development checkout — packet 23c puts a backend there
+2. the bundle inside the installed app (`<resources>/backend/`), and `resources/backend/`
+   beside this folder in a development checkout — packet 23c puts a backend there. When the
+   bundle's `bundle-manifest.json` carries a `launch` record (packet 23d's portable bundles
+   always do), the shell spawns that command — the bundled interpreter itself, e.g.
+   `python/bin/python3 -m tekken_vod_helper` — with its args ahead of the shell's own flags;
+   without one it falls back to the `tvh`/`tvh.exe` name
 3. `~/.local/bin/tvh` (where `uv tool install` puts it, and which a desktop session's `PATH`
    so often does not carry)
 4. `PATH`
@@ -113,38 +117,45 @@ Nothing here is run against a real window in this repository: the checks need no
 the owner check runs them headless. The proof of concept's manual checklist
 (`prototypes/electron-poc/README.md`) still belongs to a person on a machine with a screen.
 
-## Shipping (packet 23c)
+## Shipping (packets 23c and 23d)
 
-The bundle, the icon and the CI jobs are in place. `desktop/backend/` and `desktop/icon.png`
-are **staged, never committed** — the same rule as `frontend/dist`: the build produces them,
-the repository carries the sources.
+The bundle, the icon and the CI jobs are in place, and since packet 23d the bundles are
+portable: a pinned python-build-standalone runtime with the wheel installed into it, launched
+through the manifest's `launch` record. `desktop/backend/` and `desktop/icon.png` are
+**staged, never committed** — the same rule as `frontend/dist`: the build produces them, the
+repository carries the sources.
 
 ### The backend bundle
 
 `scripts/build_desktop_bundle.py` stages the self-contained backend into `desktop/backend/`
 (the `extraResources` slot in `package.json` copies it to `<resources>/backend/`, where
-`src/backend.js` looks for it):
+`src/backend.js` looks for it). The production invocation — packet 23d's portable mode — is
+`--python-runtime` alone, pointing at an extracted python-build-standalone `install_only`
+tree (`python/` with `bin/python3` on POSIX, `python.exe` at its root on Windows) that
+**already has the wheel pip-installed into it** (`<runtime python> -m pip install
+dist/*.whl`; the CI job does exactly that):
 
 ```bash
 python3 scripts/build_desktop_bundle.py \
     --out desktop/backend \
-    --wheel dist/tekken_vod_helper-0.1.0-py3-none-any.whl \
-    --python-runtime path/to/python-runtime \
-    --ffmpeg-dir /usr/bin
+    --python-runtime path/to/extracted-install-only-python
 ```
 
 What it stages, and why each piece sits where it does:
 
-- **The entrypoint** — `tvh` on POSIX (a generated launcher that execs the staged interpreter
-  and puts the staged `site-packages` on `PYTHONPATH`), `tvh.exe` on Windows (the runtime's own
-  console executable, copied: a generated batch file could not earn the name the contract uses,
-  and a Windows bundle without a runtime that provides one is refused). This is the file
-  `src/backend.js` spawns as discovery candidate two.
+- **The launch record** — the manifest's `launch` block: `python/bin/python3` on POSIX,
+  `python/python.exe` on Windows (forward slashes on every target), each with the args
+  `["-m", "tekken_vod_helper"]`. The shell spawns that command directly, so the bundle needs
+  no `PYTHONPATH` and no separate `site-packages/`, and Windows needs no launcher executable
+  at all (the owner's decision: no `.exe` is produced or patched). A packet 23c bundle —
+  `--wheel`/`--repo`/`--venv` staging — keeps the old entrypoint contract instead: `tvh` on
+  POSIX (a generated launcher that execs the staged interpreter) and `tvh.exe` on Windows
+  (a copied console script); a launch-based Windows bundle records `entrypoint: null`.
 - **The interpreter** under `python/`, from `--python-runtime` (a standalone tree such as
-  python-build-standalone) or `--venv` (a venv with the wheel already installed — its
-  `Scripts/tvh.exe` is the Windows entrypoint). With a relocatable `--python-runtime` on POSIX
-  the app then needs no system Python, no `uv` and no `PATH`; a `--venv` bundle still depends
-  on the build machine (see below).
+  python-build-standalone, pinned in `desktop/python-runtime.json`) or `--venv` (a venv with
+  the wheel already installed — its `Scripts/tvh.exe` is the Windows entrypoint). With the
+  pinned standalone tree the app needs no system Python, no `uv` and no `PATH`; a `--venv`
+  bundle still depends on the build machine (see below).
 - **FFmpeg** — `--ffmpeg-dir` copies `ffmpeg`/`ffprobe` (or their `.exe` variants) *beside the
   staged interpreter*, which is exactly where `ffmpeg_tools._resolve_local_tool` looks: it
   derives the search root from `sys.executable` — so `--ffmpeg-dir` without a runtime is
@@ -157,11 +168,14 @@ What it stages, and why each piece sits where it does:
   `tekken_vod_helper/kwtekken-icon.png` (`--icon-out` to move it), so `electron-builder`'s
   `files` list finds its icon without a second binary copy in the repository.
 - **`bundle-manifest.json`** — version (from `tekken_vod_helper.__version__`), `build_id`
-  (from the staged UI's `_web/build.json`), target OS, entrypoint name, `bundled_ffmpeg`,
+  (from the staged UI's `_web/build.json`), target OS, entrypoint name (or `null` for a
+  launch-based Windows bundle), the `launch` block when there is one, `bundled_ffmpeg`,
   `self_contained`, and SHA-256 digests of the staged binaries and assets.
 
-`--verify-only <dir> --target <os>` re-checks an already staged bundle: entrypoint present,
-package complete (`_web/index.html`, `_web/build.json`, `overlay_static/`, `characters.txt`,
+`--verify-only <dir> --target <os>` re-checks an already staged bundle: entrypoint (or
+`launch.command` — present, relative, not escaping the bundle — plus an import probe that
+runs `tekken_vod_helper`, `fastapi` and `uvicorn` through the staged interpreter), package
+complete (`_web/index.html`, `_web/build.json`, `overlay_static/`, `characters.txt`,
 `cutting-policy.md`, `kwtekken-icon.png`), version and build id single-sourced, every digest
 matching, and — unless `--allow-non-self-contained` lifts it — nothing inside referencing a
 path outside itself. `tests/distribution/test_bundle.py` is the contract; the CI jobs run both
@@ -182,45 +196,53 @@ before its appended script zip — and **refuses** a bundle with any, unless
 `--allow-non-self-contained` says it is a preview; then the manifest records
 `self_contained: false` and verification lifts the requirement for it.
 
-On top of the scan, **every Windows bundle carries an unconditional finding**: the only
-entrypoint the builder can stage there is a copied console script, and none of those is
-relocatable — so "Windows is always a preview" is enforced by construction, whatever the
-runtime tree looks like (a `pyvenv.cfg`-less standalone tree included). The production path
-is `--python-runtime` with a self-contained tree (python-build-standalone or equivalent) —
-**on POSIX today**. Windows has no production path yet: the copied launcher also runs the
-runtime's `python.exe` without a `PYTHONPATH`, so `--wheel`/`--repo` staging is refused for
-Windows (the launcher could not see a staged `site-packages/`), and Windows bundles are
-staged only from a `--venv` runtime, always as previews, until a relocatable launcher exists
-(Still open, first item). See `docs/licensing.md` for what each runtime and media tool
-obliges the app to ship.
+A launch-based runtime bundle (packet 23d) is the production path and verifies with the
+requirement in place: the pinned `install_only` tree carries no `pyvenv.cfg`, the wheel is
+pip-installed *inside* it, and the shell launches the interpreter the manifest names — a
+clean tree stages as `self_contained: true` on both platforms. A runtime tree that somehow
+grew a `pyvenv.cfg` is still refused: the scan does not care how the tree got there.
+
+On top of the scan, **every bundle that stages a copied launcher executable carries an
+unconditional finding**: the only Windows entrypoint the builder can stage there is a copied
+console script, and none of those is relocatable — so a venv-based Windows bundle is a
+preview by construction. That rule is about launcher executables only; it does not apply to
+`launch`-based runtime bundles, which stage no launcher. The remaining venv uses are
+development conveniences: `--venv` bundles are previews, and `--wheel`/`--repo` staging with
+a Windows target is still refused (the copied launcher runs `python.exe` without a
+`PYTHONPATH`, so it could not see a staged `site-packages/`). See `docs/licensing.md` for
+what each runtime and media tool obliges the app to ship.
 
 ### The CI jobs
 
-`.github/workflows/release.yml` carries two new jobs beside 23a's wheel pipeline:
+`.github/workflows/release.yml` carries two jobs beside 23a's wheel pipeline:
 
 - **`desktop-test`** — `cd desktop && node --test "test/*.test.js"` (no Electron, no display,
   no network) and `tests/distribution/test_bundle.py`, on a pinned Python;
 - **`desktop-build`** — a two-platform matrix (`ubuntu-latest` → `dist:linux` AppImage,
-  `windows-latest` → `dist:win` NSIS + zip) that stages `desktop/backend/` and
-  `desktop/icon.png`, verifies the bundle, installs the shell's dependencies (`npm ci` when a
+  `windows-latest` → `dist:win` NSIS + zip) that reads the runtime pin
+  (`desktop/python-runtime.json`: release, asset names, SHA-256 digests), downloads the
+  platform's `install_only` asset with `curl`, verifies its digest against the pin
+  (`sha256sum -c` on Linux, PowerShell `Get-FileHash` on Windows) and fails on mismatch,
+  extracts it, `pip install`s the wheel into it, stages `desktop/backend/` and
+  `desktop/icon.png` through `build_desktop_bundle.py --python-runtime` (no preview flag),
+  verifies the bundle the same way, installs the shell's dependencies (`npm ci` when a
   lockfile exists, `npm install` otherwise) and runs `electron-builder`. It uploads the
   installers only — never the unpacked app tree electron-builder also leaves in `dist/` — as
-  **`tvh-desktop-*-preview` artifacts**. They are **not portable** (the staged venv references
-  the build machine) and are deliberately **not attached to tagged releases**; the `release`
-  job attaches the wheel only, until a relocatable runtime and a relocatable Windows
-  entrypoint exist. `workflow_dispatch` builds and uploads preview artifacts without creating
-  a release.
+  **`tvh-desktop-linux` / `tvh-desktop-windows` artifacts**. They are portable (the manifest
+  records `self_contained: true`), but they are still **not attached to tagged releases**:
+  the `release` job attaches the wheel alone until the owner's first real CI run proves the
+  installers. `workflow_dispatch` builds and uploads the artifacts without creating a
+  release.
 
 ### Still open
 
-- The portable runtime: stage a self-contained Python tree (python-build-standalone or
-  equivalent) via `--python-runtime`, and a relocatable Windows entrypoint the builder can
-  produce without a compiler — until both exist, the desktop artifacts stay previews and the
-  release carries the wheel alone.
+- Attaching the desktop artifacts to `v*` releases once the owner's first real CI run proves
+  the installers (the release job is deliberately untouched until then).
 - `desktop/package-lock.json`: committing it needs a networked `npm install`, which this
   snapshot does not have; the CI job prefers `npm ci` the moment the lockfile lands.
 - The manual smoke checklist on Linux and Windows (the proof of concept's list plus the four
   bridge flows 23b added), with `pgrep -af tvh` and Task Manager as the proof that quitting
-  leaves no backend behind.
+  leaves no backend behind — now also the check that the bundled interpreter starts on a
+  machine that never built the bundle.
 - The FFmpeg decision, if a bundled FFmpeg is ever wanted: an explicit, pinned, LGPL, static
   archive, checksum-verified, with license text and source offer staged (`docs/licensing.md`).

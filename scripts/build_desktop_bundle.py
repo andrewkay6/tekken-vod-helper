@@ -1,17 +1,29 @@
 #!/usr/bin/env python3
-"""Stages the self-contained backend the desktop shell ships (packet 23c).
+"""Stages the self-contained backend the desktop shell ships (packets 23c and 23d).
 
     python scripts/build_desktop_bundle.py --out desktop/backend \
-        --wheel dist/tekken_vod_helper-0.1.0-py3-none-any.whl \
-        --python-runtime path/to/python-build-standalone \
+        --python-runtime path/to/extracted-install-only-python \
         --ffmpeg-dir /usr/bin
 
+Packet 23d's production mode: `--python-runtime` alone, pointing at an extracted
+python-build-standalone `install_only` tree **with the wheel already pip-installed into
+it** (`<runtime python> -m pip install dist/*.whl`). The tree is staged as the bundle's
+`python/`, the manifest records a `launch` block — `python/bin/python3` on POSIX,
+`python/python.exe` on Windows, each with `["-m", "tekken_vod_helper"]` — and the shell
+spawns that interpreter directly, so no `PYTHONPATH` and no separate `site-packages/`
+are needed and the bundle carries no reference that does not move with it. A Windows
+bundle in this mode has no `tvh.exe` (the owner's decision: the shell runs the bundled
+interpreter, and no launcher `.exe` is produced or patched); its manifest records
+`entrypoint: null` and the `launch` block.
+
 The Electron shell (`desktop/src/backend.js`) looks for the backend as candidate two,
-`<resources>/backend/tvh` — `tvh` on POSIX, `tvh.exe` on Windows — and `package.json`'s
-`extraResources` copies `desktop/backend/` into the installed app. This script fills that
-directory: the packet 23a wheel's contents (or a checkout's package, with `--repo`), an
-optional interpreter staged under `python/`, optional FFmpeg/ffprobe staged beside that
-interpreter, and a `bundle-manifest.json` recording what was staged and what it hashes to.
+`<resources>/backend/` — the manifest's `launch` when it carries one, else `tvh` on
+POSIX, `tvh.exe` on Windows — and `package.json`'s `extraResources` copies
+`desktop/backend/` into the installed app. This script fills that directory: the packet
+23a wheel's contents (or a checkout's package, with `--repo`; packet 23c's modes, kept
+for compatibility), an optional interpreter staged under `python/`, optional
+FFmpeg/ffprobe staged beside that interpreter, and a `bundle-manifest.json` recording
+what was staged and what it hashes to.
 
 The layout is chosen so the staged bundle needs nothing from the machine it runs on:
 
@@ -67,8 +79,21 @@ SITE_PACKAGES_DIRNAME = "site-packages"
 #: What `desktop/src/backend.js` spawns, per target: `tvh` on POSIX, `tvh.exe` on
 #: Windows. The shell also accepts `tvh.cmd` on Windows, but the manifest and the
 #: contract name the executable, and only a real console-script `.exe` earns that name.
+#: Packet 23d's launch-based bundles do not spawn an entrypoint at all on Windows —
+#: they spawn the manifest's `launch.command` — so `entrypoint` may be null there.
 ENTRYPOINT_NAMES = {"posix": "tvh", "windows": "tvh.exe"}
 TARGETS = tuple(ENTRYPOINT_NAMES)
+
+#: What a launch-based bundle records in its manifest's `launch` block, besides the
+#: command (the staged interpreter, relative to the bundle dir, forward slashes): the
+#: arguments that start the app. `python -m tekken_vod_helper` is the package's own
+#: default entrypoint (`tekken_vod_helper/__main__.py`), headless-capable.
+LAUNCH_ARGS = ["-m", PACKAGE_NAME]
+
+#: What the launch-based bundle's import probe runs through the staged interpreter:
+#: the app package and the two server dependencies the bundle exists to serve. The
+#: runner is injectable (the tests record the command instead of running it).
+IMPORT_PROBE = "import tekken_vod_helper, fastapi, uvicorn"
 
 #: The two tools the app shells out to, and the name the package ships its artwork under.
 FFMPEG_TOOLS = ("ffmpeg", "ffprobe")
@@ -316,6 +341,37 @@ def find_runtime(out: Path) -> tuple[Path, Path] | None:
     )
 
 
+#: The interpreter the owner fixed for launch-based bundles, relative to the staged
+#: runtime: `python/bin/python3` on POSIX, `python/python.exe` on Windows. The launch
+#: contract is a name, not a lookup result: the generic `find_runtime` preference
+#: order (which tries `bin/python` first) serves the compatibility modes, but a
+#: launch bundle must record exactly these paths, so a tree carrying several
+#: interpreters still records the one the shell contract speaks.
+LAUNCH_INTERPRETER = {"posix": "bin/python3", "windows": "python.exe"}
+
+
+def launch_interpreter(out: Path, target: str) -> Path:
+    """The owner-mandated interpreter of a launch-based bundle, validated.
+
+    Review round 3's finding: deriving `launch.command` from `find_runtime` recorded
+    `python/bin/python` for a tree carrying both `bin/python` and `bin/python3` — a
+    name the launch contract does not use, which verification then accepted. The
+    target's own interpreter is therefore chosen by name and refused when the staged
+    tree does not carry it, rather than approximated by a preference order.
+    """
+    relative = LAUNCH_INTERPRETER[target]
+    interpreter = out / RUNTIME_DIRNAME / relative
+    if not interpreter.is_file():
+        raise BundleError(
+            f"a {target} launch-based bundle needs {RUNTIME_DIRNAME}/{relative} — the "
+            "interpreter the owner fixed for the launch contract — and the staged "
+            f"runtime at {out / RUNTIME_DIRNAME} does not carry it (a "
+            "python-build-standalone install_only tree does: bin/python3 on POSIX, "
+            "python.exe at its root on Windows)"
+        )
+    return interpreter
+
+
 def stage_ffmpeg(ffmpeg_dir: Path, out: Path, bin_dir: Path, target: str) -> list[Path]:
     """Copies ffmpeg and ffprobe beside the staged interpreter.
 
@@ -348,7 +404,9 @@ def stage_ffmpeg(ffmpeg_dir: Path, out: Path, bin_dir: Path, target: str) -> lis
     return staged
 
 
-def stage_entrypoint(out: Path, target: str, runtime_source: Path | None) -> Path:
+def stage_entrypoint(
+    out: Path, target: str, runtime_source: Path | None, interpreter: Path | None = None
+) -> Path:
     """The file `desktop/src/backend.js` spawns: a generated launcher or a copied `.exe`.
 
     On POSIX the launcher is generated, because it has to exec the interpreter *this*
@@ -388,8 +446,14 @@ def stage_entrypoint(out: Path, target: str, runtime_source: Path | None) -> Pat
             "own console executable (what `pip install` writes under Scripts/)"
         )
 
-    runtime = find_runtime(out)
-    interpreter = runtime[1].relative_to(out).as_posix() if runtime else _CONVENTIONAL_INTERPRETER[target]
+    if interpreter is not None:
+        # Launch mode: the generated launcher execs the very interpreter the
+        # manifest's launch block names (the owner-mandated path), not a
+        # find_runtime preference result.
+        exec_path = interpreter.relative_to(out).as_posix()
+    else:
+        found = find_runtime(out)
+        exec_path = found[1].relative_to(out).as_posix() if found else _CONVENTIONAL_INTERPRETER[target]
     entrypoint.write_text(
         f"""#!/bin/sh
 # Generated by scripts/build_desktop_bundle.py — do not edit.
@@ -407,7 +471,7 @@ if [ -d "$here/{SITE_PACKAGES_DIRNAME}" ]; then
   export PYTHONPATH
 fi
 
-exec "$here/{interpreter}" -c 'import sys; from {PACKAGE_NAME}.launcher import main; sys.exit(main())' "$@"
+exec "$here/{exec_path}" -c 'import sys; from {PACKAGE_NAME}.launcher import main; sys.exit(main())' "$@"
 """,
         encoding="utf-8",
         newline="\n",
@@ -500,7 +564,8 @@ def _shebang_token(tail: str) -> str:
 
 
 def _outside_references(
-    bundle_dir: Path, entrypoint: Path, target_os: str | None = None
+    bundle_dir: Path, entrypoint: Path | None, target_os: str | None = None,
+    launch_based: bool = False,
 ) -> list[str]:
     """Every reference the staged tree carries that does not move with it.
 
@@ -521,18 +586,19 @@ def _outside_references(
     are relocatable by nature. The generated POSIX launcher is clean by construction
     (`#!/bin/sh` plus paths under ``$here``).
 
-    A Windows bundle carries one more finding that needs no scan at all: the only
-    entrypoint the builder can stage there is a copied console-script launcher, and
-    **none of them is relocatable** — round 4 made the documented rule true by
-    construction, so a Windows bundle is never self-contained whatever the runtime
-    tree around it looks like (a pyvenv.cfg-less standalone tree with the wheel
-    pip-installed included).
+    A bundle that stages a copied launcher executable carries one more finding that
+    needs no scan at all: the only Windows entrypoint the builder can stage there is a
+    copied console-script launcher, and **none of them is relocatable**. That rule is
+    about launcher executables only: a launch-based runtime bundle (packet 23d) stages
+    no launcher at all — the shell spawns the manifest's `launch.command`, the bundled
+    interpreter itself — so `launch_based` lifts the unconditional finding, and with no
+    entrypoint file there is nothing to scan for shebangs.
     """
     bundle_dir = Path(bundle_dir)
     root = bundle_dir.resolve()
     findings: list[str] = []
 
-    if target_os == "windows":
+    if target_os == "windows" and not launch_based:
         findings.append(
             f"{_rel(bundle_dir, entrypoint)} is a copied console-script launcher: "
             "no relocatable Windows entrypoint exists yet "
@@ -557,6 +623,8 @@ def _outside_references(
                 f"{_rel(bundle_dir, marker)}: names {value!r}, outside the bundle"
             )
 
+    if entrypoint is None:
+        return findings
     try:
         data = entrypoint.read_bytes()
     except OSError:
@@ -607,8 +675,12 @@ def build_bundle(
     """Stages the bundle into ``out`` and returns its manifest.
 
     Exactly one package source — `--wheel`, `--repo`, or `--venv`, whose install is
-    already inside — and at most one runtime source (`--venv` or `--python-runtime`).
-    A wheel plus a venv is refused on purpose: the launcher puts the staged
+    already inside — **or none at all when `--python-runtime` points at an
+    `install_only` tree with the wheel already pip-installed into it** (packet 23d's
+    production mode: the runtime *is* the package source, staged as the bundle's
+    `python/`, no `PYTHONPATH` and no separate `site-packages/` needed, and the
+    manifest records the `launch` block the shell spawns). A wheel plus a venv is
+    refused on purpose: the launcher puts the staged
     `site-packages` on `PYTHONPATH`, so the venv's own copy of the package would be
     dead weight shadowed on every start.
 
@@ -618,13 +690,16 @@ def build_bundle(
     build machine's interpreter path (a copied Windows console script does, in its
     bytes) starts on the build machine and nowhere else. Such a bundle is refused
     unless `allow_non_self_contained` says it is a preview: the manifest then records
-    `self_contained: false` and the bundle is not redistributable.
+    `self_contained: false` and the bundle is not redistributable. A launch-based
+    runtime bundle with a clean tree verifies with the requirement in place.
 
-    A Windows bundle must come from a `--venv` runtime: the only entrypoint the builder
-    can stage there is the runtime's own console script, and that launcher runs the
-    runtime's `python.exe` without a `PYTHONPATH`, so it cannot see the
-    `site-packages/` a `--wheel` or `--repo` staging leaves beside it — the wheel has
-    to be pip-installed into the venv instead.
+    A Windows bundle must come from a `--venv` runtime **or** be a launch-based
+    runtime bundle: the launcher modes stage the runtime's own console script, and
+    that launcher runs the runtime's `python.exe` without a `PYTHONPATH`, so it cannot
+    see the `site-packages/` a `--wheel` or `--repo` staging leaves beside it — the
+    wheel has to be pip-installed into the runtime instead. The launch-based mode
+    stages no launcher at all (the owner's decision: the shell runs the bundled
+    interpreter directly), so Windows needs no relocatable `.exe` there.
 
     The desktop icon is staged wherever the package came from — `electron-builder`'s
     `files` list names `desktop/icon.png`, and the artwork is committed once at
@@ -632,10 +707,12 @@ def build_bundle(
     `--repo` tree, else this repository.
     """
     sources = [name for name, value in (("wheel", wheel), ("repo", repo), ("venv", venv)) if value]
-    if len(sources) != 1:
+    launch_mode = python_runtime is not None and not sources
+    if len(sources) != 1 and not launch_mode:
         raise BundleError(
-            "exactly one package source is required: --wheel, --repo or --venv "
-            f"(got {len(sources)}: {', '.join(sources) or 'none'})"
+            "exactly one package source is required: --wheel, --repo or --venv — or "
+            "--python-runtime alone, an install_only tree with the wheel already "
+            f"pip-installed into it (got {len(sources)}: {', '.join(sources) or 'none'})"
         )
     if venv and python_runtime:
         raise BundleError("--venv is itself the runtime; --python-runtime and --venv are one choice")
@@ -643,13 +720,15 @@ def build_bundle(
         target = target_for_platform()
     if target not in TARGETS:
         raise BundleError(f"unknown target {target!r}; expected one of {', '.join(TARGETS)}")
-    if venv is None and target == "windows":
+    if target == "windows" and venv is None and not launch_mode:
         raise BundleError(
             "a Windows bundle is staged from a --venv runtime: its pip install created "
             "the Scripts/tvh.exe console script the bundle stages, and that launcher runs "
             "the runtime's python.exe without a PYTHONPATH, so it cannot see the "
             "site-packages/ a --wheel or --repo staging leaves beside it; install the "
-            "wheel into the venv first"
+            "wheel into the venv first — or pass --python-runtime alone, an install_only "
+            "tree with the wheel pip-installed into it, and the shell launches the "
+            "bundled interpreter directly (no launcher .exe)"
         )
     out = Path(out)
     if out.exists() and any(out.iterdir()):
@@ -688,21 +767,38 @@ def _stage(
     smoke: bool,
 ) -> dict:
     """The staging itself, split out so ``build_bundle`` can undo a refusal."""
+    launch_mode = python_runtime is not None and wheel is None and repo is None and venv is None
     if wheel:
         package = stage_package_from_wheel(Path(wheel), out)
     elif repo:
         package = stage_package_from_repo(Path(repo), out)
     else:
-        package = None  # the venv carries its own install; located after the copy
+        package = None  # the runtime carries its own install; located after the copy
 
     runtime_source = venv or python_runtime
     if runtime_source:
         stage_runtime(Path(runtime_source), out)
-    runtime = find_runtime(out)
+    if launch_mode:
+        # The owner fixed the launch contract to names: python/bin/python3 on POSIX,
+        # python/python.exe on Windows. The generic find_runtime preference order
+        # (bin/python first) would record a name the shell contract does not speak
+        # (review round 3, P2), so launch mode selects and validates the target's
+        # own interpreter; the compatibility modes keep find_runtime's lookup.
+        interpreter = launch_interpreter(out, target)
+        runtime = (interpreter.parent, interpreter)
+    else:
+        runtime = find_runtime(out)
 
     if package is None:
         package = find_package(out)
         if package is None:
+            if launch_mode:
+                raise BundleError(
+                    f"the --python-runtime tree staged at {out / RUNTIME_DIRNAME} holds no "
+                    f"installed {PACKAGE_NAME}; install the wheel into it first "
+                    "(<runtime python> -m pip install dist/*.whl) — the launch-based mode "
+                    "takes the package from inside the runtime"
+                )
             raise BundleError(
                 f"the venv staged at {out / RUNTIME_DIRNAME} holds no installed "
                 f"{PACKAGE_NAME}; install the wheel into it first"
@@ -721,13 +817,27 @@ def _stage(
                 "pass --python-runtime or --venv"
             )
         ffmpeg_staged = stage_ffmpeg(Path(ffmpeg_dir), out, runtime[0], target)
-    entrypoint = stage_entrypoint(out, target, Path(runtime_source) if runtime_source else None)
+    if launch_mode and target == "windows":
+        # The owner's decision: the shell runs the bundled interpreter, recorded in the
+        # manifest's launch block. No launcher .exe is produced or patched, so there is
+        # no entrypoint file to stage — and the unconditional "Windows is a preview"
+        # finding, which is about copied launcher executables, does not apply.
+        entrypoint = None
+    else:
+        entrypoint = stage_entrypoint(
+            out,
+            target,
+            Path(runtime_source) if runtime_source else None,
+            interpreter=runtime[1] if launch_mode else None,
+        )
 
     icon_out = Path(icon_out) if icon_out else icon_repo / DEFAULT_ICON_RELPATH
     stage_icon(icon_repo, icon_out)
 
     package_rel = package.relative_to(out).as_posix()
-    files = {entrypoint.relative_to(out).as_posix(): sha256_file(entrypoint)}
+    files = {}
+    if entrypoint is not None:
+        files[entrypoint.relative_to(out).as_posix()] = sha256_file(entrypoint)
     if runtime is not None:
         files[runtime[1].relative_to(out).as_posix()] = sha256_file(runtime[1])
     for tool in ffmpeg_staged:
@@ -736,20 +846,29 @@ def _stage(
     if icon_in_package.is_file():
         files[f"{package_rel}/{ICON_RELPATH.name}"] = sha256_file(icon_in_package)
 
-    findings = _outside_references(out, entrypoint, target)
+    findings = _outside_references(out, entrypoint, target, launch_based=launch_mode)
     self_contained = not findings
     manifest = {
         "schema": 1,
         "version": version,
         "build_id": build_id,
         "target_os": target,
-        "entrypoint": entrypoint.name,
+        "entrypoint": entrypoint.name if entrypoint is not None else None,
+    }
+    if launch_mode:
+        # Forward slashes on every target: the shell joins this onto the backend
+        # directory itself, on both platforms (packet 23d's owner decision).
+        manifest["launch"] = {
+            "command": runtime[1].relative_to(out).as_posix(),
+            "args": list(LAUNCH_ARGS),
+        }
+    manifest.update({
         "bundled_ffmpeg": bool(ffmpeg_staged),
         "self_contained": self_contained,
         "python_runtime": runtime[1].relative_to(out).as_posix() if runtime else None,
         "package_dir": package_rel,
         "files": dict(sorted(files.items())),
-    }
+    })
     (out / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     if not self_contained and not allow_non_self_contained:
@@ -770,30 +889,109 @@ def _stage(
 
     # A preview bundle (allowed above) verifies structurally only: the outside
     # references are known and recorded in the manifest, not a defect to re-litigate.
-    problems = verify_bundle(out, target_os=target, require_self_contained=self_contained)
+    problems = verify_bundle(
+        out, target_os=target, require_self_contained=self_contained, runner=runner
+    )
     if problems:
         raise BundleError("the staged bundle did not verify: " + "; ".join(problems))
 
     if smoke:
-        runner([str(entrypoint), "--version"], out)
+        if entrypoint is not None:
+            runner([str(entrypoint.resolve()), "--version"], out)
+        else:
+            # A launch-based Windows bundle has no entrypoint file; the smoke runs the
+            # same command the manifest tells the shell to spawn. The executable is
+            # resolved for the same reason the import probe resolves its own: the
+            # runner starts it with `out` as its cwd, so a relative --out would make
+            # a relative executable unfindable.
+            runner(
+                [
+                    str((out / manifest["launch"]["command"]).resolve()),
+                    *manifest["launch"]["args"],
+                    "--version",
+                ],
+                out,
+            )
     return manifest
 
 
+def _launch_problems(bundle_dir: Path, launch: dict, runner: Runner) -> list[str]:
+    """What is wrong with a manifest's `launch` block, as sentences (empty: it is sound).
+
+    The command must name a file inside the bundle: relative (an absolute path was
+    recorded on the build machine and does not move with it), no `..` (it would escape
+    the bundle directory), and present. The import probe then runs the bundled
+    interpreter itself — `tekken_vod_helper`, `fastapi` and `uvicorn` — through the
+    injectable runner, so a bundle whose runtime cannot import the app the shell is
+    about to launch fails verification here instead of on the user's machine. The
+    probe runs **only** when the path validation passed: a rejected command is never
+    handed to the runner, and the executable is resolved against the original working
+    directory first — the runner starts it with the bundle directory as its cwd, so a
+    relative executable would be looked for *inside* the bundle and fail with ENOENT
+    whenever `--out`/`--verify-only` is itself relative (as the workflow's
+    `desktop/backend` is).
+    """
+    problems: list[str] = []
+    command = launch.get("command")
+    args = launch.get("args")
+    if not isinstance(command, str) or not command:
+        problems.append(f"{MANIFEST_NAME}'s launch carries no usable command")
+        command = None
+    if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+        problems.append(f"{MANIFEST_NAME}'s launch args are not a list of strings")
+        args = None
+    path_ok = True
+    if command is not None:
+        candidate = Path(command)
+        if candidate.is_absolute() or _WINDOWS_ABSOLUTE_RE.match(command):
+            problems.append(
+                f"{MANIFEST_NAME}'s launch.command {command!r} is an absolute path; it "
+                "must be relative to the bundle directory"
+            )
+            path_ok = False
+        elif ".." in candidate.parts:
+            problems.append(
+                f"{MANIFEST_NAME}'s launch.command {command!r} escapes the bundle directory"
+            )
+            path_ok = False
+        elif not (bundle_dir / command).is_file():
+            problems.append(
+                f"{MANIFEST_NAME}'s launch.command {command!r} is not a file in {bundle_dir}"
+            )
+            path_ok = False
+    if path_ok and command is not None and args is not None:
+        try:
+            runner([str((bundle_dir / command).resolve()), "-c", IMPORT_PROBE], bundle_dir)
+        except (BundleError, OSError, subprocess.SubprocessError) as exc:
+            problems.append(
+                "the bundled runtime cannot import tekken_vod_helper, fastapi and uvicorn: "
+                f"{exc}"
+            )
+    return problems
+
+
 def verify_bundle(
-    bundle_dir: Path, target_os: str = "posix", require_self_contained: bool = True
+    bundle_dir: Path,
+    target_os: str = "posix",
+    require_self_contained: bool = True,
+    runner: Runner = _run,
 ) -> list[str]:
     """Everything wrong with a staged bundle, as a list of sentences (empty: it verifies).
 
     Checks the manifest against the target and against the bytes it describes: the
-    entrypoint's name and existence, the package's required members, the version and
-    build id single-sourced from the staged code, every recorded digest, and — unless
-    `require_self_contained` is lifted for a deliberately-staged preview — every
-    reference that does not move with the bundle (a copied venv's `pyvenv.cfg`, a
-    Debian-style `orig-prefix.txt`, an entrypoint shebang or a copied console script's
-    embedded interpreter path naming an absolute location). A manifest that *claims*
-    `self_contained` while carrying any of those is a contradiction and fails under
-    either setting. It reads the tree it is given and writes nothing, so the release
-    workflow can run it between staging and `electron-builder`.
+    entrypoint's name and existence (or, for a launch-based bundle, the `launch`
+    block — a command that exists inside the bundle, is not absolute and does not
+    escape it, plus an import probe that runs `tekken_vod_helper`, `fastapi` and
+    `uvicorn` through the staged interpreter via the injectable `runner`), the
+    package's required members, the version and build id single-sourced from the
+    staged code, every recorded digest, and — unless `require_self_contained` is
+    lifted for a deliberately-staged preview — every reference that does not move
+    with the bundle (a copied venv's `pyvenv.cfg`, a Debian-style `orig-prefix.txt`,
+    an entrypoint shebang or a copied console script's embedded interpreter path
+    naming an absolute location). A manifest that *claims* `self_contained` while
+    carrying any of those is a contradiction and fails under either setting. It
+    reads the tree it is given and writes nothing, so the release workflow can run
+    it between staging and `electron-builder`.
     """
     bundle_dir = Path(bundle_dir)
     if target_os not in TARGETS:
@@ -829,14 +1027,28 @@ def verify_bundle(
             f"{MANIFEST_NAME} targets {manifest['target_os']!r} but the bundle is being "
             f"verified for {target_os!r}"
         )
-    expected_entrypoint = ENTRYPOINT_NAMES[target_os]
-    if manifest["entrypoint"] != expected_entrypoint:
+
+    launch = manifest.get("launch")
+    if launch is not None and not isinstance(launch, dict):
+        problems.append(f"{MANIFEST_NAME}'s launch is not an object")
+        launch = None
+    entrypoint = manifest["entrypoint"]
+    if launch is None and entrypoint is None:
         problems.append(
-            f"{MANIFEST_NAME} names entrypoint {manifest['entrypoint']!r}; a {target_os} "
-            f"bundle's entrypoint is {expected_entrypoint!r}"
+            f"{MANIFEST_NAME} carries no entrypoint and no launch: the shell would have "
+            "nothing to spawn"
         )
-    if not (bundle_dir / expected_entrypoint).is_file():
-        problems.append(f"the entrypoint {expected_entrypoint} is not in {bundle_dir}")
+    if entrypoint is not None:
+        expected_entrypoint = ENTRYPOINT_NAMES[target_os]
+        if entrypoint != expected_entrypoint:
+            problems.append(
+                f"{MANIFEST_NAME} names entrypoint {entrypoint!r}; a {target_os} "
+                f"bundle's entrypoint is {expected_entrypoint!r}"
+            )
+        if not (bundle_dir / expected_entrypoint).is_file():
+            problems.append(f"the entrypoint {expected_entrypoint} is not in {bundle_dir}")
+    if launch is not None:
+        problems.extend(_launch_problems(bundle_dir, launch, runner))
 
     package_dir = bundle_dir / str(manifest.get("package_dir", ""))
     if not (package_dir / "__init__.py").is_file():
@@ -894,8 +1106,11 @@ def verify_bundle(
             if not any(Path(str(relpath)).name.startswith(tool) for relpath in files):
                 problems.append(f"the manifest bundles FFmpeg but records no {tool}")
 
-    entrypoint_path = bundle_dir / str(manifest["entrypoint"])
-    findings = _outside_references(bundle_dir, entrypoint_path, target_os)
+    entrypoint_rel = manifest["entrypoint"]
+    entrypoint_path = bundle_dir / str(entrypoint_rel) if entrypoint_rel else None
+    findings = _outside_references(
+        bundle_dir, entrypoint_path, target_os, launch_based=launch is not None
+    )
     if manifest["self_contained"] and findings:
         problems.append(
             f"{MANIFEST_NAME} claims the bundle is self-contained, but it carries "
@@ -929,7 +1144,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--python-runtime",
         type=Path,
         default=None,
-        help="a standalone interpreter tree (e.g. python-build-standalone) to stage under python/",
+        help=(
+            "a standalone interpreter tree (python-build-standalone install_only, extracted) "
+            "to stage under python/. Alone — with no --wheel/--repo/--venv — it is packet "
+            "23d's production mode: the tree must already carry the wheel pip-installed "
+            "into it, and the manifest records the launch block the shell spawns"
+        ),
     )
     parser.add_argument(
         "--ffmpeg-dir",
@@ -1016,8 +1236,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     except BundleError as exc:
         print(f"build_desktop_bundle: {exc}", file=sys.stderr)
         return 1
+    spawned = manifest["entrypoint"] or " ".join(
+        [str(manifest["launch"]["command"]), *manifest["launch"]["args"]]
+    )
     print(
-        f"staged {args.out}: {manifest['entrypoint']} {manifest['version']} "
+        f"staged {args.out}: {spawned} {manifest['version']} "
         f"(build {manifest['build_id']}, {manifest['target_os']}, "
         f"ffmpeg={'yes' if manifest['bundled_ffmpeg'] else 'no'}, "
         f"self-contained={'yes' if manifest['self_contained'] else 'no — preview only'})"

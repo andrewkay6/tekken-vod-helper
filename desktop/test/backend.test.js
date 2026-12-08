@@ -3,6 +3,9 @@
 /** Where the backend is, how it says it is up, and how it is made to stop. */
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { test } = require("node:test");
 
 const {
@@ -59,12 +62,12 @@ test("TVH_BACKEND wins over every installed candidate", () => {
     resourcesDir: "/app/resources",
     exists: () => true,
   });
-  assert.deepEqual(found, { source: "TVH_BACKEND", command: "/opt/tvh" });
+  assert.deepEqual(found, { source: "TVH_BACKEND", command: "/opt/tvh", args: [] });
 });
 
 test("an operator's TVH_BACKEND is trusted even when this check cannot see it", () => {
   const found = findBackend({ env: { TVH_BACKEND: "tvh" }, exists: () => false });
-  assert.deepEqual(found, { source: "TVH_BACKEND", command: "tvh" });
+  assert.deepEqual(found, { source: "TVH_BACKEND", command: "tvh", args: [] });
 });
 
 test("discovery order is bundle, then the uv tool install, then PATH", () => {
@@ -93,7 +96,7 @@ test("the first candidate that exists is the one that gets started", () => {
     platform: "linux",
     exists: (target) => target === "/usr/bin/tvh",
   });
-  assert.deepEqual(found, { source: "PATH", command: "/usr/bin/tvh" });
+  assert.deepEqual(found, { source: "PATH", command: "/usr/bin/tvh", args: [] });
 });
 
 test("a bundle beside a development checkout is tried before the user's install", () => {
@@ -104,7 +107,11 @@ test("a bundle beside a development checkout is tried before the user's install"
     platform: "linux",
     exists: (target) => target === "/checkout/desktop/resources/backend/tvh",
   });
-  assert.deepEqual(found, { source: "bundle-dev", command: "/checkout/desktop/resources/backend/tvh" });
+  assert.deepEqual(found, {
+    source: "bundle-dev",
+    command: "/checkout/desktop/resources/backend/tvh",
+    args: [],
+  });
 });
 
 test("Windows looks for the executables it actually installs", () => {
@@ -121,6 +128,149 @@ test("Windows looks for the executables it actually installs", () => {
 
 test("no candidate means no backend", () => {
   assert.equal(findBackend({ env: { PATH: "/usr/bin" }, exists: () => false }), null);
+});
+
+// --- packet 23d: the bundle manifest's launch record ---------------------------------
+
+/** A resources dir with a `backend/` holding one manifest, in a real temporary tree. */
+function withFakeBackend(manifest) {
+  const resourcesDir = fs.mkdtempSync(path.join(os.tmpdir(), "tvh-bundle-"));
+  const backendDir = path.join(resourcesDir, "backend");
+  fs.mkdirSync(backendDir, { recursive: true });
+  if (manifest !== null) {
+    fs.writeFileSync(
+      path.join(backendDir, "bundle-manifest.json"),
+      typeof manifest === "string" ? manifest : JSON.stringify(manifest),
+    );
+  }
+  return { resourcesDir, backendDir };
+}
+
+const LAUNCH_MANIFEST = {
+  version: "0.1.0",
+  launch: { command: "python/bin/python3", args: ["-m", "tekken_vod_helper"] },
+};
+
+test("a bundle manifest's launch record is the candidate, on POSIX and on Windows", () => {
+  const { resourcesDir, backendDir } = withFakeBackend(LAUNCH_MANIFEST);
+  try {
+    const posix = backendCandidates({
+      env: { PATH: "" },
+      homedir: "/home/op",
+      resourcesDir,
+      platform: "linux",
+    });
+    assert.deepEqual(posix[0], {
+      source: "bundle",
+      command: path.join(backendDir, "python/bin/python3"),
+      args: ["-m", "tekken_vod_helper"],
+    });
+    // The same manifest on Windows: the forward-slash command still joins onto the
+    // backend directory, and the bundle candidate is the bundled interpreter itself.
+    const win = backendCandidates({
+      env: { PATH: "" },
+      homedir: "C:\\Users\\op",
+      resourcesDir,
+      platform: "win32",
+      delimiter: ";",
+    });
+    assert.equal(win[0].command, path.join(backendDir, "python/bin/python3"));
+    const bundleNames = win
+      .filter((candidate) => candidate.source === "bundle")
+      .map((candidate) => candidate.command);
+    assert.deepEqual(bundleNames, [path.join(backendDir, "python/bin/python3")]);
+  } finally {
+    fs.rmSync(resourcesDir, { recursive: true, force: true });
+  }
+});
+
+test("a Windows bundle's launch command is the bundled python.exe", () => {
+  const { resourcesDir, backendDir } = withFakeBackend({
+    entrypoint: null,
+    launch: { command: "python/python.exe", args: ["-m", "tekken_vod_helper"] },
+  });
+  try {
+    const found = findBackend({
+      env: { PATH: "" },
+      homedir: "C:\\Users\\op",
+      resourcesDir,
+      platform: "win32",
+      delimiter: ";",
+      exists: () => true,
+    });
+    assert.deepEqual(found, {
+      source: "bundle",
+      command: path.join(backendDir, "python/python.exe"),
+      args: ["-m", "tekken_vod_helper"],
+    });
+  } finally {
+    fs.rmSync(resourcesDir, { recursive: true, force: true });
+  }
+});
+
+test("a missing, broken or launch-less manifest falls back to the tvh name", () => {
+  const cases = [null, "{ not json", JSON.stringify({ version: "0.1.0" })];
+  for (const manifest of cases) {
+    const { resourcesDir, backendDir } = withFakeBackend(manifest);
+    try {
+      const candidates = backendCandidates({
+        env: { PATH: "" },
+        homedir: "/home/op",
+        resourcesDir,
+        platform: "linux",
+      });
+      assert.equal(candidates[0].command, path.join(backendDir, "tvh"));
+      assert.deepEqual(candidates[0].args, []);
+    } finally {
+      fs.rmSync(resourcesDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("an absolute or escaping launch command is refused, not spawned", () => {
+  for (const command of ["/usr/bin/python3", "../../elsewhere/python3", "..\\escape\\python3"]) {
+    const { resourcesDir, backendDir } = withFakeBackend({
+      launch: { command, args: ["-m", "tekken_vod_helper"] },
+    });
+    try {
+      const candidates = backendCandidates({
+        env: { PATH: "" },
+        homedir: "/home/op",
+        resourcesDir,
+        platform: "linux",
+      });
+      assert.equal(
+        candidates[0].command,
+        path.join(backendDir, "tvh"),
+        `${command} must fall back to the tvh name`,
+      );
+    } finally {
+      fs.rmSync(resourcesDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("the manifest's args reach the spawn ahead of the shell's flags, hidden on Windows", async () => {
+  const child = new FakeChild();
+  const spawnBackend = fakeSpawn(child);
+  const handle = startBackend({
+    find: () => ({
+      source: "bundle",
+      command: "/app/resources/backend/python/python.exe",
+      args: ["-m", "tekken_vod_helper"],
+    }),
+    spawnBackend,
+    platform: "win32",
+  });
+  emitLines(child.stdout, BOOTSTRAP_LINE);
+  await handle.started;
+  assert.deepEqual(spawnBackend.calls, [
+    {
+      command: "/app/resources/backend/python/python.exe",
+      args: ["-m", "tekken_vod_helper", "--no-browser", "--port", "0", "--exit-with-parent"],
+      options: { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: false },
+    },
+  ]);
 });
 
 test("a backend that is not there is reported as a missing install", async () => {

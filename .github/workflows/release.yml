@@ -5,17 +5,20 @@
 # A pushed `v*` tag builds, smokes and releases. `workflow_dispatch` builds and smokes
 # without releasing, so the matrix can be exercised from a branch.
 #
-# Packet 23c adds the desktop shell:
+# Packet 23c adds the desktop shell; packet 23d makes its artifacts portable:
 #   - desktop-test: the shell's node:test suite (no Electron, no display, no network)
 #     and the bundle contract in tests/distribution/test_bundle.py.
 #   - desktop-build: stages desktop/backend/ and desktop/icon.png with
 #     scripts/build_desktop_bundle.py, verifies the bundle, then electron-builder's
-#     AppImage (Linux) and nsis + zip (Windows) targets. Its artifacts are PREVIEW
-#     ONLY: the bundle stages a copied venv, which reads its standard library from
-#     wherever pyvenv.cfg points on the build machine, so the artifacts start on a CI
-#     runner and nowhere else (the manifest records self_contained=false). They are
-#     therefore NOT attached to tagged releases; see desktop/README.md and the
-#     packet 23c follow-ups for the relocatable-runtime work that unblocks that.
+#     AppImage (Linux) and nsis + zip (Windows) targets. The bundle carries a pinned
+#     python-build-standalone runtime: desktop/python-runtime.json pins the release,
+#     the asset names and their SHA-256 digests, the workflow verifies the download
+#     against the pin before extracting it, and the wheel is pip-installed into the
+#     runtime itself. The shell then launches the bundled interpreter directly from
+#     the manifest's launch record (no launcher executable), so the manifest records
+#     self_contained=true and the artifacts are portable. They are still NOT attached
+#     to tagged releases until the owner's first real CI run proves the installers;
+#     the release job attaches the wheel alone until then.
 #
 # No FFmpeg is staged by these jobs: the app runs on the operator's system FFmpeg
 # (docs/install.md), and docs/licensing.md records what bundling one would obligate
@@ -198,7 +201,7 @@ jobs:
           python3 -m pytest -q -p no:cacheprovider tests/distribution/test_bundle.py
 
   desktop-build:
-    name: Desktop bundle preview (${{ matrix.os }})
+    name: Desktop bundle (${{ matrix.os }})
     needs:
       - build
       - desktop-test
@@ -210,20 +213,22 @@ jobs:
           - os: ubuntu-latest
             bundle-target: posix
             npm-script: dist:linux
-            artifact: tvh-desktop-linux-preview
+            artifact: tvh-desktop-linux
             artifact-paths: |
               desktop/dist/*.AppImage
             host-python: python3
-            venv-python: .bundle-venv/bin/python
+            runtime-os: linux
+            runtime-python: python/bin/python3
           - os: windows-latest
             bundle-target: windows
             npm-script: dist:win
-            artifact: tvh-desktop-windows-preview
+            artifact: tvh-desktop-windows
             artifact-paths: |
               desktop/dist/*.exe
               desktop/dist/*.zip
             host-python: python
-            venv-python: .bundle-venv/Scripts/python.exe
+            runtime-os: windows
+            runtime-python: python/python.exe
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -240,47 +245,86 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Install the wheel into a staging venv
+      - name: Read the runtime pin
+        id: pin
+        shell: bash
+        env:
+          TVH_RUNTIME_OS: ${{ matrix.runtime-os }}
+        run: |
+          set -eu
+          # desktop/python-runtime.json pins the release, the two asset names and
+          # their SHA-256 digests (the owner's values, from GitHub's asset
+          # metadata). The `+` in an asset name is percent-encoded as %2B in the
+          # download URL; the digest is verified against the pin before anything
+          # is extracted, and a mismatch fails the job.
+          "${{ matrix.host-python }}" - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+
+          with open("desktop/python-runtime.json", encoding="utf-8") as handle:
+              pin = json.load(handle)
+          asset = pin["assets"][os.environ["TVH_RUNTIME_OS"]]
+          url = pin["base_url"] + asset["name"].replace("+", "%2B")
+          print(f"url={url}")
+          print(f"sha256={asset['sha256']}")
+          PY
+      - name: Download and verify the pinned runtime (Linux)
+        if: matrix.runtime-os == 'linux'
         shell: bash
         run: |
           set -eu
-          # The venv is the bundle's runtime and carries the wheel's install: on
-          # Windows its Scripts/tvh.exe is the entrypoint the bundle stages, and both
-          # platforms get the wheel's dependencies (FastAPI, Uvicorn, Pillow, ...)
-          # inside it. A copied venv is NOT a redistributable runtime — its
-          # pyvenv.cfg names this machine's base install — so this job's artifacts
-          # are previews; a release build stages a self-contained tree
-          # (python-build-standalone or equivalent) via --python-runtime instead.
-          # See desktop/README.md and docs/licensing.md.
-          "${{ matrix.host-python }}" -m venv .bundle-venv
-          "${{ matrix.venv-python }}" -m pip install --quiet dist/*.whl
+          curl -fsSL -o runtime.tar.gz "${{ steps.pin.outputs.url }}"
+          echo "${{ steps.pin.outputs.sha256 }}  runtime.tar.gz" | sha256sum -c -
+          tar -xzf runtime.tar.gz
+      - name: Download and verify the pinned runtime (Windows)
+        if: matrix.runtime-os == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          curl.exe -fsSL -o runtime.tar.gz "${{ steps.pin.outputs.url }}"
+          $expected = "${{ steps.pin.outputs.sha256 }}".ToLower()
+          $actual = (Get-FileHash runtime.tar.gz -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) {
+              throw "runtime digest mismatch: $actual does not match the pin $expected"
+          }
+          tar -xzf runtime.tar.gz
+      - name: Install the wheel into the runtime
+        shell: bash
+        run: |
+          set -eu
+          # The extracted runtime is the bundle's python/: the wheel's install (the
+          # package plus FastAPI, Uvicorn, Pillow, ...) lives inside it, so the
+          # bundle needs no PYTHONPATH and no separate site-packages/, and the
+          # shell launches the bundled interpreter directly from the manifest's
+          # launch record. See desktop/README.md and docs/licensing.md.
+          "${{ matrix.runtime-python }}" -m pip install --quiet dist/*.whl
       - name: Stage the desktop bundle
         shell: bash
         run: |
           set -eu
           # desktop/backend/ is what package.json's extraResources copies into the
           # app; desktop/icon.png is what its files list names. Both are staged,
-          # never committed: the builder records what it staged in a manifest, and
-          # --allow-non-self-contained marks the venv-based bundle as the preview it
-          # is (the manifest records self_contained=false). No FFmpeg is staged: the
-          # app runs on the operator's system FFmpeg, and docs/licensing.md records
-          # what bundling one would obligate.
+          # never committed: the builder records what it staged in a manifest. The
+          # tree is the pinned install_only runtime with the wheel pip-installed
+          # into it, so no preview flag is passed — the bundle must verify as
+          # self-contained. No FFmpeg is staged: the app runs on the operator's
+          # system FFmpeg, and docs/licensing.md records what bundling one would
+          # obligate.
           "${{ matrix.host-python }}" scripts/build_desktop_bundle.py \
             --out desktop/backend \
-            --venv .bundle-venv \
-            --target "${{ matrix.bundle-target }}" \
-            --allow-non-self-contained
+            --python-runtime python \
+            --target "${{ matrix.bundle-target }}"
       - name: Verify the bundle
         shell: bash
         run: |
           set -eu
-          # The structural checks run in full; the self-containment requirement is
-          # lifted because this preview's venv is known to reference the build
-          # machine. A release build runs this step without the flag and fails.
+          # The full structural checks, the self-containment requirement in place,
+          # and the launch import probe — the bundled interpreter importing
+          # tekken_vod_helper, fastapi and uvicorn. No flags: a release bundle
+          # verifies as it is.
           "${{ matrix.host-python }}" scripts/build_desktop_bundle.py \
             --verify-only desktop/backend \
-            --target "${{ matrix.bundle-target }}" \
-            --allow-non-self-contained
+            --target "${{ matrix.bundle-target }}"
       - name: Install the shell's dependencies
         working-directory: desktop
         shell: bash
@@ -295,7 +339,7 @@ jobs:
         working-directory: desktop
         shell: bash
         run: npm run "${{ matrix.npm-script }}"
-      - name: Upload the preview artifacts
+      - name: Upload the artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}

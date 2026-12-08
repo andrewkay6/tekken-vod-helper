@@ -132,6 +132,40 @@ def fake_posix_runtime(root: Path) -> Path:
     return runtime
 
 
+def fake_posix_install_only(root: Path) -> Path:
+    """An extracted python-build-standalone ``install_only`` tree, wheel pip-installed.
+
+    Packet 23d's production shape: ``bin/python3`` at the tree's root and the package
+    inside the runtime's own ``lib/python*/site-packages`` — no ``pyvenv.cfg``, no
+    separate staging area. A real install_only tree also carries ``bin/python``
+    beside ``bin/python3``, so the fake does too: review round 3 showed that deriving
+    the launch command from the generic ``find_runtime`` preference order (which
+    tries ``bin/python`` first) recorded a name the launch contract does not speak.
+    The fake interpreters are shell scripts that exit 0, so a recording runner stands
+    in for the real one in every check.
+    """
+    runtime = root / "install-only"
+    for name in ("python3", "python"):
+        interpreter = write(runtime / "bin" / name, "#!/bin/sh\nexit 0\n")
+        interpreter.chmod(0o755)
+    fill_site_packages(runtime / "lib" / "python3.13" / "site-packages")
+    return runtime
+
+
+def fake_windows_install_only(root: Path) -> Path:
+    """A Windows ``install_only`` tree: ``python.exe`` at its root, wheel pip-installed.
+
+    No ``Scripts/tvh.exe`` and no ``pyvenv.cfg``: the shell launches
+    ``python/python.exe`` from the manifest's ``launch`` record, so the bundle stages
+    no launcher executable at all.
+    """
+    runtime = root / "win-install-only"
+    runtime.mkdir(parents=True, exist_ok=True)
+    (runtime / "python.exe").write_bytes(b"MZ" + b"\x90" * 100)
+    fill_site_packages(runtime / "Lib" / "site-packages")
+    return runtime
+
+
 def fake_posix_venv(root: Path) -> Path:
     """A POSIX venv with the wheel already installed into it."""
     venv = root / "venv"
@@ -257,6 +291,8 @@ def tree(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
         wheel=fake_wheel(root, repo),
         webless_wheel=fake_wheel(root, repo, with_web=False, filename="no-web.whl"),
         runtime=fake_posix_runtime(root),
+        posix_install_only=fake_posix_install_only(root),
+        windows_install_only=fake_windows_install_only(root),
         venv=fake_posix_venv(root),
         wvenv=fake_windows_venv(root),
         wvenv_launcher=fake_windows_venv_with_pip_launcher(root),
@@ -517,6 +553,332 @@ def test_two_package_sources_are_refused(tmp_path: Path, tree: SimpleNamespace) 
         )
 
 
+# --- packet 23d: the launch-based portable bundle -------------------------------------
+
+
+def recording_runner(calls: list) -> object:
+    """A runner that records ``(command, cwd)`` instead of executing anything."""
+
+    def runner(command, cwd) -> None:
+        calls.append(([str(part) for part in command], Path(cwd)))
+
+    return runner
+
+
+def tamper_manifest(out: Path, **changes) -> dict:
+    manifest_path = out / "bundle-manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest.update(changes)
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return manifest
+
+
+def test_a_posix_install_only_tree_stages_self_contained_with_launch(
+    tmp_path: Path, tree: SimpleNamespace
+) -> None:
+    """The production mode: ``--python-runtime`` alone, the wheel pip-installed into
+    the tree. The manifest records the launch block; no site-packages/, no PYTHONPATH,
+    and verification passes with the self-containment requirement in place."""
+    calls: list = []
+    out = stage(
+        tmp_path,
+        tree,
+        python_runtime=tree.posix_install_only,
+        target="posix",
+        runner=recording_runner(calls),
+    )
+    manifest = manifest_of(out)
+    assert manifest["launch"] == {
+        "command": "python/bin/python3",
+        "args": ["-m", "tekken_vod_helper"],
+    }
+    assert manifest["entrypoint"] == "tvh", "the POSIX launcher stays for compatibility"
+    assert (out / "tvh").is_file()
+    assert manifest["self_contained"] is True
+    assert not (out / "site-packages").exists(), "the runtime carries the install itself"
+    package = out / "python" / "lib" / "python3.13" / "site-packages" / "tekken_vod_helper"
+    assert (package / "__init__.py").is_file()
+    assert manifest["package_dir"] == "python/lib/python3.13/site-packages/tekken_vod_helper"
+    # The import probe ran through the staged interpreter, recorded not executed.
+    # The executable is resolved before it reaches the runner: the runner starts it
+    # with the bundle directory as its cwd, so a relative executable would be looked
+    # for inside the bundle and fail (review round 2, P1).
+    assert calls == [
+        ([str((out / "python" / "bin" / "python3").resolve()), "-c", bundle.IMPORT_PROBE], out)
+    ]
+    assert bundle.verify_bundle(
+        out, target_os="posix", runner=recording_runner([])
+    ) == []
+
+
+def test_a_windows_install_only_tree_stages_self_contained_with_launch(
+    tmp_path: Path, tree: SimpleNamespace
+) -> None:
+    """The same tree on Windows: ``python/python.exe`` at the launch command, and NO
+    launcher executable — the owner's decision is that the shell runs the bundled
+    interpreter, so the manifest records ``entrypoint: null`` (key present, value
+    null) and the unconditional "Windows is a preview" finding does not apply."""
+    calls: list = []
+    out = stage(
+        tmp_path,
+        tree,
+        python_runtime=tree.windows_install_only,
+        target="windows",
+        runner=recording_runner(calls),
+    )
+    manifest = manifest_of(out)
+    assert manifest["launch"] == {
+        "command": "python/python.exe",
+        "args": ["-m", "tekken_vod_helper"],
+    }
+    assert "entrypoint" in manifest and manifest["entrypoint"] is None
+    assert not (out / "tvh.exe").exists(), "no launcher .exe is produced or patched"
+    assert manifest["self_contained"] is True
+    assert manifest["package_dir"] == "python/Lib/site-packages/tekken_vod_helper"
+    # Resolved before the runner, as above (review round 2, P1).
+    assert calls == [
+        ([str((out / "python" / "python.exe").resolve()), "-c", bundle.IMPORT_PROBE], out)
+    ]
+    assert bundle.verify_bundle(
+        out, target_os="windows", runner=recording_runner([])
+    ) == []
+
+
+def test_launch_mode_selects_the_owner_mandated_interpreter(
+    tmp_path: Path, tree: SimpleNamespace
+) -> None:
+    """Review round 3, P2: the launch contract is a name — ``python/bin/python3`` on
+    POSIX, ``python/python.exe`` on Windows — not a lookup result. The fake POSIX
+    tree carries both ``bin/python`` and ``bin/python3`` (a real install_only tree
+    does), and the generic ``find_runtime`` preference order tries ``bin/python``
+    first: deriving ``launch.command`` from it recorded a name the shell contract
+    does not speak, which verification then accepted. Launch mode now selects the
+    target's own interpreter by name, and the generated ``tvh`` launcher execs the
+    same one the manifest names."""
+    out = stage(
+        tmp_path, tree, python_runtime=tree.posix_install_only, target="posix",
+        runner=recording_runner([]),
+    )
+    manifest = manifest_of(out)
+    assert manifest["launch"]["command"] == "python/bin/python3"
+    assert manifest["python_runtime"] == "python/bin/python3"
+    assert (out / "python" / "bin" / "python").is_file(), "the decoy interpreter is present"
+    launcher = (out / "tvh").read_text(encoding="utf-8")
+    assert 'exec "$here/python/bin/python3"' in launcher, launcher
+
+
+def test_launch_mode_windows_selects_the_root_python_exe(
+    tmp_path: Path, tree: SimpleNamespace
+) -> None:
+    """The same rule on Windows: a tree carrying both ``bin/python3`` (which
+    ``find_runtime``'s preference order finds first) and the root ``python.exe`` the
+    launch contract names must record ``python/python.exe``."""
+    runtime = tmp_path / "w-mixed"
+    (runtime / "bin").mkdir(parents=True)
+    decoy = write(runtime / "bin" / "python3", "#!/bin/sh\nexit 0\n")
+    decoy.chmod(0o755)
+    (runtime / "python.exe").write_bytes(b"MZ" + b"\x90" * 100)
+    fill_site_packages(runtime / "Lib" / "site-packages")
+    out = stage(
+        tmp_path, tree, name="w-mixed-bundle", python_runtime=runtime, target="windows",
+        runner=recording_runner([]),
+    )
+    manifest = manifest_of(out)
+    assert manifest["launch"]["command"] == "python/python.exe"
+    assert manifest["python_runtime"] == "python/python.exe"
+    assert (out / "python" / "bin" / "python3").is_file(), "the decoy interpreter is present"
+
+
+def test_launch_mode_refuses_a_tree_without_the_mandated_interpreter(
+    tmp_path: Path, tree: SimpleNamespace
+) -> None:
+    """A POSIX tree carrying only ``bin/python`` cannot honour the launch contract
+    (``python/bin/python3``): it is refused by name, not approximated by the
+    preference order."""
+    runtime = tmp_path / "python-only"
+    (runtime / "bin").mkdir(parents=True)
+    interpreter = write(runtime / "bin" / "python", "#!/bin/sh\nexit 0\n")
+    interpreter.chmod(0o755)
+    fill_site_packages(runtime / "lib" / "python3.13" / "site-packages")
+    with pytest.raises(bundle.BundleError, match="bin/python3"):
+        bundle.build_bundle(
+            tmp_path / "backend",
+            python_runtime=runtime,
+            target="posix",
+            icon_out=tmp_path / "desktop" / "icon.png",
+            icon_repo=tree.repo,
+        )
+
+
+def test_verification_refuses_a_missing_launch_command(
+    tmp_path: Path, tree: SimpleNamespace
+) -> None:
+    out = stage(
+        tmp_path, tree, python_runtime=tree.posix_install_only, target="posix",
+        runner=recording_runner([]),
+    )
+    (out / "python" / "bin" / "python3").unlink()
+    calls: list = []
+    problems = bundle.verify_bundle(out, target_os="posix", runner=recording_runner(calls))
+    assert any("launch.command" in problem and "not a file" in problem for problem in problems), problems
+    # A rejected command never reaches the runner (review round 2, P2).
+    assert calls == []
+
+
+def test_verification_refuses_an_absolute_launch_command(
+    tmp_path: Path, tree: SimpleNamespace
+) -> None:
+    out = stage(
+        tmp_path, tree, python_runtime=tree.posix_install_only, target="posix",
+        runner=recording_runner([]),
+    )
+    tamper_manifest(out, launch={"command": "/usr/bin/python3", "args": ["-m", "tekken_vod_helper"]})
+    calls: list = []
+    problems = bundle.verify_bundle(out, target_os="posix", runner=recording_runner(calls))
+    assert any("launch.command" in problem and "absolute" in problem for problem in problems), problems
+    # A manifest naming an outside interpreter must not be probed through it (P2).
+    assert calls == []
+
+
+def test_verification_refuses_an_escaping_launch_command(
+    tmp_path: Path, tree: SimpleNamespace
+) -> None:
+    out = stage(
+        tmp_path, tree, python_runtime=tree.posix_install_only, target="posix",
+        runner=recording_runner([]),
+    )
+    tamper_manifest(out, launch={"command": "../escape/python3", "args": []})
+    calls: list = []
+    problems = bundle.verify_bundle(out, target_os="posix", runner=recording_runner(calls))
+    assert any("launch.command" in problem and "escapes" in problem for problem in problems), problems
+    assert calls == [], "a `..` command takes the same branch and is never probed (P2)"
+
+
+def test_the_import_probe_resolves_a_relative_bundle_path(
+    tmp_path: Path, tree: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review round 2, P1: the workflow stages and verifies a *relative* bundle
+    (``--out desktop/backend``, ``--verify-only desktop/backend``). The runner starts
+    the probe with the bundle directory as its cwd, so a relative executable would be
+    looked for inside the bundle (``desktop/backend/desktop/backend/...``) and die
+    with ENOENT — the production job could never finish staging. The absolute
+    tmp_path and injected-runner tests above conceal this; this check uses a relative
+    output path and the *real* runner (the fake interpreter is a shell script that
+    exits 0), the way CI runs it."""
+    monkeypatch.chdir(tmp_path)
+    manifest = bundle.build_bundle(
+        Path("backend"),
+        python_runtime=tree.posix_install_only,
+        target="posix",
+        icon_out=Path("desktop") / "icon.png",
+        icon_repo=tree.repo,
+    )
+    assert manifest["launch"]["command"] == "python/bin/python3"
+    assert (tmp_path / "backend" / "python" / "bin" / "python3").is_file()
+    # The real runner, real subprocess, relative bundle path — twice over: inside
+    # staging (above) and here on its own.
+    assert bundle.verify_bundle(Path("backend"), target_os="posix") == []
+
+
+def test_the_launch_import_probe_failure_is_reported(
+    tmp_path: Path, tree: SimpleNamespace
+) -> None:
+    """A runtime that cannot import the app fails verification here, not on the
+    user's machine: the runner's refusal becomes a problem sentence."""
+    out = stage(
+        tmp_path, tree, python_runtime=tree.posix_install_only, target="posix",
+        runner=recording_runner([]),
+    )
+
+    def refusing_runner(command, cwd) -> None:
+        raise bundle.BundleError("the probe exited 1")
+
+    problems = bundle.verify_bundle(out, target_os="posix", runner=refusing_runner)
+    assert any(
+        "cannot import tekken_vod_helper, fastapi and uvicorn" in problem for problem in problems
+    ), problems
+
+
+def test_a_runtime_tree_with_pyvenv_cfg_is_still_refused(
+    tmp_path: Path, tree: SimpleNamespace
+) -> None:
+    """The 23c scan survives the new mode: an ``install_only`` tree that somehow grew
+    a ``pyvenv.cfg`` naming the build machine is not self-contained, launch record or
+    not — refused without the preview flag, a preview with it."""
+    import shutil
+
+    runtime = tmp_path / "cfg-runtime"
+    shutil.copytree(tree.posix_install_only, runtime)
+    write(runtime / "pyvenv.cfg", "home = /abs/build/machine\n")
+
+    refused = tmp_path / "backend"
+    with pytest.raises(bundle.BundleError, match="not self-contained"):
+        bundle.build_bundle(
+            refused,
+            python_runtime=runtime,
+            target="posix",
+            icon_out=tmp_path / "desktop" / "icon.png",
+            icon_repo=tree.repo,
+            runner=recording_runner([]),
+        )
+    assert not refused.exists(), "a refused build leaves no half-staged directory behind"
+
+    out = stage(
+        tmp_path, tree, name="preview", python_runtime=runtime, target="posix",
+        allow_non_self_contained=True, runner=recording_runner([]),
+    )
+    assert manifest_of(out)["self_contained"] is False
+    hard = bundle.verify_bundle(out, target_os="posix", runner=recording_runner([]))
+    assert any("pyvenv.cfg" in problem for problem in hard), hard
+    assert bundle.verify_bundle(
+        out, target_os="posix", require_self_contained=False, runner=recording_runner([])
+    ) == []
+
+
+def test_a_runtime_without_the_installed_package_is_refused(
+    tmp_path: Path, tree: SimpleNamespace
+) -> None:
+    """``--python-runtime`` alone takes the package from inside the runtime; a tree
+    without it is refused with the instruction that names the fix."""
+    empty = tmp_path / "bare-runtime"
+    (empty / "bin").mkdir(parents=True)
+    interpreter = write(empty / "bin" / "python3", "#!/bin/sh\nexit 0\n")
+    interpreter.chmod(0o755)
+    with pytest.raises(bundle.BundleError, match="pip install"):
+        bundle.build_bundle(
+            tmp_path / "backend",
+            python_runtime=empty,
+            target="posix",
+            icon_out=tmp_path / "desktop" / "icon.png",
+            icon_repo=tree.repo,
+        )
+
+
+def test_the_runtime_pin_file_matches_the_owner_record() -> None:
+    """``desktop/python-runtime.json`` is the owner's pin — release, asset names and
+    SHA-256 digests, from GitHub's asset metadata — and nothing in this packet may
+    alter it: the workflow verifies its downloads against exactly these values."""
+    pin = json.loads((REPO_ROOT / "desktop" / "python-runtime.json").read_text(encoding="utf-8"))
+    assert set(pin) == {"release", "base_url", "assets"}
+    assert pin["release"] == "20261201"
+    assert pin["base_url"] == (
+        "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/"
+    )
+    assert set(pin["assets"]) == {"linux", "windows"}
+    assert pin["assets"]["linux"] == {
+        "name": "cpython-3.13.18+20261201-x86_64-unknown-linux-gnu-install_only.tar.gz",
+        "sha256": "74476ed07c13f985dec8d55715c71154c1b2e88c9bcd0ef3c3ed39e8e14fef0c",
+    }
+    assert pin["assets"]["windows"] == {
+        "name": "cpython-3.13.18+20261201-x86_64-pc-windows-msvc-install_only.tar.gz",
+        "sha256": "f8d22ea1ca7274e0f48910911c0082b5b0562b1dd254d1aafa56887a2b4eee10",
+    }
+    for entry in pin["assets"].values():
+        assert set(entry) == {"name", "sha256"}
+        assert len(entry["sha256"]) == 64
+        assert entry["sha256"] == entry["sha256"].lower()
+
+
 # --- FFmpeg staging and the app's own discovery -------------------------------------
 
 
@@ -773,7 +1135,9 @@ def test_the_smoke_runs_the_entrypoint_through_the_injected_runner(
         tmp_path, tree, wheel=tree.wheel, target="posix", smoke=True,
         runner=lambda command, cwd: calls.append(([str(part) for part in command], Path(cwd))),
     )
-    assert calls == [([str(out / "tvh"), "--version"], out)]
+    # The executable is resolved before it reaches the runner, as the import probe's
+    # is (review round 2, P1): the runner's cwd is the bundle directory.
+    assert calls == [([str((out / "tvh").resolve()), "--version"], out)]
 
 
 def test_main_stages_and_verifies_from_the_command_line(
@@ -1034,7 +1398,9 @@ def test_the_release_workflow_carries_the_desktop_jobs() -> None:
     )
 
     # desktop-build: both platforms, staged and verified through the bundle script,
-    # uploading installers only, and labelled the preview artifacts they are.
+    # uploading installers only, labelled the portable artifacts they are (packet
+    # 23d): a pinned python-build-standalone runtime with the wheel installed into
+    # it, launched through the manifest's launch record.
     desktop_build = jobs["desktop-build"]
     needs = desktop_build["needs"]
     assert set(needs if isinstance(needs, list) else [needs]) >= {"build", "desktop-test"}
@@ -1043,9 +1409,14 @@ def test_the_release_workflow_carries_the_desktop_jobs() -> None:
     assert [entry["bundle-target"] for entry in matrix] == ["posix", "windows"]
     assert [entry["npm-script"] for entry in matrix] == ["dist:linux", "dist:win"]
     assert [entry["artifact"] for entry in matrix] == [
-        "tvh-desktop-linux-preview",
-        "tvh-desktop-windows-preview",
-    ], "the artifacts say what they are: previews, not portable releases"
+        "tvh-desktop-linux",
+        "tvh-desktop-windows",
+    ], "the artifacts are the portable bundles; the release attaches them once a real run proves them"
+    assert [entry["runtime-os"] for entry in matrix] == ["linux", "windows"]
+    assert [entry["runtime-python"] for entry in matrix] == [
+        "python/bin/python3",
+        "python/python.exe",
+    ]
     # Per-platform upload globs cover the installers and nothing else: electron-
     # builder also leaves the unpacked app tree, builder-debug.yml and friends in
     # dist/, and a `find -type f` over them collides on names across the two OSes.
@@ -1063,9 +1434,17 @@ def test_the_release_workflow_carries_the_desktop_jobs() -> None:
     desktop_build_runs = "\n".join(step.get("run", "") for step in desktop_build_steps)
     assert "build_desktop_bundle.py" in desktop_build_runs
     assert "--verify-only" in desktop_build_runs
-    # The venv-based preview is staged as one, explicitly: the manifest records
-    # self_contained=false and verification lifts the requirement for it.
-    assert desktop_build_runs.count("--allow-non-self-contained") >= 2
+    # Packet 23d's runtime steps: the pin is read, the download's digest is verified
+    # on both platforms in a shell the runner has, the wheel is pip-installed into
+    # the runtime, and the bundle is staged and verified WITHOUT the preview flag —
+    # a release bundle must be self-contained as it is.
+    assert "python-runtime.json" in desktop_build_runs
+    assert "--python-runtime" in desktop_build_runs
+    assert "sha256sum -c" in desktop_build_runs
+    assert "Get-FileHash" in desktop_build_runs
+    assert "-m pip install" in desktop_build_runs
+    assert "--allow-non-self-contained" not in text
+    assert "--venv" not in desktop_build_runs
     # No FFmpeg is staged: the app runs on the operator's system FFmpeg, and copying
     # whatever the build machine has (a package manager's GPL build, a shim that
     # points back into its package directory, a distro binary linked against shared
@@ -1080,7 +1459,8 @@ def test_the_release_workflow_carries_the_desktop_jobs() -> None:
     assert "nsis" in text
 
     # release: tags only, the only writer, attaching the wheel. The desktop artifacts
-    # are previews and do not join it until they are portable.
+    # are portable now but do not join it until the owner's first real CI run proves
+    # the installers (packet 23d keeps the release job untouched).
     release = jobs["release"]
     assert "refs/tags/" in release["if"]
     release_needs = release["needs"]
@@ -1099,7 +1479,7 @@ def test_the_release_workflow_carries_the_desktop_jobs() -> None:
     assert any(step.get("with", {}).get("name") == "wheel" for step in downloads)
     assert not any(
         "tvh-desktop" in str(step.get("with", {})) for step in downloads
-    ), "the preview artifacts are not attached to tagged releases"
+    ), "the desktop artifacts are not attached to tagged releases yet"
 
     # Token hygiene (round 3): gh does not pick the run token up on its own — it
     # reads GH_TOKEN from the environment — so the release job sets it from

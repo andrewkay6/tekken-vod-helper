@@ -63,12 +63,53 @@ function parseBootstrapLine(line) {
 }
 
 /**
+ * The bundle manifest's `launch` record, when it carries a usable one.
+ *
+ * Packet 23d: a self-contained bundle stages its own interpreter under `python/` and
+ * records in `bundle-manifest.json` what the shell must spawn — `launch.command`
+ * (relative to the backend directory, forward slashes on every target) plus
+ * `launch.args`. Anything else — a missing or unreadable manifest, broken JSON, a
+ * command that is absolute or escapes the backend directory — means "no launch
+ * record", and the caller falls back to the old `tvh`/`tvh.exe` name. This function
+ * never throws: discovery is a list of places to try, and a bundle that cannot
+ * answer is just not there.
+ */
+function readBundleLaunch(manifestPath) {
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  } catch {
+    return null;
+  }
+  const launch = manifest && typeof manifest === "object" ? manifest.launch : null;
+  if (!launch || typeof launch !== "object") {
+    return null;
+  }
+  const { command } = launch;
+  if (typeof command !== "string" || command === "" || path.isAbsolute(command)) {
+    return null;
+  }
+  if (command.split(/[\\/]/).includes("..")) {
+    return null;
+  }
+  const args = Array.isArray(launch.args) && launch.args.every((arg) => typeof arg === "string")
+    ? launch.args
+    : [];
+  return { command, args };
+}
+
+/**
  * Every place `tvh` could be, in the order the shell has to try them.
  *
  * An explicit `TVH_BACKEND` wins because it is an operator's sentence about this machine;
  * the bundle inside the installed app is next because a shipped app must not depend on a
  * developer's `PATH`; `~/.local/bin` is where `uv tool install` puts `tvh` and is famously
  * missing from a desktop session's `PATH`; `PATH` itself is last.
+ *
+ * Each candidate is `{source, command, args}`: `args` defaults to `[]`, and a
+ * packet-23d bundle whose `bundle-manifest.json` carries a valid `launch` becomes the
+ * bundled interpreter itself (`<backend dir>/<launch.command>`) with `launch.args`
+ * ahead of the shell's own flags. A bundle without one keeps the `tvh`/`tvh.exe` name.
  */
 function backendCandidates(options = {}) {
   const {
@@ -81,19 +122,30 @@ function backendCandidates(options = {}) {
   } = options;
   const names = isWindows(platform) ? ["tvh.exe", "tvh.cmd"] : ["tvh"];
   const candidates = [];
-  const push = (source, command) => {
+  const push = (source, command, args = []) => {
     if (command) {
-      candidates.push({ source, command });
+      candidates.push({ source, command, args });
     }
   };
   push("TVH_BACKEND", env.TVH_BACKEND);
+  const bundleDirs = [];
+  if (resourcesDir) {
+    bundleDirs.push(["bundle", path.join(resourcesDir, "backend")]);
+  }
+  if (projectRoot) {
+    bundleDirs.push(["bundle-dev", path.join(projectRoot, "resources", "backend")]);
+  }
+  for (const [source, backendDir] of bundleDirs) {
+    const launch = readBundleLaunch(path.join(backendDir, "bundle-manifest.json"));
+    if (launch) {
+      push(source, path.join(backendDir, launch.command), launch.args);
+    } else {
+      for (const name of names) {
+        push(source, path.join(backendDir, name));
+      }
+    }
+  }
   for (const name of names) {
-    if (resourcesDir) {
-      push("bundle", path.join(resourcesDir, "backend", name));
-    }
-    if (projectRoot) {
-      push("bundle-dev", path.join(projectRoot, "resources", "backend", name));
-    }
     push("uv-tool", path.join(homedir, ".local", "bin", name));
     for (const dir of String(env.PATH ?? "").split(delimiter)) {
       if (dir) {
@@ -249,7 +301,10 @@ function startBackend(options = {}) {
     };
   }
 
-  const child = spawnBackend(found.command, backendArgs, {
+  // The candidate's own args (a manifest `launch` record's, e.g. ["-m",
+  // "tekken_vod_helper"]) go first; the shell's flags ride after them. `windowsHide`
+  // keeps the bundled python.exe from opening a console window on Windows.
+  const child = spawnBackend(found.command, [...(found.args ?? []), ...backendArgs], {
     stdio: ["pipe", "pipe", "pipe"], // stdin stays open for the app's whole life: see BACKEND_ARGS
     windowsHide: true,
     // Own process group, so stopping takes the tree with it. Windows has no groups.

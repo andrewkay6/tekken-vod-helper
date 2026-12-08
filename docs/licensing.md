@@ -19,7 +19,7 @@ installed app by `electron-builder`'s `extraResources`):
 | --- | --- | --- |
 | The app's own Python package (`tekken_vod_helper/`) | the packet 23a wheel, built from this repository | the project's own license (see below — currently none declared) |
 | The built web UI (`_web/`) | the same wheel | ditto |
-| A Python interpreter (`python/`) | `--python-runtime` (e.g. python-build-standalone) or a venv | PSF License (see below) |
+| A Python interpreter (`python/`) | the pinned python-build-standalone `install_only` tree (`desktop/python-runtime.json`), wheel installed into it; or a venv (development only) | PSF License + the embedded libraries' notices (see below) |
 | The wheel's Python dependencies (FastAPI, Uvicorn, Pillow, websocket-client, opentelemetry-api) | installed into the staged runtime | per package (see below) |
 | `ffmpeg` / `ffprobe` (optional) | `--ffmpeg-dir` — **packet 23c's CI stages no FFmpeg**; the app runs on the operator's system install (see below) | FFmpeg's license — LGPL or GPL depending on the build (see below) |
 | The app icon (`kwtekken-icon.png`, staged as `desktop/icon.png`) | this repository | the project's own artwork |
@@ -79,14 +79,26 @@ Agreement** — a short, permissive, BSD-style license. Obligations: keep the co
 notice and license text with the runtime (a full CPython distribution carries them;
 do not strip them when staging).
 
-If the runtime comes from a **python-build-standalone**-style distribution, that build
-may additionally embed OpenSSL and other components, each with its own notice
-(OpenSSL's is an Apache-2.0-style dual license). The rule for this project: whatever
-runtime tree is passed to `--python-runtime`, ship the notices the runtime build ships
-with, and record the runtime's version and origin in the release notes. A venv staged
-from the build machine's own Python is a development convenience, not a redistributable
-runtime — its `pyvenv.cfg` points at an interpreter that may not exist on the target
-machine (see `desktop/README.md`).
+Since packet 23d the release bundles carry a **pinned python-build-standalone
+`install_only` tree**. `desktop/python-runtime.json` pins the release (`20261201`), the
+two asset names (CPython 3.13.18, x86_64 Linux and Windows) and their SHA-256 digests,
+and the CI workflow verifies the download against the pin (`sha256sum -c` /
+`Get-FileHash`) before extracting it, so what ships is byte-identical to what was
+reviewed. That tree is CPython under the **PSF License**, plus the notices for the
+libraries the build embeds — OpenSSL among them (its notice is an Apache-2.0-style
+dual license), alongside the other components a CPython build links against (zlib,
+libffi and friends), each under its own permissive notice. The notice files the tree
+carries — CPython's own license text and the embedded libraries' notices — ship
+**inside `python/`** when the tree is staged as the bundle's runtime, and the rule for
+this project is to strip nothing: every notice file the pinned tree carries travels
+with it, and the digest pin is what makes "whatever the tree carries" a reproducible,
+reviewable fact rather than a moving target. Record the runtime's version, origin and
+digest in the release notes, as this record already asks.
+
+A venv staged from the build machine's own Python is a development convenience, not a
+redistributable runtime — its `pyvenv.cfg` points at an interpreter that may not exist
+on the target machine (see `desktop/README.md`), and the builder stages such a bundle
+only as an explicitly-marked preview.
 
 ## The Python dependencies
 
@@ -176,10 +188,11 @@ if it were LGPL.
    copied venv's `pyvenv.cfg`, an entrypoint shebang naming an absolute interpreter,
    or a copied console script's embedded interpreter path (read out of the whole
    entrypoint, quoted tokens included) — unless the bundle is staged explicitly as
-   a preview. Windows bundles are previews **by construction**: the only entrypoint
-   the builder can stage there is a copied console script, so every Windows bundle
-   carries that finding whatever the runtime tree looks like, until a relocatable
-   launcher exists.
+   a preview. Bundles that stage a copied launcher executable carry the Windows
+   finding **by construction** (no relocatable console-script launcher exists);
+   packet 23d's launch-based runtime bundles stage no launcher at all — the shell
+   runs the pinned interpreter the manifest names — and verify as self-contained on
+   both platforms.
 2. Packet 23c's CI **stages no FFmpeg**; any FFmpeg that goes into `--ffmpeg-dir` comes
    from an explicit, pinned, LGPL, static archive with its checksum verified and its
    license text and source offer staged. The choice is recorded in the release notes

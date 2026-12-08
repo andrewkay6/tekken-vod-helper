@@ -9095,3 +9095,259 @@ its env), plus 23c's `desktop-test` and `desktop-build` jobs as reviewed. 23a's 
 smoke steps are unchanged, including npm caching and its version check. The review's
 follow-ups landed with it: `.gitignore` covers `desktop/backend/` and `desktop/icon.png`,
 and `desktop/README.md` limits "no system Python" to a relocatable POSIX runtime.
+
+## Packet 23d — portable desktop bundles: pinned standalone Python, manifest launch (2026-12-08)
+
+Current architecture revision:
+  docs/full-stack-plan.md's 2026-12-01 decision, unchanged. This packet closes
+  23c's follow-up 1: the desktop artifacts stop being previews. The bundle now
+  carries a pinned python-build-standalone `install_only` tree with the wheel
+  pip-installed into it, and the Electron shell launches that interpreter directly
+  from the bundle manifest's `launch` record — on both platforms. No architecture
+  change beyond the desktop packaging half of packet 23.
+
+Current runtime/library versions:
+  This packet adds no Python or npm dependency. The pinned runtime is CPython
+  3.13.18, python-build-standalone release 20261201, `install_only` assets for
+  x86_64 Linux and Windows, digests as recorded in `desktop/python-runtime.json`
+  (the owner's values, from GitHub's asset metadata). The dev host ran the checks
+  on CPython 3.13 / pytest 8.4.2 and node v24.x for the shell suite; no network
+  was used and none is wanted — the tests drive fake runtime trees.
+
+Packet/subpacket:
+  23d, the portable-bundle follow-up to 23c named in 23c's follow-ups list
+  (item 1). The owner's decision is fixed and was not revisited: the shell runs
+  the bundled interpreter — `python/python.exe -m tekken_vod_helper` on Windows,
+  `python/bin/python3 -m tekken_vod_helper` on POSIX, as recorded in
+  `bundle-manifest.json`. No launcher `.exe` is produced or patched;
+  `tekken_vod_helper/__main__.py` (packet 25's entrypoint) already exists and is
+  the thing `-m` runs.
+
+Prerequisites and input commits:
+  Packets 00-25 at the imported pinned baseline. No commit is made by this task:
+  the owner reviews and applies.
+
+What this packet adds:
+  - desktop/python-runtime.json (new): the runtime pin, exactly the owner's
+    content — release `20261201`, the base URL, and the two `install_only` asset
+    names with their SHA-256 digests. `tests/distribution/test_bundle.py` pins the
+    file's shape and values, so nothing downstream can silently drift from it.
+  - scripts/build_desktop_bundle.py: a launch-based production mode.
+    `--python-runtime` **alone** (no `--wheel`/`--repo`/`--venv`) accepts an
+    extracted `install_only` tree — `bin/python3` at its root on POSIX,
+    `python.exe` at its root on Windows — with the wheel already pip-installed
+    into it (CI does `<runtime python> -m pip install dist/*.whl`). The tree is
+    staged as the bundle's `python/`; the package is located inside it; no
+    `PYTHONPATH` and no separate `site-packages/` are involved. The manifest gains
+    `"launch": {"command": <interpreter, relative, forward slashes>, "args":
+    ["-m", "tekken_vod_helper"]}` — `python/bin/python3` on POSIX,
+    `python/python.exe` on Windows. **Recorded decision: on a launch-based Windows
+    bundle the `entrypoint` key is present with the value `null`** (not omitted),
+    and `verify_bundle` accepts that shape: a manifest must carry an entrypoint or
+    a launch, and a launch-based Windows bundle carries only the launch. POSIX
+    launch bundles keep the generated `tvh` launcher for compatibility (its
+    `PYTHONPATH` block is a no-op without a staged `site-packages/`, and the
+    runtime's own site-packages carries the package). The 23c scan is unchanged
+    and its refusals stand: a runtime tree containing a `pyvenv.cfg` (or
+    `orig-prefix.txt`) is still not self-contained and is still refused without
+    `--allow-non-self-contained`. The unconditional "Windows is a preview" finding
+    now applies **only to bundles that stage a launcher executable**: a
+    launch-based bundle stages none, so a clean pinned tree stages as
+    `self_contained: true` on both platforms and verifies without the preview flag.
+    `verify_bundle` also checks a `launch` block — command present in the bundle,
+    not absolute (POSIX or Windows spelling), no `..` escape — and runs an import
+    probe (`import tekken_vod_helper, fastapi, uvicorn`) through the staged
+    interpreter via the injectable runner, so a runtime that cannot import the app
+    fails verification at build time; the tests inject the runner, no real
+    subprocess is required. A `--python-runtime` tree without the installed
+    package is refused with the instruction naming the fix. The 23c modes
+    (`--wheel`, `--repo`, `--venv`, plus `--wheel`/`--repo` beside
+    `--python-runtime` on POSIX) are unchanged.
+  - desktop/src/backend.js: a candidate is now `{source, command, args}` (`args`
+    defaults to `[]`). For the `bundle` and `bundle-dev` sources the shell reads
+    `<backend dir>/bundle-manifest.json`: a valid `launch` makes the candidate
+    `<backend dir>/<launch.command>` with `launch.args`, and the spawn puts those
+    args ahead of the shell's own flags (`windowsHide: true` was already passed
+    and stays, so the bundled `python.exe` opens no console window). A manifest
+    that is missing, unreadable, broken JSON, or carries a `launch.command` that
+    is absolute or escapes the backend directory falls back to the old
+    `tvh`/`tvh.exe` names — never a throw. `TVH_BACKEND`, `uv-tool` and `PATH`
+    behave exactly as before; readiness parsing, process-group stop and every
+    other behaviour are untouched.
+  - .github/workflows/release.yml, `desktop-build` only: the staging venv is
+    replaced by the pinned runtime. A step reads `desktop/python-runtime.json`
+    (percent-encoding the asset name's `+` as `%2B` in the URL), downloads the
+    platform's asset with `curl`, verifies its SHA-256 against the pin and fails
+    on mismatch (`sha256sum -c` under `shell: bash` on Linux, PowerShell
+    `Get-FileHash` under `shell: pwsh` on Windows), extracts it, `pip install`s
+    the wheel into it, stages with `--python-runtime` **without**
+    `--allow-non-self-contained`, and verifies likewise (the flag no longer
+    appears anywhere in the file). The artifacts are renamed
+    `tvh-desktop-linux` / `tvh-desktop-windows` (from `tvh-desktop-*-preview`)
+    and stay installers-only. `build`, `smoke` and `release` are byte-identical:
+    the release job still attaches the wheel only, until the owner's first real
+    CI run proves the installers. The strict block-YAML subset and the single
+    `GH_TOKEN` are kept.
+  - tests/distribution/test_bundle.py: 40 checks (was 31), none skipped. The
+    workflow test now asserts the new artifact names, the `runtime-os` /
+    `runtime-python` matrix keys, and the runtime steps (pin file read, digest
+    verified on both platforms, `--python-runtime` staging, no
+    `--allow-non-self-contained`, no `--venv`). Nine new checks: a fake POSIX
+    `install_only` tree and a fake Windows tree stage as self-contained with the
+    right `launch` (and the Windows one with `entrypoint: null` and no `tvh.exe`),
+    the recorded import-probe command, verification refusing a missing, an
+    absolute and an escaping `launch.command`, the import-probe failure reported
+    as a problem sentence, a runtime tree that grew a `pyvenv.cfg` still refused
+    (and staged as a preview only with the flag), a runtime tree without the
+    installed package refused, and the pin file matching the owner's record.
+  - desktop/test/backend.test.js: five new checks (was 117 shell checks total,
+    now 122): the manifest `launch` on POSIX and Windows, the Windows
+    `python.exe` launch command, missing/broken/launch-less manifests falling
+    back to the `tvh` name, an absolute or escaping `launch.command` refused, and
+    the manifest's args reaching the spawn ahead of the shell's flags with
+    `windowsHide`. The four existing candidate assertions were updated only where
+    the candidate shape changed (`args: []` added); nothing was deleted or
+    skipped.
+  - desktop/README.md and docs/licensing.md: the portable bundle is described —
+    the pin, the digest verification, the launch record, and the licensing of the
+    runtime (CPython under the PSF License plus the embedded libraries' notices —
+    OpenSSL among them — which ship inside `python/`; strip nothing). The
+    "preview only"/"Windows has no production path" wording that no longer applies
+    is gone; the venv stays documented as the development convenience it is.
+
+Targeted/affected checks and results (all measured after the last edit):
+  - python3 -m pytest -q -p no:cacheprovider tests/distribution/test_bundle.py
+    -> 40 passed, 0 skipped.
+  - The 23a distribution set (test_build_release, test_pyproject, test_resources,
+    test_launcher) -> 77 passed, unchanged.
+  - node --test on every desktop/test/*.test.js -> 122 passed, 0 failed,
+    0 skipped, 0 cancelled, 0 todo.
+  - Owner check `_sandbox_checks/fullstack_packaging_23d_check.py` (pinned hash
+    verified first, then exec'd) -> FULLSTACK_PACKAGING_23D_CHECK_PASSED.
+  - Scope: `git status --porcelain --untracked-files=all` lists exactly
+    desktop/python-runtime.json (new), scripts/build_desktop_bundle.py,
+    tests/distribution/test_bundle.py, desktop/src/backend.js,
+    desktop/test/backend.test.js, .github/workflows/release.yml,
+    desktop/README.md, docs/licensing.md and this file. `pyproject.toml`,
+    `scripts/build_release.py`, `desktop/package.json`, `desktop/main.js`,
+    `desktop/preload.js`, `tekken_vod_helper/**` and `frontend/**` are
+    byte-identical; nothing is deleted; no `desktop/backend/`,
+    `desktop/node_modules` or `desktop/icon.png` is left behind.
+
+Manual platform evidence:
+  None available and none claimed: this snapshot has no network, so the pinned
+  runtime was never downloaded and neither the workflow nor electron-builder has
+  ever executed. What is proved here is every decision the builder and the shell
+  make, on fake trees and fake processes. The owner's first real CI run is the
+  proof that the pinned asset digests hold, that the runtime's interpreter starts
+  on a runner and imports the app, and that the AppImage/NSIS installers launch
+  the bundled interpreter on a machine that never built them; the release job
+  stays wheel-only until then.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. The handoff left `entrypoint` "null or omitted" for a launch-based Windows
+     bundle; this packet records the decision as **null** (key present, value
+     null) so the manifest's key set stays stable, and `verify_bundle` accepts
+     exactly that shape.
+  2. The release job's comment still says the desktop artifacts "stage a copied
+     venv" — the handoff says do not touch `build`, `smoke` or `release`, so the
+     comment stays byte-identical; it should be reworded when the artifacts join
+     the release (a two-step change: download `tvh-desktop-*`, attach the
+     installers).
+  3. The licensing record names what the pinned tree carries (CPython's PSF
+     license text plus the embedded libraries' notices, OpenSSL among them) and
+     the strip-nothing rule, but this offline snapshot cannot enumerate the tree's
+     notice files; the first `tar -tzf` of the pinned archive (the owner's CI run
+     or any networked machine) should confirm the exact list for the release
+     notes. The digest pin makes the contents reproducible either way.
+  4. The fake `install_only` trees in the tests are shaped like the real asset's
+     extraction (`bin/python3` / root `python.exe`, package under
+     `lib/python3.13/site-packages` / `Lib/site-packages`); the real-tree proof
+     is the owner's CI run, as above.
+
+Decisions or blockers:
+  1. No blocker. Nothing outside the allowlist moved.
+  2. Decision: launch mode is `--python-runtime` alone. Keeping it a distinct
+     mode (rather than overloading `--wheel` + `--python-runtime`) is what lets
+     the 23c modes keep their exact behaviour and tests while the production path
+     gets no `PYTHONPATH`, no `site-packages/` and no launcher on Windows.
+  3. Decision: the unconditional Windows finding follows the launcher executable,
+     not the target OS — which is the line 23c's own rule was always about
+     ("no relocatable Windows entrypoint exists"), and the owner's decision makes
+     the question moot for the production path by staging no entrypoint at all.
+  4. Decision: the shell never trusts a manifest it cannot fully read — a
+     missing, broken or escaping `launch` falls back to the 23c names, so a
+     half-written or hostile manifest degrades to the old behaviour instead of
+     spawning an arbitrary path.
+
+Next packet and its exact read/write scope:
+  Packet 24 per `docs/full-stack-packets.md` (headless acceptance) is unaffected
+  by this packet. The dependent follow-up is the owner's: run the workflow once
+  for real, then attach the installers to releases and reword the release job's
+  comment.
+
+Scope: `desktop/python-runtime.json` (new), `scripts/build_desktop_bundle.py`,
+`tests/distribution/test_bundle.py`, `desktop/src/backend.js`,
+`desktop/test/backend.test.js`, `.github/workflows/release.yml`,
+`desktop/README.md`, `docs/licensing.md`, and this file. `pyproject.toml`,
+`scripts/build_release.py`, `desktop/package.json`, `desktop/main.js`,
+`desktop/preload.js`, `tekken_vod_helper/**`, `frontend/**` and every other
+existing test are byte-identical; nothing is deleted, and no `desktop/backend/`,
+`desktop/node_modules` or `desktop/icon.png` is left behind.
+
+Review round 2 (2026-12-08) — the two blocking findings, and what changed:
+  1. **P1 — the import probe's executable was relative while the runner's cwd was the
+     bundle directory.** The workflow stages and verifies a relative bundle
+     (`--out desktop/backend`, `--verify-only desktop/backend`), so
+     `_launch_problems` handed the runner `desktop/backend/python/bin/python3` with
+     `cwd=desktop/backend`, and the real runner looked for
+     `desktop/backend/desktop/backend/python/bin/python3` — ENOENT — meaning the
+     production `desktop-build` job could never finish staging or verification. The
+     round-1 tests concealed it: every one used an absolute `tmp_path` bundle and an
+     injected runner. Fixed as the review prescribed: the executable is resolved
+     against the original working directory (`(bundle_dir / command).resolve()`)
+     before it reaches the runner, and the `--smoke` command is resolved the same way
+     (the same runner seam, the same latent failure). New regression
+     `test_the_import_probe_resolves_a_relative_bundle_path` builds and verifies a
+     **relative** `--out` path with the **real** runner (the fake POSIX interpreter is
+     a shell script that exits 0), the way CI runs it; the recorded-probe-command
+     assertions and the smoke test now expect the resolved path.
+  2. **P2 — a rejected `launch.command` still reached the runner.** Absolute,
+     escaping (`..`) and missing commands appended a problem but left `command`
+     populated, so the probe ran regardless — a manifest naming `/outside/python3`
+     was executed even though verification reported it forbidden. Fixed: the import
+     probe is gated on the path validation having passed (`path_ok`); a rejected or
+     missing command is never handed to the runner. The three invalid-command tests
+     now record the runner's calls and assert `calls == []`.
+  The reviewer's validation note (the pinned owner check stopping in the existing
+  distribution suite with two child processes lacking uvicorn/fastapi) was an
+  environment limitation of that run, not this candidate: the distribution set
+  re-runs green here (77 passed), and no test in it depends on this packet.
+  Result: `tests/distribution/test_bundle.py` 41 passed, 0 skipped (was 40; the P1
+  regression is the +1); the 23a distribution set 77 passed; the desktop suite
+  122 passed (untouched this round); the pinned owner check re-run end to end.
+
+Review round 3 (2026-12-08) — the one blocking finding, and what changed:
+  1. **P2 — launch mode derived `launch.command` from the generic interpreter
+     lookup.** `find_runtime`'s preference order tries `bin/python` first, so a
+     valid POSIX `install_only` tree carrying both `bin/python` and `bin/python3`
+     staged a manifest naming `python/bin/python` — a path the owner-fixed launch
+     contract (`python/bin/python3` on POSIX, `python/python.exe` on Windows) does
+     not speak — and verification accepted it. Fixed as the review prescribed:
+     launch mode now selects the target's own interpreter **by name**
+     (`LAUNCH_INTERPRETER` + `launch_interpreter(out, target)`), validating that
+     the staged tree carries it and refusing with a named message when it does
+     not, instead of approximating through a preference order. The generated
+     POSIX `tvh` launcher execs the same interpreter the manifest names (the
+     compatibility modes keep `find_runtime`'s lookup untouched). The fake POSIX
+     `install_only` tree now carries both interpreter names, as a real
+     install_only tree does — the round-2 fixture's single `python3` concealed
+     the mismatch.
+  Three regressions pin it: a POSIX tree with both `bin/python` and
+  `bin/python3` records `python/bin/python3` (and the launcher execs that exact
+  path); a Windows tree carrying both `bin/python3` (the lookup's preference) and
+  the root `python.exe` records `python/python.exe`; a tree without the
+  mandated interpreter is refused by name.
+  Result: `tests/distribution/test_bundle.py` 44 passed, 0 skipped (was 41;
+  +3 regressions); the 23a distribution set, the desktop suite and the pinned
+  owner check re-run green (counts in the round's final report).
