@@ -8685,3 +8685,413 @@ Scope: `tekken_vod_helper/server/__main__.py`, `tests/server/test_log_redaction.
 and this file. `server/app.py`, `server/integration_routes.py`, `launcher.py`,
 `desktop.test.tsx`, `frontend/package.json`, `WindowCloseButton.tsx`, `windows.css` and every
 other existing test are byte-identical.
+
+## Packet 23c — desktop bundle staging, licensing record and desktop CI jobs (2026-12-07)
+
+Current architecture revision:
+  docs/full-stack-plan.md's 2026-12-01 decision, unchanged: the app is HTML/CSS behind a thin
+  Electron shell. This packet is the shipping half of packet 23: a reproducible builder for the
+  self-contained backend `desktop/src/backend.js` discovers as candidate two
+  (`<resources>/backend/tvh`), the third-party licensing record packet 23 asked for, the
+  distribution bundle tests `docs/full-stack-packets.md` names, and the CI jobs that stage,
+  verify and build the AppImage and Windows artifacts. No Python module, no frontend file and no
+  desktop JS file was opened for edit; the shell's discovery order is untouched because the bundle
+  is already where it looks.
+
+Current runtime/library versions:
+  CPython 3.13.5, pytest 8.4.2 (the owner check's run), node v24.22.1 for the shell's headless
+  checks. PyYAML is not installed in this snapshot, so the workflow check parses
+  `.github/workflows/release.yml` with a strict subset parser defined in the test module instead:
+  the workflow stays in block-style YAML (no flow collections, no anchors, no tabs), and anything
+  outside the subset the parser accepts is a failure. `../job-logs/dependency-report.json` records
+  state ready, Python 3.13, 30 wheels and 88 Debian packages; this packet adds no dependency,
+  native library or service — the builder is stdlib only and its tests run with zero network and
+  zero installs. Internet is disabled and nothing wants it.
+
+Packet/subpacket:
+  23c, the packaging half of packet 23 under the 2026-12-01 re-split (23b's "Next packet" entry
+  named these five steps). 23a built the wheel, 23b built the shell; this is the directory the
+  shell spawns, the license record for what it carries, and the jobs that produce it.
+
+Prerequisites and input commits:
+  Packets 00-23b at eb80ada ("Imported pinned source baseline"). No commit is made by this task:
+  the owner reviews and applies.
+
+Test-contract commit and expected red result:
+  `tests/distribution/test_bundle.py` is new with the implementation (23 checks, all running, none
+  skipped). Red before implementation was the missing `scripts/build_desktop_bundle.py` (the
+  loader fails to exec it) plus the missing `docs/licensing.md` and `.github/workflows/release.yml`
+  the doc and workflow checks read. No existing test was edited: the 23a distribution modules keep
+  their 77 checks and the 23b shell suite keeps its 117.
+
+Implementation commit:
+  None made; the change is left in the working tree for the owner.
+
+What this packet adds:
+  - scripts/build_desktop_bundle.py: the bundle builder, stdlib only, with `build_release.py`'s
+    shape (a `BuildError`-style `BundleError`, an injectable runner, a `main(argv)`). Modes:
+    `--wheel` (unzips the packet 23a wheel into `<out>/site-packages/`), `--repo` (stages a
+    checkout's package the way the wheel build does, UI from `frontend/dist`, policy from
+    `docs/`), `--venv` (a venv with the wheel already installed is both the runtime and the
+    package — a **preview** mode, see below); `--python-runtime` stages a standalone
+    interpreter tree; `--ffmpeg-dir` copies `ffmpeg`/`ffprobe` (or `.exe` variants, target
+    spelling preferred) **beside the staged interpreter** — the directory
+    `ffmpeg_tools._resolve_local_tool` derives from `sys.executable`, so "beside the
+    executable" and "where tool discovery looks" are one place by construction — and is
+    refused without a runtime rather than planted where nothing would resolve it.
+    The entrypoint is `tvh` on POSIX (a generated launcher that execs the staged interpreter and
+    puts staged `site-packages` on `PYTHONPATH`) and `tvh.exe` on Windows (the runtime's own
+    console executable, copied — a generated batch file could not earn the name the contract uses,
+    and a Windows bundle without a runtime that provides one is refused rather than quietly
+    downgraded). `desktop/icon.png` is staged from the committed `kwtekken-icon.png` so
+    `electron-builder`'s `files` list finds its icon without a second binary copy.
+    `bundle-manifest.json` records version (parsed from the staged `__init__.py`, single-sourced
+    as in 23a), `build_id` (from the staged `_web/build.json`, the id `/api/v1/health` reports),
+    target OS, entrypoint, `bundled_ffmpeg`, `self_contained`, the interpreter and package
+    locations, and SHA-256 digests of the staged binaries and assets. `verify_bundle(dir,
+    target_os=...)` re-checks all of it — entrypoint name and existence, package members
+    (`_web/index.html`, `_web/build.json`, `overlay_static/`, `characters.txt`,
+    `cutting-policy.md`, `kwtekken-icon.png`), version and build id against the staged code,
+    every digest, and (round 2) every path the tree references **outside itself** — and returns
+    the full problem list; the build runs it before returning and `--verify-only` runs it alone.
+    A refused build leaves no half-staged directory; an existing non-empty `--out` is never
+    merged into.
+  - The self-containment rule (round 2, hardened in rounds 3 and 4): a bundle that reads
+    the build machine starts on the build machine and nowhere else, and a copied venv does
+    exactly that — its `pyvenv.cfg` names the base interpreter by an absolute path (`home`,
+    `base-prefix`, `base-exec-prefix`, `base-executable`; a Windows venv's `python.exe` is a
+    redirector to it), a Debian-style venv records the same fact in
+    `lib/python*/orig-prefix.txt`, and the entrypoint carries the same kind of reference in
+    its own bytes: a text launcher's shebang, or — the case round 2 missed — a copied
+    Windows console script, whose PE stub records `#!<absolute interpreter path>` (quoted
+    when it contains spaces) before the script zip pip appends to it. The rule, as rounds
+    3 and 4 fixed it: **any** absolute interpreter is flagged, inside the bundle included
+    (an absolute path names the build machine's copy of the bundle), quoted tokens are
+    handled (`_shebang_token`), only `/bin/sh` and `/usr/bin/env` shebangs are relocatable
+    by nature, and binary entrypoints are scanned in full for the embedded line (the real
+    distlib stubs are ~108 KB and more — a small window misses them). On top of the scan,
+    **every Windows bundle carries an unconditional finding** — the copied
+    console-script launcher is never relocatable — so "Windows is always a preview" is true
+    by construction, whatever the runtime tree looks like. The builder
+    (`_outside_references`) **refuses** a bundle with any such finding unless
+    `--allow-non-self-contained` stages it as a preview: the manifest then records
+    `self_contained: false`, the build prints the references it found, and verification
+    lifts the requirement for that bundle only (a manifest that *claims* `self_contained`
+    while carrying any fails under either setting). Windows is staged only from a `--venv`
+    runtime — `--wheel`/`--repo` with a Windows target is refused, because the copied
+    launcher runs `python.exe` without a `PYTHONPATH` and cannot see a staged
+    `site-packages/`. The production path is `--python-runtime` with a self-contained tree
+    (POSIX today); a venv is a development convenience.
+  - tests/distribution/test_bundle.py: 31 checks over fake trees in `tmp_path` — a repository
+    shaped like this one, a hand-assembled wheel, a standalone runtime, POSIX and Windows
+    venvs (three with launcher-shaped `tvh.exe` files carrying pip's embedded interpreter
+    path: a small stub, a 108,000-byte stub past the old scan window, and a quoted
+    space-containing path), a pip-installed standalone Windows runtime with no `pyvenv.cfg`,
+    fake FFmpeg directories. The load-bearing check drives the **real**
+    `ffmpeg_tools._resolve_local_tool` with `sys.executable` and the module's `__file__` pointed
+    at the staged layout and asserts it resolves the staged `ffmpeg`/`ffprobe` (both platforms'
+    spellings), with a no-ffmpeg control proving the staging and not the machine. Also covered:
+    the manifest's version/build-id single-sourcing and `self_contained` record, icon staging
+    from the committed artwork, refusal of a webless wheel, a missing entrypoint, a tampered
+    manifest (version drift, a swapped interpreter digest), a wrong-target verify, repo and venv
+    modes, the merge refusal, the runner seam (`--smoke` records `[<entrypoint>, --version]`),
+    the CLI (`main()` staging, `--verify-only` exit codes, the preview flag), the licensing
+    record's sections, the workflow's structure (see below), and a `git status` that does not
+    move — no `desktop/backend/`, no `desktop/node_modules`, no `desktop/icon.png` left in the
+    repository. Round 2 added: a venv bundle refused without the preview flag (and the refusal
+    cleaning up after itself), `--ffmpeg-dir` refused without a runtime, the venv bundle's
+    outside references reported by hard verification and lifted by `require_self_contained=False`,
+    and a manifest claiming `self_contained` while referencing the outside failing either way.
+    Round 3 added: an absolute entrypoint shebang flagged inside *and* outside the bundle
+    (the reviewer's two probes, through the scan and through verification), a copied
+    launcher-shaped `tvh.exe` flagged for its embedded interpreter path while a plain fake
+    is not, a Windows bundle refused unless staged from a venv, and the workflow test's
+    `GH_TOKEN` assertions. Round 4 added: a launcher with a 108,000-byte stub (the `#!`
+    line past the old 64 KiB window) flagged by the whole-file scan, a quoted
+    space-containing interpreter path flagged by the quote-aware token extraction, a
+    pyvenv.cfg-less standalone Windows runtime refused without the preview flag and
+    `self_contained: false` with it (the unconditional Windows finding), and the POSIX
+    quoted-shebang case.
+  - .github/workflows/release.yml: **recreated and extended** (see gaps 1). Packet 23a's
+    pipeline as its ledger entry describes it — `build` on a pushed `v*` (Node 22, Python 3.13,
+    the tag checked against `tekken_vod_helper.__version__`, wheel artifact), the three-OS `smoke`
+    (uv tool install, `tvh --version`, serve on a fixed port, `/api/v1/health` polled for the
+    build id read out of the wheel, `/` fetched, stopped — with the Windows `taskkill` branch
+    23a's follow-up 1 asked for), and the tag-only `release` job as the sole writer (`GH_REPO`
+    named because it has no checkout, `gh release create` attaching the wheel) — plus 23c's two
+    jobs: `desktop-test` (`cd desktop && node --test "test/*.test.js"`, headless, then
+    `tests/distribution/test_bundle.py`, on a pinned Python via `actions/setup-python` so the
+    runner's system Python is never the one installed into) and the `desktop-build` matrix
+    (`ubuntu-latest` → `dist:linux` AppImage, `windows-latest` → `dist:win` NSIS + zip), each
+    staging `desktop/backend/` + `desktop/icon.png` through `build_desktop_bundle.py` with
+    `--allow-non-self-contained`, verifying with `--verify-only`, then `npm ci` (or `npm install`
+    while there is no lockfile) and `electron-builder`. The round-2 review reshaped what those
+    jobs publish: `desktop-build` uploads the **installers only** — per-platform globs
+    (`*.AppImage`; `*.exe` + `*.zip`), never the unpacked app tree, `builder-debug.yml` and
+    friends electron-builder also leaves in `dist/`, whose repeated names would collide across
+    the two OS artifacts — as `tvh-desktop-linux-preview` / `tvh-desktop-windows-preview`; the
+    artifacts are **not portable** (the staged venv references the build machine) and are
+    therefore **not attached to tagged releases** — `release` needs `build` + `smoke` and
+    attaches the wheel alone until a relocatable runtime and a relocatable Windows entrypoint
+    exist (follow-up 1). The jobs stage **no FFmpeg**: round 1's `choco install ffmpeg` was a
+    GPL "full" build behind a shim that points back into the package directory, and a distro's
+    ffmpeg is dynamically linked against libraries a bundle does not carry; the app runs on the
+    operator's system FFmpeg instead, and `docs/licensing.md` records what bundling one would
+    obligate. `workflow_dispatch` builds and uploads preview artifacts without creating a
+    release. The workflow references no secrets; round 3 corrected the token story — the
+    release job passes the automatic run token to gh as `GH_TOKEN: ${{ github.token }}`
+    (gh does not pick the run token up on its own), scoped to that job alone, and the test
+    pins that single occurrence and the absence of `secrets.`.
+  - docs/licensing.md: the record packet 23 asks for. The project's own state (no LICENSE file,
+    no `license` field: all rights reserved until the owner chooses, and why a permissive choice
+    keeps every bundled obligation separable); Electron (MIT) and Chromium (BSD-style plus the
+    component stack `LICENSES.chromium.html` — shipped automatically by electron-builder, kept
+    intact) with the trademark line; the CPython runtime (PSF) and the note that a
+    python-build-standalone tree may embed OpenSSL and friends; the five wheel dependencies
+    (FastAPI MIT, Uvicorn BSD-3, Pillow MIT-CMU, websocket-client and opentelemetry-api
+    Apache-2.0) with the notices/NOTICE obligations; and the FFmpeg decision — LGPL builds
+    (notice, source offer, no reverse-engineering ban) versus GPL/x264 builds (the trap: a free
+    "full" build is GPL, and shipping one inside a non-GPL app breaches), the `libx264`
+    re-encode wrinkle an LGPL build has, and the recommendation packet 23c's CI implements:
+    **stage no FFmpeg at all** (the app runs on the operator's system install — the
+    zero-obligation path), and anything bundled later must be an explicit, pinned, LGPL,
+    *static* archive, checksum-verified, license text and source offer staged; round 1's
+    `choco install ffmpeg` (a GPL build behind a shim) and a distro's dynamically linked
+    ffmpeg are named as the two traps that rule out. Third-party Tekken portraits: **not
+    redistributed** — the app ships a fallback, never ripped art, and no Bandai Namco marks.
+    A closing checklist ties each obligation to what the build does, including the manifest's
+    `self_contained` record and the refusal of outside references.
+  - desktop/README.md: the "Not in this packet" section becomes "Shipping (packet 23c)": the
+    builder's modes and layout, the manifest, `--verify-only`, the "self-contained or preview"
+    rule the builder enforces, the two CI jobs and what they publish (previews, installers
+    only, not attached to releases), and what is still open (portable runtime, lockfile,
+    manual smoke, the FFmpeg decision).
+
+Targeted/affected checks and results (all measured after the last edit):
+  - python3 -m pytest -q -rs -p no:cacheprovider tests/distribution/test_bundle.py ->
+    31 passed, 0 skipped, in ~0.3 s.
+  - The 23a distribution set (test_build_release, test_pyproject, test_resources,
+    test_launcher) -> 77 passed, unchanged.
+  - node --test on every desktop/test/*.test.js -> 117 passed, 0 failed, 0 skipped (the 23b
+    count, no shell file touched).
+  - Owner check `_sandbox_checks/fullstack_packaging_23c_check.py` (sha256
+    adf38afa...406c9af verified first, then exec'd) -> FULLSTACK_PACKAGING_23C_CHECK_PASSED:
+    scope allowlist (exactly the five paths below), the required files, no
+    `desktop/node_modules`/`desktop/backend`, no skip patterns in the new test, no existing test
+    changed, the frozen files untouched, the bundle suite run (>=8 passed, 0 skipped), the 23a
+    set green, and the desktop suite run with `# skipped 0`.
+  - Scope, verified and not assumed: `git status --porcelain --untracked-files=all` lists exactly
+    `scripts/build_desktop_bundle.py`, `tests/distribution/test_bundle.py`, `docs/licensing.md`,
+    `.github/workflows/release.yml` (all new) and `desktop/README.md` (modified), plus this file.
+    `pyproject.toml`, `scripts/build_release.py`, `desktop/package.json`, `desktop/main.js`,
+    `desktop/preload.js`, `tekken_vod_helper/**` and `frontend/**` are byte-identical.
+
+Manual platform evidence:
+  None available and none claimed: this snapshot has no network, so neither the workflow nor
+  electron-builder has ever executed. What is proved here is every decision the builder makes, on
+  fake trees in a temporary directory; what is *not* proved is that a real AppImage starts a real
+  window on a real desktop, that the Windows console executable survives the copy, and that a
+  bundled interpreter finds its standard library on a machine that never built it. The manual
+  smoke checklist (23b's step 5, now including the four bridge flows) stays the owner's, on both
+  platforms.
+
+Contract gaps and interpretations (reported, not silently designed):
+  1. `.github/workflows/release.yml` **did not exist in this snapshot**, although 23a's ledger
+     entry describes it in detail and the handoff calls its jobs "existing". It was recreated
+     from that description (build/smoke/release as written there) and extended with 23c's jobs;
+     the owner should diff it against the real tree's copy before applying, since the 23a file's
+     exact bytes are not recoverable from here.
+  2. The Windows entrypoint `tvh.exe` must come from the runtime: a stdlib-only script cannot
+     compile a PE executable, and the contract names the executable (the shell also accepts
+     `tvh.cmd`, but downgrading to it silently was refused — and modern Node refuses to spawn
+     `.cmd` without a shell anyway). The CI Windows job builds a venv with the wheel installed
+     and stages its `Scripts/tvh.exe`, which hard-codes the build machine's absolute path to
+     the venv's `python.exe` — in the launcher's own bytes (a `#!` line before its appended
+     script zip, which the round-3 scan reads) and through the venv's `pyvenv.cfg`; the
+     round-2 review established that this makes the artifact a **preview** — it starts on the
+     runner and nowhere else. The artifacts are therefore not attached to tagged releases,
+     `--wheel`/`--repo` with a Windows target is refused (the copied launcher runs
+     `python.exe` without a `PYTHONPATH` and cannot see a staged `site-packages/`), and a
+     redistributable Windows bundle needs a relocatable launcher the builder cannot compile
+     (follow-up 1).
+  3. `--venv` is a **preview** staging mode: the builder refuses a venv-based bundle unless
+     `--allow-non-self-contained` is passed, the manifest records `self_contained: false`, and
+     hard verification reports the outside references (`pyvenv.cfg`, `orig-prefix.txt`,
+     entrypoint shebangs). `--wheel` together with `--venv` is refused because the launcher's
+     `PYTHONPATH` would shadow the venv's install on every start.
+  4. PyYAML is not in this environment, so "valid YAML" is enforced as "valid in the strict
+     block-style subset the test's parser accepts" — tabs, flow collections, anchors, duplicate
+     keys and trailing content all fail. If the owner prefers PyYAML in CI, the parser is the
+     only place to swap.
+  5. `desktop/icon.png` and `desktop/backend/` are staged outputs the repository must not carry,
+     but `.gitignore` is outside this task's allowlist, so no ignore rule was added; the owner
+     may want `desktop/backend/` and `desktop/icon.png` in it (23a ignored `tekken_vod_helper/_web/`
+     for exactly this reason).
+  6. The digest set in `bundle-manifest.json` is the staged binaries and assets that matter to
+     the promise — entrypoint, interpreter, FFmpeg tools, the package's icon — not every byte of
+     the runtime tree; a full-tree digest is a checksums-file decision for whoever owns release
+     signing.
+  7. The handoff's requirement 3 said the `release` job should "download and attach desktop
+     artifacts alongside the `.whl`". The round-2 review showed what attaching round 1's
+     artifacts would mean: the whole unpacked Electron tree and builder scratch files under
+     `find -type f`, with names colliding across the two OS artifacts — a failed or messy
+     release — and, underneath that, artifacts that are not portable at all. The release job
+     therefore attaches the wheel only, and the desktop artifacts stay workflow previews.
+     This is a deliberate deviation from the handoff text, made because the feedback takes
+     precedence; when the relocatable runtime lands (follow-up 1), attaching the installers
+     is a two-step change in `release` (download `tvh-desktop-*`, glob the installers).
+
+Decisions or blockers:
+  1. No blocker. Nothing outside the allowlist moved.
+  2. Decision a reviewer should look at first: FFmpeg lands **beside the staged interpreter**,
+     not merely beside the `tvh` launcher, because `_resolve_local_tool`'s first root is
+     `Path(sys.executable).parent` — the test drives the real function to prove the promise.
+  3. Decision: the builder refuses more than it does. One package source, one runtime source, no
+     merge into a non-empty `--out`, no Windows bundle without an entrypoint executable, a
+     refused build cleaned up entirely. A bundle that verifies is a bundle the release can name.
+  4. Decision: `verify_bundle` returns the full problem list instead of raising on the first
+     defect — CI output that lists everything wrong is worth more than one that iterates.
+  5. Decision (corrected in round 3; round 2 said the workflow "names no token at all", which
+     was wrong twice over): the workflow references no secrets, and the release job passes the
+     automatic run token to gh as `GH_TOKEN: ${{ github.token }}` — gh does not pick the run
+     token up on its own — scoped to that job alone, so `desktop-build` never sees a
+     publish-capable token. The test pins presence in the release job, a single occurrence, no
+     use in any run block, and the absence of `secrets.`.
+  6. Decision (round 2): a bundle that references the build machine is not a release. The
+     builder refuses it unless staged explicitly as a preview, the manifest says so, and the
+     workflow publishes previews as installers-only artifacts that no tagged release attaches.
+     Shipping less, honestly, beats shipping an AppImage that only runs where it was built.
+  7. Decision (round 2): the CI stages no FFmpeg. The app's media path works with the
+     operator's system install, and the licensing record now says plainly what a bundled FFmpeg
+     would have to be (pinned, LGPL, static, checksum-verified) before anyone builds that path.
+
+Review round 2 (2026-12-07) — the four review findings, and what changed:
+  1. **The release attached far more than installers** (`find -type f` over `desktop/dist`,
+     which carries the unpacked Electron tree and builder scratch files, with names colliding
+     across OS artifacts). Fixed: per-platform installer-only upload globs in `desktop-build`
+     (matrix `artifact-paths`: `*.AppImage`; `*.exe` + `*.zip`), and the release job no longer
+     downloads or attaches desktop artifacts at all (gap 7).
+  2. **The staged venv bundle is not self-contained** — `pyvenv.cfg home` (both platforms),
+     pip's `tvh.exe` hard-coded path (Windows), and the venv `python.exe` redirector. Fixed at
+     the root the review offered: `verify_bundle` scans for outside references and the builder
+     refuses a non-self-contained bundle unless `--allow-non-self-contained` stages it as a
+     preview (`self_contained: false` in the manifest); the CI artifacts are labelled previews
+     and are not attached to tagged releases; `desktop/README.md` and this entry say plainly
+     that they are not yet portable. The relocatable-runtime work is follow-up 1.
+  3. **The workflow contradicted `docs/licensing.md` on FFmpeg** (`choco install ffmpeg` is a
+     GPL build behind a shim; a distro's ffmpeg is dynamically linked against libraries a
+     bundle does not carry). Fixed: the jobs stage no FFmpeg; the docs and the workflow now say
+     the same thing — system FFmpeg is the default, and a bundled one must be an explicit,
+     pinned, LGPL, static, checksum-verified archive with license text and source offer staged.
+     `--ffmpeg-dir` without a runtime is now refused by the builder rather than staged where
+     nothing would resolve it.
+  4. **`desktop-test` installed into the runner's system Python** (PEP 668 risk on the 24.04
+     images, floating version). Fixed: `actions/setup-python@v5` with 3.13, like every other job.
+  The test suite pins all four: installer-only upload globs, `*-preview` artifact names, no
+  `choco` anywhere, no `--ffmpeg-dir` in `desktop-build`, the preview flag in staging and
+  verify, `setup-python` in `desktop-test`, and a `release` job that needs only `build` +
+  `smoke` and attaches `dist/*.whl`.
+
+Review round 3 (2026-12-07) — the three blocking findings, and what changed:
+  1. **The shebang branch of the self-containment scan was inverted** (round 2's own bug): it
+     reported a finding when the shebang pointed *inside* the bundle and stayed silent when
+     it pointed outside — the reviewer's probes (`#!/opt/hostedtoolcache/...` → `[]`;
+     `#!<bundle>/python/bin/python3` → a finding) reproduced both halves. Fixed per the
+     reviewer's rule: **any** absolute interpreter is flagged, inside the bundle included,
+     because an absolute path names the build machine's copy of the bundle — only
+     `/bin/sh` and `/usr/bin/env` shebangs are relocatable by nature.
+  2. **The Windows production path claimed a property it did not have**: `--wheel` +
+     `--python-runtime` + `--target windows` staged pip's console-script launcher — whose
+     PE stub records `#!D:\a\...\python.exe` before its appended script zip — and the scan
+     treated a binary entrypoint as "no shebang to read", so the manifest said
+     `self_contained: true`. Two fixes: the scan now reads the copied `.exe` bytes for an
+     embedded `#!` line naming an absolute interpreter and flags it; and `--wheel`/`--repo`
+     with a Windows target is refused outright, because the copied launcher runs
+     `python.exe` without a `PYTHONPATH` and cannot see a staged `site-packages/` — Windows
+     is staged only from a `--venv` runtime, always as a preview *(corrected in round 4:
+     "always a preview" was a documented rule, not an enforced one — see below)*.
+     `desktop/README.md` and `docs/licensing.md` no longer overstate the gate: the
+     production path is POSIX-only until a relocatable Windows launcher exists (follow-up 1).
+  3. **`gh release create` would have failed on every tag**: the gh CLI does not pick the
+     run token up on its own; it reads `GH_TOKEN` from the environment. The release job now
+     sets `GH_TOKEN: ${{ github.token }}` — the automatic run token, not a secret — scoped
+     to that job alone, so `desktop-build` never sees a publish-capable token
+     (electron-builder publishes on its own when it detects CI plus a tag). Round 2's
+     "the workflow names no token" wording is corrected in the workflow header, this entry's
+     Decision 5, and the test, which now pins the opposite: `GH_TOKEN` is set from
+     `github.token`, appears exactly once (the release job's env), is referenced by no run
+     block, and no `secrets.` reference exists. The ledger's 23a description does not record
+     whether the owner's real 23a file set it; the owner should diff (gap 1 stands).
+  The suite pins all three: `test_an_absolute_entrypoint_shebang_is_flagged` (both probes,
+  through the scan and through verification), `test_a_copied_windows_launcher_is_flagged`
+  (a launcher-shaped fake `tvh.exe` with the embedded `#!D:\a\repo\build-runtime\python.exe`
+  line, against a plain fake that must *not* be flagged for an embedded path),
+  `test_a_windows_bundle_requires_a_venv_runtime`, and the workflow test's token assertions.
+  28 checks now, none skipped.
+
+Review round 4 (2026-12-08) — the one blocking finding, and what changed:
+  1. **Round 3's embedded-`#!` scan did not catch a real pip launcher**, in three ways the
+     reviewer's probes showed: (a) the scan read only the first 64 KiB of the entrypoint,
+     but pip's real stubs (distlib `t64.exe` ~108 KB, `t64-arm.exe` ~180 KB) put the `#!`
+     line past any small window — the round-3 test fixture used a 64-byte stub, which is
+     why it passed; (b) distlib quotes the interpreter path when it contains spaces
+     (`#!"C:\Program Files\...\python.exe"`), so a whitespace-split token started with a
+     quote and failed the absolute-path test; (c) `--venv` accepts *any* runtime tree, and
+     a pip-installed standalone Windows runtime has no `pyvenv.cfg` to flag — such a tree
+     verified clean with `self_contained: true`, falsifying round 3's "always a preview"
+     claim (corrected in place above). Fixed both ways the review ranked:
+     **an unconditional Windows finding** — every `target=windows` bundle carries "tvh.exe
+     is a copied console-script launcher; no relocatable Windows entrypoint exists yet", so
+     the documented rule is now true by construction whatever the runtime tree looks like —
+     and **the scan itself hardened**: it reads the *whole* entrypoint (launchers are
+     hundreds of KB at most), and a new `_shebang_token` extracts the interpreter token
+     quote-aware in *both* the POSIX text branch (`#!"/opt/x/python"` is flagged too) and
+     the binary embedded branch. The manifest claim-check wording broadened with it
+     ("references that do not move with it").
+  The suite pins all of it: a launcher fixture with a 108,000-byte stub (the `#!` line past
+  the old window), one with a quoted space-containing path (no `pyvenv.cfg`, so the quoted
+  path is the only reference the scan can find), a pip-installed standalone Windows runtime
+  with no `pyvenv.cfg` (refused without the preview flag, `self_contained: false` with it),
+  and the POSIX quoted-shebang case added to the round-3 test. 31 checks now, none skipped.
+
+Follow-ups:
+  1. **The portable desktop bundle**: stage a self-contained Python tree (python-build-standalone
+     or equivalent) via `--python-runtime`, and a relocatable Windows entrypoint the builder can
+     produce without a compiler — until both exist the desktop artifacts stay previews and the
+     release carries the wheel alone. This is the gate for attaching installers to `v*` tags.
+  2. The workflow's first real run (owner): whether the smoke's `tvh` PATH export holds on all
+     three runners (23a's open question), whether `dist/*.whl` and the preview uploads behave
+     as written, and whether electron-builder's AppImage/NSIS targets produce what the globs
+     collect.
+  3. The FFmpeg decision if a bundled FFmpeg is ever wanted: an explicit, pinned, LGPL, static
+     archive, checksum-verified, license text and source offer staged (`docs/licensing.md`'s
+     checklist); recorded in the release notes either way.
+  4. `desktop/package-lock.json` from a networked `npm install`; the CI job prefers `npm ci` the
+     moment it lands.
+  5. `.gitignore` entries for `desktop/backend/` and `desktop/icon.png` (out of scope here).
+  6. The manual smoke checklist on both platforms (23b's step 5), with `pgrep -af tvh` and Task
+     Manager as the proof that quitting leaves no backend behind.
+  7. Packet 24, headless acceptance, which packet 23's list makes the next dependent step.
+
+Next packet and its exact read/write scope:
+  Packet 24 per `docs/full-stack-packets.md`: headless `serve` acceptance
+  (`tests/e2e/test_server_mode.py`, `frontend/e2e/workflow.spec.ts`) and the manual Windows
+  checklist. It reads this packet's builder and workflow; it writes new test modules and
+  frontend e2e specs, and should not need to change what the bundle stages.
+
+Scope: `scripts/build_desktop_bundle.py` (new), `tests/distribution/test_bundle.py` (new),
+`docs/licensing.md` (new), `.github/workflows/release.yml` (new), `desktop/README.md`
+(modified), and this file. `pyproject.toml`, `scripts/build_release.py`, `desktop/package.json`,
+`desktop/main.js`, `desktop/preload.js`, `desktop/src/**`, `desktop/test/**`,
+`tekken_vod_helper/**`, `frontend/**` and every existing test are byte-identical; nothing is
+deleted, and no `desktop/backend/`, `desktop/node_modules` or `desktop/icon.png` is left behind.
+
+Applied by the owner (2026-12-07): the packet was approved in review round 4. The sandbox
+snapshot left out `.github/`, so gap 1 was real: the patch recreated
+`.github/workflows/release.yml` from scratch. The committed workflow is packet 23a's real
+file with only the changes the bundle contract requires (`name: Release`, the smoke matrix
+as a block list, the release job gated on `refs/tags/` with `GH_REPO` and `GH_TOKEN` in
+its env), plus 23c's `desktop-test` and `desktop-build` jobs as reviewed. 23a's build and
+smoke steps are unchanged, including npm caching and its version check. The review's
+follow-ups landed with it: `.gitignore` covers `desktop/backend/` and `desktop/icon.png`,
+and `desktop/README.md` limits "no system Python" to a relocatable POSIX runtime.

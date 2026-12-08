@@ -46,3 +46,8 @@ frontend/.offline-npm/
 # scripts/build_release.py stages inside the package before building the wheel. The
 # committed sources stay frontend/dist (built, ignored above) and docs/cutting-policy.md.
 tekken_vod_helper/_web/
+
+# Desktop bundle (packet 23c): scripts/build_desktop_bundle.py stages these for
+# electron-builder; they are build output, never committed.
+desktop/backend/
+desktop/icon.png

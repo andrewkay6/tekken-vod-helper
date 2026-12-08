@@ -4,7 +4,28 @@
 #
 # A pushed `v*` tag builds, smokes and releases. `workflow_dispatch` builds and smokes
 # without releasing, so the matrix can be exercised from a branch.
-name: release
+#
+# Packet 23c adds the desktop shell:
+#   - desktop-test: the shell's node:test suite (no Electron, no display, no network)
+#     and the bundle contract in tests/distribution/test_bundle.py.
+#   - desktop-build: stages desktop/backend/ and desktop/icon.png with
+#     scripts/build_desktop_bundle.py, verifies the bundle, then electron-builder's
+#     AppImage (Linux) and nsis + zip (Windows) targets. Its artifacts are PREVIEW
+#     ONLY: the bundle stages a copied venv, which reads its standard library from
+#     wherever pyvenv.cfg points on the build machine, so the artifacts start on a CI
+#     runner and nowhere else (the manifest records self_contained=false). They are
+#     therefore NOT attached to tagged releases; see desktop/README.md and the
+#     packet 23c follow-ups for the relocatable-runtime work that unblocks that.
+#
+# No FFmpeg is staged by these jobs: the app runs on the operator's system FFmpeg
+# (docs/install.md), and docs/licensing.md records what bundling one would obligate
+# the app to. A bundled FFmpeg must come from an explicit, pinned, LGPL, static
+# archive with its checksum verified and its license text and source offer staged.
+#
+# The workflow references no secrets: the release job authenticates with the automatic
+# run token, set once in that job's env. The file stays in block-style YAML (no flow
+# collections, no anchors), the subset tests/distribution/test_bundle.py parses strictly.
+name: Release
 
 on:
   push:
@@ -70,7 +91,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -146,13 +170,158 @@ jobs:
         shell: bash
         run: uv tool uninstall tekken-vod-helper
 
+  desktop-test:
+    name: Desktop shell and bundle checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run the shell's headless checks
+        shell: bash
+        run: |
+          set -eu
+          cd desktop
+          node --test "test/*.test.js"
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run the bundle contract checks
+        shell: bash
+        run: |
+          set -eu
+          python3 -m pip install -r requirements-test.txt
+          python3 -m pytest -q -p no:cacheprovider tests/distribution/test_bundle.py
+
+  desktop-build:
+    name: Desktop bundle preview (${{ matrix.os }})
+    needs:
+      - build
+      - desktop-test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            bundle-target: posix
+            npm-script: dist:linux
+            artifact: tvh-desktop-linux-preview
+            artifact-paths: |
+              desktop/dist/*.AppImage
+            host-python: python3
+            venv-python: .bundle-venv/bin/python
+          - os: windows-latest
+            bundle-target: windows
+            npm-script: dist:win
+            artifact: tvh-desktop-windows-preview
+            artifact-paths: |
+              desktop/dist/*.exe
+              desktop/dist/*.zip
+            host-python: python
+            venv-python: .bundle-venv/Scripts/python.exe
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Download the wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: wheel
+          path: dist
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install the wheel into a staging venv
+        shell: bash
+        run: |
+          set -eu
+          # The venv is the bundle's runtime and carries the wheel's install: on
+          # Windows its Scripts/tvh.exe is the entrypoint the bundle stages, and both
+          # platforms get the wheel's dependencies (FastAPI, Uvicorn, Pillow, ...)
+          # inside it. A copied venv is NOT a redistributable runtime — its
+          # pyvenv.cfg names this machine's base install — so this job's artifacts
+          # are previews; a release build stages a self-contained tree
+          # (python-build-standalone or equivalent) via --python-runtime instead.
+          # See desktop/README.md and docs/licensing.md.
+          "${{ matrix.host-python }}" -m venv .bundle-venv
+          "${{ matrix.venv-python }}" -m pip install --quiet dist/*.whl
+      - name: Stage the desktop bundle
+        shell: bash
+        run: |
+          set -eu
+          # desktop/backend/ is what package.json's extraResources copies into the
+          # app; desktop/icon.png is what its files list names. Both are staged,
+          # never committed: the builder records what it staged in a manifest, and
+          # --allow-non-self-contained marks the venv-based bundle as the preview it
+          # is (the manifest records self_contained=false). No FFmpeg is staged: the
+          # app runs on the operator's system FFmpeg, and docs/licensing.md records
+          # what bundling one would obligate.
+          "${{ matrix.host-python }}" scripts/build_desktop_bundle.py \
+            --out desktop/backend \
+            --venv .bundle-venv \
+            --target "${{ matrix.bundle-target }}" \
+            --allow-non-self-contained
+      - name: Verify the bundle
+        shell: bash
+        run: |
+          set -eu
+          # The structural checks run in full; the self-containment requirement is
+          # lifted because this preview's venv is known to reference the build
+          # machine. A release build runs this step without the flag and fails.
+          "${{ matrix.host-python }}" scripts/build_desktop_bundle.py \
+            --verify-only desktop/backend \
+            --target "${{ matrix.bundle-target }}" \
+            --allow-non-self-contained
+      - name: Install the shell's dependencies
+        working-directory: desktop
+        shell: bash
+        run: |
+          set -eu
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+      - name: Build the desktop app
+        working-directory: desktop
+        shell: bash
+        run: npm run "${{ matrix.npm-script }}"
+      - name: Upload the preview artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          # Installers only: electron-builder also leaves the whole unpacked app
+          # tree (linux-unpacked/, win-unpacked/), builder-debug.yml and friends in
+          # dist/, and none of that belongs in an artifact or a release.
+          path: ${{ matrix.artifact-paths }}
+
   release:
     name: Publish the release
-    needs: [build, smoke]
-    if: github.event_name == 'push'
+    if: startsWith(github.ref, 'refs/tags/')
+    needs:
+      - build
+      - smoke
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    # GH_REPO because this job deliberately has no checkout: with no git repository to
+    # ask, gh cannot work out which repository it is publishing to and stops with "not
+    # a git repository" after a green build and a green smoke. gh does not pick the run
+    # token up on its own, so it is set here, scoped to this job alone: desktop-build
+    # must never see a publish-capable token, because electron-builder publishes on its
+    # own when it detects CI plus a tag.
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -160,11 +329,7 @@ jobs:
           path: dist
 
       - name: Attach the wheel to the tag's release
-        # GH_REPO because this job deliberately has no checkout: with no git repository
-        # to ask, gh cannot work out which repository it is publishing to and stops with
-        # "not a git repository" after a green build and a green smoke. The tag is the
-        # only thing published, so the tree is not needed to do it.
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+        # The desktop artifacts are deliberately not attached: they stage a copied venv
+        # and are not portable (see the desktop-build job). They join the release once
+        # a relocatable runtime and a relocatable Windows entrypoint exist.
         run: gh release create "$GITHUB_REF_NAME" dist/*.whl --title "$GITHUB_REF_NAME" --generate-notes

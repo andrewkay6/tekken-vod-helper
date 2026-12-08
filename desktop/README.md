@@ -113,16 +113,114 @@ Nothing here is run against a real window in this repository: the checks need no
 the owner check runs them headless. The proof of concept's manual checklist
 (`prototypes/electron-poc/README.md`) still belongs to a person on a machine with a screen.
 
-## Not in this packet
+## Shipping (packet 23c)
 
-Packet 23c does the shipping:
+The bundle, the icon and the CI jobs are in place. `desktop/backend/` and `desktop/icon.png`
+are **staged, never committed** — the same rule as `frontend/dist`: the build produces them,
+the repository carries the sources.
 
-- `npm install` and a lockfile, then `electron-builder` for an AppImage and a Windows build;
-- a real bundled backend in `desktop/backend/` (the `extraResources` slot in `package.json`
-  already points at it, and the build fails until that directory exists) so the app needs no
-  Python, no `uv` and no `PATH`;
-- the app icon in `desktop/build/icon.png` (`files` in the build block already lists
-  `icon.png`);
-- the CI job that builds the UI, then the shell, then runs `npm test` headless;
-- the manual smoke checklist on Linux and Windows, with `pgrep -af tvh` and Task Manager as the
-  proof that quitting leaves no backend behind.
+### The backend bundle
+
+`scripts/build_desktop_bundle.py` stages the self-contained backend into `desktop/backend/`
+(the `extraResources` slot in `package.json` copies it to `<resources>/backend/`, where
+`src/backend.js` looks for it):
+
+```bash
+python3 scripts/build_desktop_bundle.py \
+    --out desktop/backend \
+    --wheel dist/tekken_vod_helper-0.1.0-py3-none-any.whl \
+    --python-runtime path/to/python-runtime \
+    --ffmpeg-dir /usr/bin
+```
+
+What it stages, and why each piece sits where it does:
+
+- **The entrypoint** — `tvh` on POSIX (a generated launcher that execs the staged interpreter
+  and puts the staged `site-packages` on `PYTHONPATH`), `tvh.exe` on Windows (the runtime's own
+  console executable, copied: a generated batch file could not earn the name the contract uses,
+  and a Windows bundle without a runtime that provides one is refused). This is the file
+  `src/backend.js` spawns as discovery candidate two.
+- **The interpreter** under `python/`, from `--python-runtime` (a standalone tree such as
+  python-build-standalone) or `--venv` (a venv with the wheel already installed — its
+  `Scripts/tvh.exe` is the Windows entrypoint). With a relocatable `--python-runtime` on POSIX
+  the app then needs no system Python, no `uv` and no `PATH`; a `--venv` bundle still depends
+  on the build machine (see below).
+- **FFmpeg** — `--ffmpeg-dir` copies `ffmpeg`/`ffprobe` (or their `.exe` variants) *beside the
+  staged interpreter*, which is exactly where `ffmpeg_tools._resolve_local_tool` looks: it
+  derives the search root from `sys.executable` — so `--ffmpeg-dir` without a runtime is
+  refused rather than planted where nothing would resolve it. The CI jobs stage **no FFmpeg**:
+  the app runs on the operator's system install (`docs/install.md`), and `docs/licensing.md`
+  records what bundling one would obligate — an LGPL-only *static* build from an explicit,
+  pinned archive, checksum-verified, license text and source offer staged. The app runs fine
+  without bundled media tools (one startup line, no clipping).
+- **The icon** — `desktop/icon.png` is staged from the committed
+  `tekken_vod_helper/kwtekken-icon.png` (`--icon-out` to move it), so `electron-builder`'s
+  `files` list finds its icon without a second binary copy in the repository.
+- **`bundle-manifest.json`** — version (from `tekken_vod_helper.__version__`), `build_id`
+  (from the staged UI's `_web/build.json`), target OS, entrypoint name, `bundled_ffmpeg`,
+  `self_contained`, and SHA-256 digests of the staged binaries and assets.
+
+`--verify-only <dir> --target <os>` re-checks an already staged bundle: entrypoint present,
+package complete (`_web/index.html`, `_web/build.json`, `overlay_static/`, `characters.txt`,
+`cutting-policy.md`, `kwtekken-icon.png`), version and build id single-sourced, every digest
+matching, and — unless `--allow-non-self-contained` lifts it — nothing inside referencing a
+path outside itself. `tests/distribution/test_bundle.py` is the contract; the CI jobs run both
+the build and the verify.
+
+### Self-contained or preview: the rule the builder enforces
+
+A bundle that reads the build machine starts on the build machine and nowhere else. A copied
+venv does exactly that: its `pyvenv.cfg` names the base interpreter by an absolute path on the
+build machine (a Windows venv's `python.exe` is a redirector to it), so the artifact would run
+on the runner and fail on a user's machine. The builder therefore scans the staged tree for
+references that do not move with the bundle — `pyvenv.cfg` `home`/`base-*`, Debian-style
+`orig-prefix.txt`, an entrypoint shebang naming an absolute interpreter (an in-bundle absolute
+path counts too: it names the build machine's copy of the bundle; quoted tokens are handled),
+and — read out of the *whole* entrypoint, because pip's real launcher stubs are ~108 KB and
+more — the `#!<absolute python.exe>` line a copied pip console script records in its bytes
+before its appended script zip — and **refuses** a bundle with any, unless
+`--allow-non-self-contained` says it is a preview; then the manifest records
+`self_contained: false` and verification lifts the requirement for it.
+
+On top of the scan, **every Windows bundle carries an unconditional finding**: the only
+entrypoint the builder can stage there is a copied console script, and none of those is
+relocatable — so "Windows is always a preview" is enforced by construction, whatever the
+runtime tree looks like (a `pyvenv.cfg`-less standalone tree included). The production path
+is `--python-runtime` with a self-contained tree (python-build-standalone or equivalent) —
+**on POSIX today**. Windows has no production path yet: the copied launcher also runs the
+runtime's `python.exe` without a `PYTHONPATH`, so `--wheel`/`--repo` staging is refused for
+Windows (the launcher could not see a staged `site-packages/`), and Windows bundles are
+staged only from a `--venv` runtime, always as previews, until a relocatable launcher exists
+(Still open, first item). See `docs/licensing.md` for what each runtime and media tool
+obliges the app to ship.
+
+### The CI jobs
+
+`.github/workflows/release.yml` carries two new jobs beside 23a's wheel pipeline:
+
+- **`desktop-test`** — `cd desktop && node --test "test/*.test.js"` (no Electron, no display,
+  no network) and `tests/distribution/test_bundle.py`, on a pinned Python;
+- **`desktop-build`** — a two-platform matrix (`ubuntu-latest` → `dist:linux` AppImage,
+  `windows-latest` → `dist:win` NSIS + zip) that stages `desktop/backend/` and
+  `desktop/icon.png`, verifies the bundle, installs the shell's dependencies (`npm ci` when a
+  lockfile exists, `npm install` otherwise) and runs `electron-builder`. It uploads the
+  installers only — never the unpacked app tree electron-builder also leaves in `dist/` — as
+  **`tvh-desktop-*-preview` artifacts**. They are **not portable** (the staged venv references
+  the build machine) and are deliberately **not attached to tagged releases**; the `release`
+  job attaches the wheel only, until a relocatable runtime and a relocatable Windows
+  entrypoint exist. `workflow_dispatch` builds and uploads preview artifacts without creating
+  a release.
+
+### Still open
+
+- The portable runtime: stage a self-contained Python tree (python-build-standalone or
+  equivalent) via `--python-runtime`, and a relocatable Windows entrypoint the builder can
+  produce without a compiler — until both exist, the desktop artifacts stay previews and the
+  release carries the wheel alone.
+- `desktop/package-lock.json`: committing it needs a networked `npm install`, which this
+  snapshot does not have; the CI job prefers `npm ci` the moment the lockfile lands.
+- The manual smoke checklist on Linux and Windows (the proof of concept's list plus the four
+  bridge flows 23b added), with `pgrep -af tvh` and Task Manager as the proof that quitting
+  leaves no backend behind.
+- The FFmpeg decision, if a bundled FFmpeg is ever wanted: an explicit, pinned, LGPL, static
+  archive, checksum-verified, with license text and source offer staged (`docs/licensing.md`).
