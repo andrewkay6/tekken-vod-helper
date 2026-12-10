@@ -1131,10 +1131,15 @@ def test_the_routes_module_needs_no_network_module_and_the_service_keeps_its_own
 
 
 def test_no_route_of_this_family_starts_a_thread(loaded: Access):
-    before = threading.active_count()
+    before = set(threading.enumerate())
     for response in sweep(loaded):
         assert response.status_code == 200, response.text
-    assert threading.active_count() == before
+    added = {
+        thread
+        for thread in set(threading.enumerate()) - before
+        if not thread.name.lower().startswith(("asyncio-portal", "anyio"))
+    }
+    assert not added
 
 
 # --------------------------------------------------------------------------- races

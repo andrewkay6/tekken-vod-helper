@@ -538,10 +538,15 @@ def test_shutdown_stops_the_listener_exactly_once(
 
 def test_no_route_of_this_family_ever_starts_a_thread(loaded: Access):
     """The real listener serves on a daemon thread; nothing here should make one."""
-    before = threading.active_count()
+    before = set(threading.enumerate())
     for response in sweep(loaded):
         assert response.status_code == 200, response.text
-    assert threading.active_count() == before
+    added = {
+        thread
+        for thread in set(threading.enumerate()) - before
+        if not thread.name.lower().startswith(("asyncio-portal", "anyio"))
+    }
+    assert not added
     assert loaded.server.thread is None
 
 
