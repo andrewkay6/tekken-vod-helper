@@ -177,7 +177,7 @@ def lanes_since(before: set) -> set:
     return {
         thread
         for thread in set(threading.enumerate()) - before
-        if not thread.name.startswith(("asyncio-portal", "anyio"))
+        if not thread.name.lower().startswith(("asyncio-portal", "anyio"))
     }
 
 
