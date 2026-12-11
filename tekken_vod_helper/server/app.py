@@ -58,6 +58,7 @@ from .integration_routes import add_integration_routes
 from .job_routes import add_job_routes
 from .live_routes import add_live_routes
 from .media_routes import add_media_routes
+from .native_grant_routes import add_native_grant_routes
 from .playback_routes import (
     CACHE_DIRECTORY_NAME,
     DEFAULT_CACHE_BYTES,
@@ -153,16 +154,14 @@ class ServerSettings:
     exactly the five fields packets 02 and 03 froze, which is what
     :mod:`tekken_vod_helper.server.integration_routes` and the two route inventories depend
     on. They are wiring, not identity: two settings that differ only in a factory describe
-    the same application, and none of their values is a credential (``None`` means the real
-    one, and a factory object is not serialisable into a response).
-
-    They exist for one reason: the overlay listener binds a real socket on a real port,
-    start.gg is a real network call, an export is FFmpeg over the operator's own recording,
-    and an upload review reads and writes a public YouTube channel. A test suite that drives
-    those routes must not bind the port every OBS scene on the machine is pointed at, reach
-    the provider, cut a clip, or update a video. Each seam defaults to the production class
-    or function, so an application built with no injection behaves exactly as the desktop app
-    always did.
+    the same application. Every seam but one is a factory or a switch whose ``None`` means
+    the real one and whose value is never a credential; the exception is
+    ``shell_grant_key``, the desktop shell's per-launch native-grant key, which is a
+    credential in the same way the bootstrap token is — it decides whether the
+    native-grant route exists at all, it lives on this instance and in the route's own
+    closure, and like the bootstrap token it never reaches a response, a log line or the
+    renderer. A blank key is no key: the route stays absent rather than answering to a
+    blank.
     """
 
     data_dir: Path
@@ -186,6 +185,7 @@ class ServerSettings:
     playback_probe: InitVar[Callable[[Path], MediaProbe] | None] = None
     playback_runner: InitVar[Any | None] = None
     playback_cache_bytes: InitVar[int | None] = None
+    shell_grant_key: InitVar[str | None] = None
 
     def __post_init__(
         self,
@@ -201,6 +201,7 @@ class ServerSettings:
         playback_probe: Callable[[Path], MediaProbe] | None,
         playback_runner: Any | None,
         playback_cache_bytes: int | None,
+        shell_grant_key: str | None,
     ) -> None:
         # Frozen, so the assignment has to bypass ``__setattr__``; this is the documented
         # way an InitVar keeps a value the application reads back off the settings.
@@ -218,6 +219,7 @@ class ServerSettings:
         object.__setattr__(self, "playback_probe", playback_probe)
         object.__setattr__(self, "playback_runner", playback_runner)
         object.__setattr__(self, "playback_cache_bytes", playback_cache_bytes)
+        object.__setattr__(self, "shell_grant_key", shell_grant_key)
 
 
 class _CleanupRegistry:
@@ -743,6 +745,14 @@ def create_app(settings: ServerSettings) -> FastAPI:
     add_integration_routes(app)
     add_live_routes(app)
     add_upload_routes(app)
+
+    # The native grant route exists only when a shell key is configured: the desktop shell
+    # generates a fresh key on every launch and hands it over only through the spawn
+    # environment, and the launcher pops it into this seam before anything is built (see
+    # desktop/README.md). With no key — ``tvh`` in a browser, a headless ``serve`` — the
+    # path stays unowned and answers the frozen ``not_found`` 404 like any other.
+    if settings.shell_grant_key:
+        add_native_grant_routes(app, settings.shell_grant_key)
 
     app.add_exception_handler(StarletteHTTPException, _http_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)

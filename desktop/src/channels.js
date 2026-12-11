@@ -9,9 +9,10 @@
   - `tvh:open-window` — a page asks the shell for one of the table's secondary windows.
   - `tvh:close-window` — a secondary window asks the shell to close its own window; the shell
     refuses unless the sender *is* one of those windows (the main window is never the answer).
-  - `tvh:open-video` — the shell hands the page a path its own native picker chose, for the
-    Editor to open through the grant flow it already has; the page's one message on this channel
-    is the ready signal below, and nothing else.
+  - `tvh:open-video` — the shell hands the page what its own native picker earned: a native
+    grant (`{kind, grant_id, name}`) when the backend granted the picked path, or the picked
+    path itself for the Editor's name pre-fill when the grant could not be made; the page's
+    one message on this channel is the ready signal below, and nothing else.
   - `tvh:advanced-data` — the View menu's "Show Advanced Data" checkbox and Overlay Control's
     Technical Settings disclosure, one state in both directions.
   - `tvh:mode-size` — a page asks the shell to size the main window for one of the three modes.
@@ -23,7 +24,7 @@ const OPEN_WINDOW_CHANNEL = "tvh:open-window";
 /** A secondary window asking the shell to close its own window. */
 const CLOSE_WINDOW_CHANNEL = "tvh:close-window";
 
-/** The shell handing the page a path its native picker chose. */
+/** The shell handing the page a native grant for its picker's pick, or the pre-fill path. */
 const OPEN_VIDEO_CHANNEL = "tvh:open-video";
 
 /**

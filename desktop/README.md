@@ -18,6 +18,9 @@ src/         Everything that is logic: testable without Electron.
                  sizes, and the one-window rule
   menu.js        the File / Mode / View / Tools / Help template, built from callbacks
   ipc.js         what a page may ask for, and the bounds on it
+  native-grant.js the one HTTP call the main process makes for its own picker: the
+                 per-launch key, the `X-TVH-Shell-Key` header, the picked path, and the
+                 pre-fill fallback when the grant cannot be made
   navigation.js  same origin in a window, the system browser for everything else
   diagnostics.js the codec report and the About text
 test/        node:test checks. No dependencies, no Electron, no display.
@@ -68,16 +71,34 @@ opens DevTools, and describes the build.
 File → Open Video… is live: the native picker offers two filters — Videos (`.mp4`, `.mkv`,
 `.mov`) and TVH projects (`.tvh.json`, with plain `.json` alongside it because an OS file dialog
 matches a filter by the *final* extension, and the path check keeps refusing anything that is not
-really one of the four). The path it chose rides its own channel to the Editor — moving the main
-window there first when it was showing another mode. Delivery is by the page's ready signal, not
-by a load event: a pick that lands while the window is still moving to the Editor is held, and
-the Editor's `onOpenVideo` subscription — which the bridge turns into one `"ready"` message, the
-only payload the page may send on that channel — is what releases it, because the load event
-fires before React's screens subscribe. The Editor puts the picked file's *name* into its own
-open-project/open-video form, because the grant route names a shared folder and a path under it
-(the native-path grant is deliberately Python-only, `services/files.py`), so the operator
-confirms the folder and the existing submit does the granting. The shell does nothing else with
-the file.
+really one of the four). The pick then goes straight to the backend through the route only this
+shell may use — `POST /api/v1/files/native-grants`, from the main process, with the per-launch key
+in the `X-TVH-Shell-Key` header and no `Origin` header (the route refuses any request that carries
+one, and every browser `fetch` does). A success answers the same grant model the file family
+answers with, and the Editor opens the file directly — a video becomes the media its preparation
+flow starts from, a project loads through the same route the project form uses — holding nothing
+but the grant, the file's base name, and whether it is a video or a project.
+
+The key's lifetime is the whole of the route's safety: the main process generates a fresh
+`crypto.randomBytes(32)` hex key on every launch, hands it to the backend only through the spawn
+environment (`TVH_SHELL_GRANT_KEY`, beside the backend's other environment), and uses it only for
+that one header. The launcher pops it from the environment the moment the backend starts, so no
+child of that backend — FFmpeg included — inherits it; it lives in the route's own closure and in
+this process's memory, and dies with them. It never reaches a window: the renderer gets the grant
+the request earned, not the key that asked for it, and with no key configured the route does not
+exist at all (`tvh` in a browser answers 404 for the path).
+
+On any failure — the backend not up yet, 403, 422, a network error, a malformed answer — the pick
+degrades to the name pre-fill it has always been, delivered exactly as it always was, and the
+reason goes to the shell's error log without the path or the key. Delivery to the page is by the
+page's ready signal, not by a load event: a pick that lands while the window is still moving to
+the Editor is held, and the Editor's `onOpenVideo` subscription — which the bridge turns into one
+`"ready"` message, the only payload the page may send on that channel — is what releases it,
+because the load event fires before React's screens subscribe. The channel carries one of two
+shapes, both validated before they are sent: the grant `{kind, grant_id, name}`, or the picked
+path string for the Editor's pre-fill form (the Editor puts the picked file's *name* into that
+form, because the browser-facing grant route names a shared folder and a path under it, so the
+operator confirms the folder and the existing submit does the granting).
 
 The main window's size belongs to the mode: `frontend/src/windows.ts` owns the table
 (`MODE_SIZES`), `src/windows.js` mirrors it, and `test/windows.test.js` fails when the two
@@ -97,17 +118,19 @@ button that sends it; the other five dialogs are still the title bar's business.
 ## Tests
 
 ```bash
-npm test          # node --test; 117 checks, no Electron, no network, no display
+npm test          # node --test; 130 checks, no Electron, no network, no display
 ```
 
 They cover the backend discovery order, the bootstrap line and its timeout, the early-exit and
 process-tree-kill paths on fake processes, the window table's and the mode-size table's parity
 with `windows.ts`, focus-instead-of-duplicate, the IPC bounds on a name and a query, the
 close-window secondary-only guard, the advanced-data and mode-size validation, the ready signal
-and the picked-path bounds, the maximized/full screen resize skip, the navigation allow/deny
-rules, the menu template and every one of its callbacks, and the two Help read-outs. The bridge
-event fakes carry the sender the way Electron's `IpcMainEvent` does — `event.sender` *is* the
-WebContents — so a handler that reaches one level deeper for it fails the checks.
+and the picked-path bounds, the native-grant request (the key header, the absent Origin, the
+fallback, and the key's one spawn-env home), the maximized/full screen resize skip, the
+navigation allow/deny rules, the menu template and every one of its callbacks, and the two Help
+read-outs. The bridge event fakes carry the sender the way Electron's `IpcMainEvent` does —
+`event.sender` *is* the WebContents — so a handler that reaches one level deeper for it fails
+the checks.
 
 The Electron-only parts are deliberately thin: `main.js` wires modules, `preload.js` exposes
 the bridge and nothing else. `test/preload.test.js` reads both as text, which is what keeps

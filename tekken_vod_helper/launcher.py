@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import os
 import signal
 import sys
 import threading
@@ -63,6 +64,13 @@ MEDIA_MISSING = (
     "{missing} not found. Clipping and playback need it; see docs/install.md for "
     "how to install it on your system. Continuing without it."
 )
+
+#: The environment variable the desktop shell hands this run's native-grant key through:
+#: the shell generates a fresh key on every launch and passes it only in the spawn
+#: environment, and nothing else carries it. Popped on the way in — before the application
+#: is built and before anything this process could start — so no child (FFmpeg included)
+#: inherits it, and the native-grant route exists only for the run that was handed the key.
+SHELL_GRANT_KEY_ENV = "TVH_SHELL_GRANT_KEY"
 
 #: A browser that will not open is a convenience that failed, not a server that did.
 BROWSER_FAILED = (
@@ -198,6 +206,20 @@ def _prepare_allowed_roots(values: Sequence[str] | None) -> tuple[Path, ...]:
     return tuple(roots)
 
 
+def _pop_shell_grant_key() -> str | None:
+    """This run's native-grant key, taken out of the environment; ``None`` when unset.
+
+    The shell spawns ``tvh`` with ``TVH_SHELL_GRANT_KEY`` in the environment and nothing
+    else carrying it. Reading it here — before the application is built and before
+    anything else this process could start — and removing it is what keeps the key out of
+    every child process the backend spawns (FFmpeg included) and out of any environment
+    dump. A blank value is no key: the route stays absent rather than answering to a
+    blank.
+    """
+    value = os.environ.pop(SHELL_GRANT_KEY_ENV, None)
+    return value if value else None
+
+
 def _build_app(args: argparse.Namespace) -> Any:
     """The application this run serves, or the reason it cannot exist.
 
@@ -213,6 +235,7 @@ def _build_app(args: argparse.Namespace) -> Any:
         data_dir=_prepare_data_dir(args.data_dir),
         static_dir=web,
         allowed_roots=roots,
+        shell_grant_key=_pop_shell_grant_key(),
     )
     _warn_without_media()
     return create_app(settings)

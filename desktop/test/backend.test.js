@@ -319,6 +319,35 @@ test("the backend is started with the shell's flags and its own process group", 
   assert.equal(winSpawn.calls[0].options.detached, false);
 });
 
+test("the spawn environment the caller hands over reaches the spawn, and nothing else changes", async () => {
+  // The native-grant packet's per-launch key rides the spawn environment this way: the
+  // env the caller hands over becomes the child's environment, and the rest of the spawn
+  // — the manifest's args, the shell's flags, the group rule, the pipes — is untouched.
+  const child = new FakeChild();
+  const spawnBackend = fakeSpawn(child);
+  const spawnEnv = { PATH: "/usr/bin", TVH_SHELL_GRANT_KEY: "k9".repeat(32) };
+  const handle = startBackend({
+    find: () => ({ source: "uv-tool", command: "/home/op/.local/bin/tvh" }),
+    spawnBackend,
+    platform: "linux",
+    spawnEnv,
+  });
+  emitLines(child.stdout, BOOTSTRAP_LINE);
+  await handle.started;
+  assert.deepEqual(spawnBackend.calls, [
+    {
+      command: "/home/op/.local/bin/tvh",
+      args: ["--no-browser", "--port", "0", "--exit-with-parent"],
+      options: {
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+        detached: true,
+        env: spawnEnv,
+      },
+    },
+  ]);
+});
+
 test("a ready line on stderr is still a ready line", async () => {
   const child = new FakeChild();
   const handle = startBackend({ find: () => ({ source: "PATH", command: "tvh" }), spawnBackend: fakeSpawn(child) });

@@ -597,6 +597,25 @@ def test_the_registered_routes_are_exactly_the_frozen_five(data_dir, vault, stat
     assert routes["/api/v1/uploads/preview"] == ["POST"]
     assert routes["/api/v1/uploads/submit"] == ["POST"]
     assert routes["/api/v1/uploads/jobs/{job_id}/result"] == ["GET"]
+    # The native-grant route (desktop shell packet): the keyless application above carries
+    # no such path, and the same application built with a shell key carries exactly one
+    # more — the shell's own POST, authenticated by the key header and nothing else.
+    assert "/api/v1/files/native-grants" not in routes
+    keyed = create_app(
+        ServerSettings(
+            data_dir=data_dir,
+            static_dir=static_dir,
+            allowed_roots=(vault,),
+            bootstrap_token=BOOTSTRAP_TOKEN,
+            shell_grant_key="9f5a2c7e41b8d063af29c81e5b740d92e6c31f8a05b27d49e1c6830af5b27d04",
+        )
+    )
+    keyed_routes = {
+        route.path: sorted(getattr(route, "methods", None) or [])
+        for route in keyed.routes
+    }
+    assert keyed_routes["/api/v1/files/native-grants"] == ["POST"]
+    assert set(keyed_routes) - set(routes) == {"/api/v1/files/native-grants"}
 
 
 def test_no_feature_route_or_path_addressed_reader_is_registered(data_dir, vault):

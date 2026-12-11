@@ -14,6 +14,8 @@ const {
   OPEN_WINDOW_CHANNEL,
 } = require("../src/channels");
 const {
+  MAX_GRANT_ID_LENGTH,
+  MAX_GRANT_NAME_LENGTH,
   MAX_PATH_LENGTH,
   MAX_QUERY_ENTRIES,
   OPEN_VIDEO_DIALOG_FILTERS,
@@ -24,6 +26,7 @@ const {
   registerOpenVideoReadyIpc,
   registerOpenWindowIpc,
   validateModeSize,
+  validateOpenVideoDelivery,
   validateOpenVideoPath,
   validateOpenVideoReady,
   validateOpenWindow,
@@ -413,6 +416,50 @@ test("the dialog's filters make project files visible without widening what the 
   ]);
   assert.equal(validateOpenVideoPath("/exports/vods/notes.json").ok, false);
   assert.equal(validateOpenVideoPath("/exports/vods/project.tvh.json").ok, true);
+});
+
+test("the open-video delivery is a native grant or the pre-fill path, and nothing else", () => {
+  // The grant: the shell's kind, the backend's opaque id, and the picked file's base name.
+  assert.deepEqual(
+    validateOpenVideoDelivery({ kind: "video", grant_id: "g-abc123", name: "fightnight.mkv" }),
+    {
+      ok: true,
+      delivery: { kind: "video", grant_id: "g-abc123", name: "fightnight.mkv" },
+    },
+  );
+  assert.equal(
+    validateOpenVideoDelivery({ kind: "project", grant_id: "g-1", name: "e.tvh.json" }).ok,
+    true,
+  );
+
+  // The fallback: the picked path, checked by the same bounds as always.
+  assert.deepEqual(validateOpenVideoDelivery("/exports/vods/fightnight.mkv"), {
+    ok: true,
+    delivery: "/exports/vods/fightnight.mkv",
+  });
+  assert.equal(validateOpenVideoDelivery("/exports/vods/notes.txt").ok, false);
+  assert.equal(validateOpenVideoDelivery("").ok, false);
+
+  // Anything else is refused before it reaches a window.
+  for (const payload of [
+    null,
+    undefined,
+    42,
+    true,
+    [],
+    {},
+    { kind: "video", grant_id: "g" },
+    { kind: "video", name: "n.mkv" },
+    { kind: "video", grant_id: "", name: "n.mkv" },
+    { kind: "video", grant_id: 5, name: "n.mkv" },
+    { kind: "media", grant_id: "g", name: "n.mkv" },
+    { kind: "video", grant_id: "g", name: "" },
+    { kind: "video", grant_id: "g", name: "a\u0000b" },
+    { kind: "video", grant_id: "g".repeat(MAX_GRANT_ID_LENGTH + 1), name: "n" },
+    { kind: "video", grant_id: "g", name: "n".repeat(MAX_GRANT_NAME_LENGTH + 1) },
+  ]) {
+    assert.equal(validateOpenVideoDelivery(payload).ok, false, String(payload));
+  }
 });
 
 test("the page may only signal ready on the open-video channel, and nothing else rides it", () => {

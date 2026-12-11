@@ -75,6 +75,29 @@ export const WINDOW_PREFIX = "/window/";
 /** The three main-window modes, keyed the way the shell's Mode menu knows them. */
 export type ModeKey = "live" | "editor" | "upload";
 
+/** A native grant the shell's picker earned, for the Editor to open directly.
+
+  The shell asked the backend to grant the exact path its own native picker chose, over the
+  route only the shell may use, and this is what came back: whether the file is a video or a
+  project, the opaque grant id the backend minted, and the file's base name for display. The
+  key that authenticated the request and the path itself never reach the page — the grant id
+  is the page's only address for the file, exactly as it is for a grant the browser's own
+  forms earn.
+*/
+export interface OpenVideoGrant {
+  kind: "video" | "project";
+  grant_id: string;
+  name: string;
+}
+
+/** What the shell's File → Open Video… delivers.
+
+  A grant is opened directly. A string is the fallback the pre-fill flow has always
+  delivered when the grant could not be made (backend not ready, 403, 422, network error):
+  the picked path, out of which the Editor takes the file's name.
+*/
+export type OpenVideoMessage = OpenVideoGrant | string;
+
 /** One main-window size: what the shell makes the main window when this mode is showing. */
 export interface ModeSize {
   width: number;
@@ -135,8 +158,9 @@ export interface TvhDesktopBridge {
   openWindow(name: string, query?: Record<string, string>): void;
   /** Asks the shell to close this window; only a secondary window's own page may. */
   closeWindow?(): void;
-  /** Listens for a path the shell's File → Open Video… picker chose; returns the unsubscribe. */
-  onOpenVideo?(callback: (filePath: string) => void): () => void;
+  /** Listens for what the shell's File → Open Video… picker earned — a native grant, or
+    the picked path when the grant could not be made; returns the unsubscribe. */
+  onOpenVideo?(callback: (message: OpenVideoMessage) => void): () => void;
   /** Listens for the View menu's advanced-data toggle; returns the unsubscribe. */
   onToggleAdvancedData?(callback: (shown: boolean) => void): () => void;
   /** Tells the shell where this page's advanced-data disclosure stands. */
@@ -221,17 +245,19 @@ export function onToggleAdvancedData(callback: (shown: boolean) => void): (() =>
 }
 
 /**
- * Listens for a path the shell's File → Open Video… picker chose, when the shell has one.
+ * Listens for what the shell's File → Open Video… picker earned, when the shell has one.
  *
- * Returns the unsubscribe, or `null` when there is no shell to listen to. The path is the
- * shell's to pick and the page's to open: what arrives here has already been through the
- * shell's own picker and its own bounds check.
+ * Returns the unsubscribe, or `null` when there is no shell to listen to. What arrives is a
+ * native grant (`OpenVideoGrant`) the page opens directly, or — when the grant could not be
+ * made — the picked path as a string, the name pre-fill fallback the Editor has always
+ * handled. Either way it has already been through the shell's own picker, its own bounds
+ * check, and the backend's own grant route.
  *
- * Subscribing also tells the shell the page is listening, so a pick that landed while this
- * window was still loading — its Editor not yet mounted, its screen not yet subscribed — is
- * delivered the moment this call registers, not lost to the load event that fired first.
+ * Subscribing also tells the shell the page is listening, so a delivery that landed while
+ * this window was still loading — its Editor not yet mounted, its screen not yet subscribed
+ * — is delivered the moment this call registers, not lost to the load event that fired first.
  */
-export function onOpenVideo(callback: (filePath: string) => void): (() => void) | null {
+export function onOpenVideo(callback: (message: OpenVideoMessage) => void): (() => void) | null {
   const desktop = window.tvhDesktop;
   if (desktop === undefined || typeof desktop.onOpenVideo !== "function") {
     return null;

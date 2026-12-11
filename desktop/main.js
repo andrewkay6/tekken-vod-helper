@@ -12,6 +12,7 @@
 */
 
 const path = require("node:path");
+const crypto = require("node:crypto");
 const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require("electron");
 
 const {
@@ -30,8 +31,10 @@ const {
   registerModeSizeIpc,
   registerOpenVideoReadyIpc,
   registerOpenWindowIpc,
+  validateOpenVideoDelivery,
   validateOpenVideoPath,
 } = require("./src/ipc");
+const { deliverOpenVideoPick } = require("./src/native-grant");
 const { MODES, buildMenuTemplate, modeForPath } = require("./src/menu");
 const { createNavigationGuard, isSameOrigin } = require("./src/navigation");
 const {
@@ -47,6 +50,16 @@ const APP_TITLE = "KWTekken VOD Helper";
 const PRELOAD = path.join(__dirname, "preload.js");
 const MAIN_WINDOW_SIZE = { width: 1280, height: 820 };
 
+/**
+ * This run's native-grant key: fresh on every launch, and only ever in two places — the
+ * backend's spawn environment below, and the `X-TVH-Shell-Key` header of the one request
+ * the shell's own picker makes (see `src/native-grant.js`). The launcher pops it from the
+ * environment the moment the backend starts, so no child of that backend — FFmpeg
+ * included — inherits it, and the key dies with this process. It never reaches a window:
+ * the renderer gets the grant the request earned, not the key that asked for it.
+ */
+const shellGrantKey = crypto.randomBytes(32).toString("hex");
+
 /** The mode the window opens in: Overlay Control, as the legacy app opens (`/live`). */
 const DEFAULT_MODE = "live";
 
@@ -57,7 +70,9 @@ let currentMode = DEFAULT_MODE;
 let quitting = false;
 /** Where the View menu's checkbox stands; Overlay Control's disclosure mirrors it. */
 let advancedDataShown = false;
-/** A path the picker chose while the window still had to move to the Editor first. */
+/** A delivery the picker chose while the window still had to move to the Editor first: a
+  native grant (`{kind, grant_id, name}`), or — when the grant could not be made — the
+  picked path the name pre-fill flow delivers. */
 let pendingOpenVideo = null;
 
 function log(message) {
@@ -144,15 +159,18 @@ function setAdvancedDataFromMenu(shown) {
 }
 
 /**
- * File → Open Video…: the native picker, and the path it chose.
+ * File → Open Video…: the native picker, the grant it earns, and the delivery.
  *
  * The Editor is the window a video is opened in, so a pick made anywhere else first moves the
- * main window there. The path is held until the page says it is listening — the Editor's
- * subscription signals ready, and the shell then flushes the held pick — because the load event
- * fires before React's screens mount, and a path sent at load time would arrive before anyone
- * is subscribed to hear it. The shell does nothing else with the file: opening it is the page's
- * grant flow, and the shell's rule is that it owns windows, menus, dialogs and the backend's
- * life — nothing more.
+ * main window there. The picked path is then asked of the backend over the route only this
+ * shell may use (`src/native-grant.js`): on success the page gets the grant — `{kind,
+ * grant_id, name}` — and opens the file directly; on any failure (backend not ready, 403,
+ * 422, network error) the pick degrades to the name pre-fill it has always been, delivered
+ * exactly as it always was, and the reason goes to the error log without the path or the
+ * key. The delivery is held until the page says it is listening — the Editor's subscription
+ * signals ready, and the shell then flushes the held delivery — because the load event fires
+ * before React's screens mount, and a message sent at load time would arrive before anyone
+ * is subscribed to hear it.
  */
 async function openVideoPicker() {
   if (!mainWindow) {
@@ -172,9 +190,19 @@ async function openVideoPicker() {
     errorLog(`menu: ${picked.error}`);
     return;
   }
-  pendingOpenVideo = picked.path;
+  const delivery = await deliverOpenVideoPick({
+    base: base(),
+    key: shellGrantKey,
+    filePath: picked.path,
+  });
+  if (!delivery.ok) {
+    // The reason is fixed text from `src/native-grant.js`: it names neither the path nor
+    // the key, because the error log is read by people and machines alike.
+    errorLog(`open video: ${delivery.error}`);
+  }
+  pendingOpenVideo = delivery.ok ? delivery.message : delivery.fallback;
   if (modeForPath(pathnameOf(mainWindow.webContents.getURL())) === "editor") {
-    // The Editor is already on screen and subscribed, so the pick can go straight down; a page
+    // The Editor is already on screen and subscribed, so the delivery can go straight down; a page
     // that was not listening gets the same delivery from the ready signal it sends on mounting.
     flushPendingOpenVideo();
     return;
@@ -182,18 +210,25 @@ async function openVideoPicker() {
   setMode("editor");
 }
 
-/** Hands the held pick to the main window, once; a later ready signal finds nothing to send. */
+/** Hands the held delivery to the main window, once; a later ready signal finds nothing to send. */
 function flushPendingOpenVideo() {
   if (pendingOpenVideo === null || mainWindow === null) {
     return;
   }
-  const filePath = pendingOpenVideo;
+  const held = pendingOpenVideo;
   pendingOpenVideo = null;
-  sendOpenVideo(filePath);
+  sendOpenVideo(held);
 }
 
-function sendOpenVideo(filePath) {
-  mainWindow?.webContents.send(OPEN_VIDEO_CHANNEL, filePath);
+function sendOpenVideo(delivery) {
+  // The channel carries one of two shapes — a grant or the pre-fill path — and both are
+  // checked before they go down, so neither can be widened by accident.
+  const checked = validateOpenVideoDelivery(delivery);
+  if (!checked.ok) {
+    errorLog(`open video: a held delivery was refused (${checked.error})`);
+    return;
+  }
+  mainWindow?.webContents.send(OPEN_VIDEO_CHANNEL, checked.delivery);
 }
 
 async function showCodecSupport() {
@@ -312,6 +347,10 @@ async function startBackend() {
     log,
     resourcesDir: process.resourcesPath,
     projectRoot: __dirname,
+    // The per-launch native-grant key rides the spawn environment and nowhere else: the
+    // launcher pops it before anything the backend starts can inherit it, and the shell's
+    // own environment is left without it.
+    spawnEnv: { ...process.env, TVH_SHELL_GRANT_KEY: shellGrantKey },
   });
   backendHandle = handle;
   void handle.exited.then((outcome) => reportBackendStopped(outcome));

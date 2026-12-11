@@ -62,6 +62,19 @@ class GrantRequest(BaseModel):
     path: str
 
 
+class NativeGrantRequest(BaseModel):
+    """A native picker result the desktop shell asks to be granted directly.
+
+    The body shape is all this model owns: that the document carries a ``path`` string.
+    Everything else about the path — absolute, an existing regular file, one of the four
+    extensions the shell's picker offers — is the native-grant route's policy, answered
+    with the frozen ``invalid_path`` 422 that never echoes the path back, because a
+    rejection here is about the operator's file, not about a malformed document.
+    """
+
+    path: str
+
+
 class JobProgress(BaseModel):
     """What a job says about itself: a phase label and, optionally, a fraction.
 

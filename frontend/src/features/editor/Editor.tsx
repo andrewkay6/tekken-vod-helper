@@ -38,7 +38,7 @@ import {
 
 import { ApiClient, ApiError } from "../../api/client";
 import { ErrorNotice } from "../../ErrorNotice";
-import { onOpenVideo, openWindow } from "../../windows";
+import { onOpenVideo, openWindow, type OpenVideoGrant } from "../../windows";
 import { BoundaryReview } from "../detection/BoundaryReview";
 import { type DetectionApi, HttpDetectionApi, type JobError } from "../detection/api";
 import { Export, type ExportMode } from "../export/Export";
@@ -1151,26 +1151,99 @@ export function Editor({
   }, []);
 
   /**
-   * The shell's File → Open Video… hands a chosen path here.
+   * The media state a granted recording starts the screen's preparation from.
    *
-   * A project file opens through the project form and anything else through the video form. The
-   * pick is an absolute path, and the grant route names a shared folder plus a path *under* it —
-   * it refuses an absolute path outright — so what goes in the box is the picked file's name,
-   * which is the whole path when the file sits directly under a shared folder and the head start
-   * it is when it does not. The notice says what to do with it; the existing submit is the only
-   * thing that grants. With no shell there is no message, and the picker stays as it was.
+   * The prepare flow above is keyed off `media`, so adopting a grant here is what starts
+   * it: the playback state is cleared, the mapping is dropped, and the element that wraps
+   * the video is pointed at the new grant by the effect. Both the picker's submit and the
+   * shell's native grant arrive here, because both are the same fact: this recording is
+   * granted, and the screen should play it.
+   */
+  const adoptGrantedVideo = useCallback((granted: Grant) => {
+    setMedia(granted);
+    setPlaying(false);
+    setPlayhead(0);
+    setLength(0);
+    setPlayback(null);
+    setPlaybackError(null);
+    setPlaybackWaiting(false);
+    playbackRef.current = null;
+    mappingRef.current = null;
+    mappedRef.current?.setMapping(null);
+  }, []);
+
+  /**
+   * A native grant from the shell's picker, opened directly.
+   *
+   * The shell asked the backend to grant the exact path its own native picker chose, over
+   * the route only the shell may use, so there is no folder to confirm and nothing to
+   * type: a video grant becomes this screen's media — the prepare flow starts from it —
+   * and a project grant loads through the same route the project form's submit uses. A
+   * write in flight is not raced: the grant waits for the operator's next pick, exactly
+   * as the picker's own submit waits while a command runs.
+   */
+  const openGranted = useCallback(
+    async (grant: OpenVideoGrant) => {
+      if (busyRef.current) {
+        return;
+      }
+      if (grant.kind === "video") {
+        setActionError(null);
+        setNotice(null);
+        adoptGrantedVideo({
+          grant_id: grant.grant_id,
+          name: grant.name,
+          kind: "file",
+          size: null,
+        });
+        return;
+      }
+      busyRef.current = true;
+      setActionError(null);
+      setNotice(null);
+      try {
+        commit(await api.load(grant.grant_id));
+        setConflict(null);
+        setPrompt(false);
+        closePicker();
+      } catch (error) {
+        handleFailure(error);
+      } finally {
+        busyRef.current = false;
+      }
+    },
+    [adoptGrantedVideo, api, closePicker, commit, handleFailure],
+  );
+
+  /**
+   * The shell's File → Open Video… hands a delivery here.
+   *
+   * A native grant opens the file directly (see `openGranted` above). A path string is
+   * the fallback for when the grant could not be made: the pick pre-fills the form exactly
+   * as the name pre-fill flow has always done. A project file opens through the project
+   * form and anything else through the video form. The fallback pick is an absolute path,
+   * and the grant route names a shared folder plus a path *under* it — it refuses an
+   * absolute path outright — so what goes in the box is the picked file's name, which is
+   * the whole path when the file sits directly under a shared folder and the head start
+   * it is when it does not. The notice says what to do with it; the existing submit is the
+   * only thing that grants. With no shell there is no message, and the picker stays as it
+   * was.
    */
   useEffect(() => {
-    const stop = onOpenVideo((filePath) => {
-      const kind = filePath.toLowerCase().endsWith(".tvh.json") ? "project" : "video";
-      const name = filePath.split(/[\\/]/).pop() ?? filePath;
+    const stop = onOpenVideo((message) => {
+      if (typeof message !== "string") {
+        void openGranted(message);
+        return;
+      }
+      const kind = message.toLowerCase().endsWith(".tvh.json") ? "project" : "video";
+      const name = message.split(/[\\/]/).pop() ?? message;
       void openPicker(kind, name);
       setNotice(
         `The desktop picker chose ${name}. The app grants a file by a path under one of its shared folders, so check the folder and the name, then open it.`,
       );
     });
     return stop ?? undefined;
-  }, [openPicker]);
+  }, [openGranted, openPicker]);
 
   const submitPicker = useCallback(
     async (event: FormEvent) => {
@@ -1188,18 +1261,7 @@ export function Editor({
       try {
         const granted = await api.grant(rootId, path);
         if (kind === "video") {
-          setMedia(granted);
-          setPlaying(false);
-          setPlayhead(0);
-          setLength(0);
-          // The new recording has no preparation of its own yet: the effect below asks
-          // for one, and until it answers the video is pointed at nothing.
-          setPlayback(null);
-          setPlaybackError(null);
-          setPlaybackWaiting(false);
-          playbackRef.current = null;
-          mappingRef.current = null;
-          mappedRef.current?.setMapping(null);
+          adoptGrantedVideo(granted);
         } else if (kind === "project") {
           commit(await api.load(granted.grant_id));
           setConflict(null);
@@ -1217,7 +1279,7 @@ export function Editor({
         busyRef.current = false;
       }
     },
-    [api, closePicker, commit, handleFailure, path, rootId],
+    [adoptGrantedVideo, api, closePicker, commit, handleFailure, path, rootId],
   );
 
   const saveProject = useCallback(async () => {

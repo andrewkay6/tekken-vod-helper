@@ -22,6 +22,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App, type AppApiClient } from "../../App";
 import { ApiError, API_PREFIX, type Capabilities, type Health, type Session } from "../../api/client";
+import type { OpenVideoMessage } from "../../windows";
 import {
   type DetectionApi,
   type DetectionProposal,
@@ -1176,12 +1177,12 @@ describe("the shell's File → Open Video…", () => {
     delete window.tvhDesktop;
   });
 
-  /** A bridge that holds the Editor's listener, so a check can deliver a picked path. */
+  /** A bridge that holds the Editor's listener, so a check can deliver a pick's delivery. */
   function bridge() {
-    let deliver: ((filePath: string) => void) | undefined;
+    let deliver: ((message: OpenVideoMessage) => void) | undefined;
     window.tvhDesktop = {
       openWindow: vi.fn(),
-      onOpenVideo: vi.fn((callback: (filePath: string) => void) => {
+      onOpenVideo: vi.fn((callback: (message: OpenVideoMessage) => void) => {
         deliver = callback;
         return () => {
           deliver = undefined;
@@ -1189,9 +1190,9 @@ describe("the shell's File → Open Video…", () => {
       }),
     };
     return {
-      deliver: (filePath: string) => {
+      deliver: (message: OpenVideoMessage) => {
         act(() => {
-          deliver?.(filePath);
+          deliver?.(message);
         });
       },
     };
@@ -1238,6 +1239,56 @@ describe("the shell's File → Open Video…", () => {
     const picker = await screen.findByLabelText("Path to the project file");
     expect((picker as HTMLInputElement).value).toBe("project.tvh.json");
     expect(screen.getByRole("heading", { name: "Open a project", level: 4 })).toBeTruthy();
+  });
+
+  it("opens a video grant directly, without the form or a grant call", async () => {
+    const shell = bridge();
+    const server = new TestServer({ files: { "fightnight.mkv": "video" } });
+    // The native grant id is the backend's to mint; the model only knows the grants it
+    // issued itself, so the check seeds the one the shell's request earned.
+    server.grants.set("g-native", { path: "fightnight.mkv", name: "fightnight.mkv" });
+    const { video } = await ready(server);
+
+    shell.deliver({ kind: "video", grant_id: "g-native", name: "fightnight.mkv" });
+
+    // No form, no folder to confirm, no pre-fill notice: the grant is the open.
+    expect(screen.queryByLabelText("Path to the video file")).toBeNull();
+    expect(screen.queryByText(/The desktop picker chose/)).toBeNull();
+    // The prepare flow starts from the adopted media: the model is asked to prepare it...
+    await waitFor(() => expect(sent(server, "/playback/prepare")).toHaveLength(1));
+    expect(sent(server, "/playback/prepare")[0].body).toEqual({ grant_id: "g-native" });
+    // ...the video is pointed at the ready preparation's URL, and the browser's own grant
+    // route is never called: the shell already earned this grant.
+    const element = document.querySelector("video") as HTMLVideoElement;
+    expect(element).toBeTruthy();
+    await waitFor(() => expect(element.getAttribute("src")).toBe(`${API_PREFIX}/media/g-native`));
+    expect(sent(server, "/files/grants")).toHaveLength(0);
+    video.publish({ kind: "metadata", duration: 1000 });
+    expect(readout()).toBe("0:00:00.000 / 0:16:40.000");
+  });
+
+  it("loads a project grant directly, through the load route the form's submit uses", async () => {
+    const shell = bridge();
+    const server = new TestServer({
+      rows: [],
+      hasSourcePath: false,
+      files: { "project.tvh.json": "project" },
+    });
+    server.grants.set("g-native-proj", {
+      path: "project.tvh.json",
+      name: "project.tvh.json",
+    });
+    mountServer(server);
+    await screen.findByRole("table");
+
+    shell.deliver({ kind: "project", grant_id: "g-native-proj", name: "project.tvh.json" });
+
+    await waitFor(() => expect(sent(server, "/project/load")).toHaveLength(1));
+    expect(sent(server, "/project/load")[0].body).toEqual({ grant_id: "g-native-proj" });
+    // The loaded project is on screen, no form was opened, and no grant was re-earned.
+    expect(tableRows()).toHaveLength(3);
+    expect(screen.queryByLabelText("Path to the project file")).toBeNull();
+    expect(sent(server, "/files/grants")).toHaveLength(0);
   });
 
   it("stays exactly as it was when there is no shell to pick for it", async () => {

@@ -686,6 +686,18 @@ def test_the_only_routes_are_health_and_the_static_build(data_dir, static_dir):
     health_routes = [r for r in app.routes if r.path == "/api/v1/health"]
     assert len(health_routes) == 1
     assert set(health_routes[0].methods) <= {"GET", "HEAD"}
+    # The native-grant route (desktop shell packet) belongs to the keyless application
+    # above nowhere: it is registered only when a shell key is configured, and the same
+    # application built with one carries exactly one more path than the list above.
+    assert "/api/v1/files/native-grants" not in [route.path for route in app.routes]
+    keyed = create_app(
+        ServerSettings(
+            data_dir=data_dir, static_dir=static_dir, shell_grant_key="k" * 64
+        )
+    )
+    assert sorted(route.path for route in keyed.routes) == sorted(
+        [route.path for route in app.routes] + ["/api/v1/files/native-grants"]
+    )
 
 
 def test_no_feature_routes_or_docs_endpoints_are_registered(data_dir, static_dir):

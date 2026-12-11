@@ -14,9 +14,10 @@
     Technical Settings disclosure are one state, and only a boolean can be that state.
   - `setModeSize` carries one of the three mode keys, checked against the list the shell was
     given; anything else is refused before the window is resized.
-  - `openVideo` travels the other way (shell to page), and the path it carries is still checked
-    before it is sent: a bounded string, no NUL byte, and one of the extensions the picker
-    itself offered.
+  - `openVideo` travels the other way (shell to page), and what it carries is still checked
+    before it is sent: a native grant (`{kind, grant_id, name}`) when the backend granted
+    the picked path, or the picked path itself when it could not — a bounded string, no NUL
+    byte, and one of the extensions the picker itself offered.
 */
 
 const {
@@ -37,6 +38,10 @@ const MAX_NAME_LENGTH = 64;
 /** The longest path the shell will hand a page, and the extensions its picker offers. */
 const MAX_PATH_LENGTH = 4096;
 const OPEN_VIDEO_EXTENSIONS = ["mp4", "mkv", "mov", "tvh.json"];
+
+/** The bounds on a native grant the shell hands the page: an opaque id, and a display name. */
+const MAX_GRANT_ID_LENGTH = 128;
+const MAX_GRANT_NAME_LENGTH = 255;
 
 /**
  * The native dialog's filters: two named groups, because an OS file dialog matches a filter by
@@ -293,13 +298,57 @@ function validateOpenVideoPath(filePath, options = {}) {
 }
 
 /**
+ * What the open-video channel may hand the page: a native grant, or the pre-fill path.
+ *
+ * Since the native-grant packet the channel carries one of two shapes. The grant —
+ * `{kind, grant_id, name}` — is what a successful native grant delivers, and the page opens
+ * the file directly; `kind` is the shell's vocabulary (`video` or `project`), `grant_id` is
+ * the opaque id the backend minted, and `name` is the picked file's base name for display.
+ * The path string is the fallback the pre-fill flow has always delivered when the grant
+ * could not be made (backend not ready, 403, 422, network error), and it is checked by the
+ * same bounds as always. Anything else is refused before it reaches a window, so neither
+ * shape can be widened by accident.
+ */
+function validateOpenVideoDelivery(delivery) {
+  if (typeof delivery === "string") {
+    const checked = validateOpenVideoPath(delivery);
+    return checked.ok ? { ok: true, delivery } : checked;
+  }
+  if (delivery === null || typeof delivery !== "object" || Array.isArray(delivery)) {
+    return invalid("the open-video delivery must be a native grant or a picked path");
+  }
+  const { kind, grant_id, name } = delivery;
+  if (kind !== "video" && kind !== "project") {
+    return invalid("the open-video grant kind must be video or project");
+  }
+  if (
+    typeof grant_id !== "string" ||
+    grant_id === "" ||
+    grant_id.length > MAX_GRANT_ID_LENGTH
+  ) {
+    return invalid(
+      `the open-video grant id must be a string of 1 to ${MAX_GRANT_ID_LENGTH} characters`,
+    );
+  }
+  if (
+    typeof name !== "string" ||
+    name === "" ||
+    name.length > MAX_GRANT_NAME_LENGTH ||
+    name.includes("\x00")
+  ) {
+    return invalid("the open-video grant name must be a non-empty display name");
+  }
+  return { ok: true, delivery: { kind, grant_id, name } };
+}
+
+/**
  * The page's "I am listening now" signal, and nothing else may ride the open-video channel.
  *
- * A pick that lands while the main window is still moving to the Editor cannot be sent into a
- * page that has not mounted yet — the load event fires before React's screens subscribe — so the
- * shell holds it and delivers it when the page signals ready. This validation is what keeps the
- * channel one-directional: the shell's paths go down, the page's one signal comes up, and
- * anything else is refused.
+ * A delivery that lands while the main window is still moving to the Editor cannot be sent
+ * into a page that has not mounted yet — the load event fires before React's screens
+ * subscribe — so the shell holds it and delivers it when the page signals ready. This
+ * validation is what keeps the channel one-directional: the shell's deliveries go down, the
+ * page's one signal comes up, and anything else is refused.
  */
 function validateOpenVideoReady(payload) {
   if (payload !== OPEN_VIDEO_PAGE_READY_SIGNAL) {
@@ -340,6 +389,8 @@ function registerOpenVideoReadyIpc(options = {}) {
 }
 
 module.exports = {
+  MAX_GRANT_ID_LENGTH,
+  MAX_GRANT_NAME_LENGTH,
   MAX_PATH_LENGTH,
   MAX_QUERY_ENTRIES,
   MAX_QUERY_KEY_LENGTH,
@@ -352,6 +403,7 @@ module.exports = {
   registerOpenVideoReadyIpc,
   registerOpenWindowIpc,
   validateModeSize,
+  validateOpenVideoDelivery,
   validateOpenVideoPath,
   validateOpenVideoReady,
   validateOpenWindow,

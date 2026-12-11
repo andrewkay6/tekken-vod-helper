@@ -9574,3 +9574,125 @@ playback.ts (new), playback.test.ts (new), Editor.test.tsx} and this file.
 `__fixtures__/timeline-session.json` is byte-identical; every Python file, every `tests/`
 file, `frontend/package.json`, `frontend/package-lock.json`, `desktop/**` and every other
 feature are byte-identical.
+
+## Native grant — File → Open Video opens the picked file directly (2026-12-10)
+
+The "Shell bridge polish" entry above (2026-12-04) left the desktop picker as a pre-fill: the
+HTTP grant route names a shared folder plus a relative path, and `FileGrants.register_native`
+had no HTTP door at all, so a pick could only put the picked file's *name* into the Editor's
+form and let the operator confirm the folder. This packet builds the door that packet named:
+the shell's main process asks the backend to grant the exact path its own native picker chose,
+over a route only the shell can use, and hands the Editor a grant instead of a name to retype.
+Packets 23d (the bundled-python launch) and 13d (the Editor's prepare flow) are built on,
+untouched.
+
+The owner's decisions, fixed before the work and not revisited here:
+
+- **Key.** The main process generates a fresh key on every launch (`crypto.randomBytes(32)`,
+  hex) and passes it to the backend only through the spawn environment as
+  `TVH_SHELL_GRANT_KEY`. The launcher reads it, pops it from `os.environ` straight away — so
+  FFmpeg and every other child never inherit it — and hands it to `create_app` through a
+  `ServerSettings` `InitVar` seam, as 12b did for its seams. With no key configured the route
+  does not exist (404), which is the case for `tvh` in a browser and for headless `serve`.
+- **Route.** `POST /api/v1/files/native-grants`, body `{"path": "<absolute path>"}`,
+  authenticated by the `X-TVH-Shell-Key` header alone (constant-time compare,
+  `hmac.compare_digest`). It answers exactly what `POST /api/v1/files/grants` answers for a
+  grant — the same `Grant` model at 201. It refuses any request that carries an `Origin`
+  header (403): the shell's main process sends none, and every browser `fetch` does, so a page
+  cannot use the route even if it learned the key. The existing Host allowlist applies. Wrong
+  or missing key → 403 with no hint which; malformed body → 422; a path that is not absolute,
+  not an existing regular file, or not one of `.mp4`/`.mkv`/`.mov`/`.tvh.json`
+  (case-insensitive, `.tvh.json` as a whole suffix) → 422 `invalid_path`, with no echo of the
+  path in any answer or log line. The grant goes through `FileGrants.register_native`;
+  `services/files.py` is untouched.
+- **Renderer never sees the key or the path.** The key and header name appear only in the
+  backend and the shell's main-process code. The open-video message changes from a path string
+  to `{kind: "video" | "project", grant_id, name}` (name = the file's base name, for display),
+  validated in `desktop/src/ipc.js` and typed in `frontend/src/windows.ts`.
+
+What was built:
+
+1. **Server.** `tekken_vod_helper/server/native_grant_routes.py` (new): the route, its three
+   checks in order (loopback host, no `Origin`, then the key), the body read behind the checks
+   so a refused caller never trades a malformed document for a 422, the path policy as the
+   frozen `invalid_path`, and the key living in the route's own closure — not on `app.state`,
+   not in a response, not in a log line. `schemas.py` gained `NativeGrantRequest` (the body
+   shape only; the path policy is the route's). `app.py` registers the route only when
+   `settings.shell_grant_key` is non-empty; the seam is documented as the one `ServerSettings`
+   seam that carries a credential, in the same way the bootstrap token does. A blank key is no
+   key: the route stays absent rather than answering to a blank.
+2. **Launcher.** `launcher.py` reads and pops `TVH_SHELL_GRANT_KEY` (`_pop_shell_grant_key`)
+   and passes it through the new seam; nothing else about the launcher changed. The pop happens
+   in `_build_app`, before the application is built and before anything this process could
+   start.
+3. **Shell.** `main.js` generates the key once per launch and adds it to the backend's spawn
+   environment through a new `spawnEnv` option on `startBackend` (packet 23d's manifest launch,
+   args and `windowsHide` untouched; the default spawn still inherits the shell's environment
+   exactly as it did). `desktop/src/native-grant.js` (new) is the one HTTP call: an injectable
+   `fetch`, the key header, no `Origin`, a fixed-timeout guard, and a delivery result that on
+   success is `{kind, grant_id, name}` and on any failure is a fixed reason that names neither
+   the path nor the key plus the picked path back as the fallback. `openVideoPicker` awaits it,
+   holds the grant (or today's pre-fill), logs a failure's reason to the error log, and delivers
+   through the existing ready-signal flow unchanged; `sendOpenVideo` now validates both shapes
+   (`validateOpenVideoDelivery` in `ipc.js`) before they go down the channel.
+4. **Editor.** `windows.ts` types the message (`OpenVideoGrant | string`); `Editor.tsx` opens a
+   grant directly — a video grant becomes the media through the same `adoptGrantedVideo` the
+   picker's submit uses, so 13d's prepare flow starts from it, and a project grant loads through
+   the existing `api.load(grant_id)` — and keeps the name pre-fill for the fallback string
+   message. No new eyebrow labels or static subtitles.
+5. **Tests.** `tests/server/test_native_grant_routes.py` (new, 25 checks, none skipped): the
+   route absent with no key and with a blank one; 403 for a missing key, a wrong key (the two
+   refusals are the same answer down to the text), any `Origin` header even with the right key,
+   and a foreign host; the key header alone as the whole auth; 201 for each allowed suffix
+   case-insensitively and for a project file, then the same grant read and media routes; 422 for
+   a relative path, a directory, a missing file, a disallowed suffix, a plain `.json`, and a
+   malformed body; no path echoed in any error body or captured log line; a 405 for a GET; and
+   three launcher checks — the key is popped and the route serves for that run, no key means no
+   route, a blank key is popped and serves no route. The two route inventories gained lines
+   only: the keyless application carries no native-grant path, and the keyed one carries
+   exactly one more. Desktop: `test/native-grant.test.js` (new, 6 checks) plus additive checks
+   in `ipc.test.js` and `backend.test.js`; every existing title kept, nothing skipped.
+   Frontend: two new Editor checks (a video grant opens directly and prepares; a project grant
+   loads) over the widened bridge fake; the fallback pre-fill checks keep their titles and pass
+   unchanged, because a string message is still the fallback's shape.
+6. **Docs.** `desktop/README.md` describes the flow and the key's lifetime; this entry.
+
+Contract gaps and interpretations (reported, not silently designed):
+
+- The 403 for a wrong or missing key carries the code `shell_key_denied` — a name this packet
+  chose; the owner's decision fixed the behaviour (403, no hint which) but not the code's name.
+  The `Origin` refusal reuses packet 03's `forbidden_origin`.
+- "No key configured" is read as `None` or a blank value; the launcher normalises a blank to
+  `None` and `create_app` treats a blank as absent, so both layers fail closed the same way.
+- `test_access.py`'s module docstring still says "no native-grant route" — true of the keyless
+  application the docstring describes, and the file may only gain lines, so it was left alone;
+  the added inventory lines say the keyed case out loud.
+- The grant message's `name` is the picked file's base name as the shell knows it, not the
+  backend's symlink-resolved `name`: it is what the operator picked, and the fallback's
+  pre-fill derives its name the same way.
+
+Targeted/affected checks and results:
+
+- `tests/server/test_native_grant_routes.py` -> 25 passed, 0 skipped.
+- `tests/server/test_boot.py tests/server/test_access.py tests/distribution/test_launcher.py
+  tests/server/test_native_grant_routes.py` -> 525 passed.
+- The broad Python suite as the owner check runs it
+  (`TVH_FRONTEND_DIST=frontend/dist TVH_REQUIRE_FRONTEND_BUILD=1`, services + runtime + server +
+  headless imports + launcher) -> 2514 passed, 1 skipped — the skip is the pre-existing
+  `test_processes.py` "Windows job objects" platform skip, on Linux; 0 failed.
+- Desktop: `node --test test/*.test.js` -> 130 passed, 0 failed, 0 skipped, 0 todo, 0 cancelled.
+- Frontend (offline, via `frontend/.offline-npm/run.py`): `ci` -> 116 packages; `run test` ->
+  463 passed across 14 files (2 new Editor checks); `run typecheck` -> clean; `run build` ->
+  clean, `frontend/dist/build.json` carrying `build_id` `web-2ef458024b0e`.
+
+How to run:
+  `python3 -c "import hashlib;from pathlib import Path;p=Path('_sandbox_checks/fullstack_native_grant_check.py');b=p.read_bytes();assert hashlib.sha256(b).hexdigest()=='577139140b1fbd1977d439df093ba7e0aea7a25d325015dbd893e81f73fa009e';exec(compile(b,str(p),'exec'))"`
+  from the repository root. No network, no FFmpeg, no credentials.
+
+Scope: server `{native_grant_routes.py (new), app.py, schemas.py}`, `launcher.py`,
+`tests/server/test_native_grant_routes.py` (new) plus additive inventory lines in `test_boot.py`
+and `test_access.py`; `desktop/{main.js, src/native-grant.js (new), src/backend.js, src/ipc.js,
+src/channels.js, test/native-grant.test.js (new), test/ipc.test.js, test/backend.test.js,
+README.md}`; `frontend/src/windows.ts`, `frontend/src/features/editor/{Editor.tsx,
+Editor.test.tsx}`; and this file. `services/files.py`, `desktop/package.json`,
+`frontend/package*.json`, `desktop/preload.js` and every other feature are byte-identical.

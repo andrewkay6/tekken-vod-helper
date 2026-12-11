@@ -281,6 +281,7 @@ function startBackend(options = {}) {
     platform = process.platform,
     timeoutMs = READY_TIMEOUT_MS,
     backendArgs = BACKEND_ARGS,
+    spawnEnv = null,
     ...stop
   } = options;
 
@@ -309,6 +310,10 @@ function startBackend(options = {}) {
     windowsHide: true,
     // Own process group, so stopping takes the tree with it. Windows has no groups.
     detached: !isWindows(platform),
+    // Only when the caller has one: the native-grant packet's per-launch key rides the
+    // spawn environment this way, and the default spawn inherits the shell's own
+    // environment exactly as it always did.
+    ...(spawnEnv === null ? {} : { env: spawnEnv }),
   });
 
   const stopHandle = () => stopBackend(child, { ...stop, platform });
