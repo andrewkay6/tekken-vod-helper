@@ -189,6 +189,7 @@ export function Live({ api }: LiveProps) {
   // state below is all there is to it; in the shell it is half of one state the View menu's
   // "Show Advanced Data" checkbox shares, which is what the sync below keeps in step.
   const [technical, setTechnical] = useState(false);
+  const [manualEdit, setManualEdit] = useState(false);
   /** The last value the shell and this page agreed on, so neither echoes the other's change. */
   const technicalSyncRef = useRef(false);
 
@@ -502,28 +503,7 @@ export function Live({ api }: LiveProps) {
     setNotice("The overlay listener is stopped.");
   }, [api, run]);
 
-  /** Publishes the draft: the one click in this window that writes the browser source. */
-  const publish = useCallback(async () => {
-    if (autoTimerRef.current !== null) {
-      clearTimeout(autoTimerRef.current);
-      autoTimerRef.current = null;
-    }
-    const held = boardRef.current;
-    const form = draftRef.current;
-    if (held === null || form === null) {
-      return;
-    }
-    const applied = await run((revision) =>
-      api.applyOverlay(snapshotRequest(held, form, revision)),
-    );
-    if (applied === null) {
-      return;
-    }
-    commitApplied(applied);
-    setNotice("The scoreboard was published.");
-  }, [api, commitApplied, run]);
-
-  /** Trades the two sides, characters included, as the route answers it. */
+  /** Trades the two sides as the route answers it. */
   const swapPlayers = useCallback(async () => {
     flushAutoPublish();
     const form = draftRef.current;
@@ -550,32 +530,6 @@ export function Live({ api }: LiveProps) {
     commitApplied(applied);
     setNotice("Both scores were reset to zero.");
   }, [api, commitApplied, flushAutoPublish, run]);
-
-  /**
-   * Captures the published scoreboard as a match row.
-   *
-   * The service reads `state.overlay`, so an unpublished edit in this form is not what the row
-   * holds; the notice says whose clock timed the capture and what OBS said, because an unexpected
-   * start time is otherwise unreadable.
-   */
-  const captureMatch = useCallback(async () => {
-    flushAutoPublish();
-    const form = draftRef.current;
-    const answer = await run((revision) =>
-      api.captureMatch({
-        expected_revision: revision,
-        character1: form?.character1 ?? "",
-        character2: form?.character2 ?? "",
-      }),
-    );
-    if (answer === null) {
-      return;
-    }
-    commitRevision(answer.revision);
-    setNotice(
-      `Captured ${answer.match.player1} vs ${answer.match.player2} from the ${answer.source} clock. ${answer.obs_message}`,
-    );
-  }, [api, commitRevision, flushAutoPublish, run]);
 
   /** Open Bracket Picker…: the shell's second window, or a browser window shaped like it. */
   const openBracketPicker = useCallback(() => {
@@ -777,19 +731,29 @@ export function Live({ api }: LiveProps) {
 
   return (
     <div className="live">
-      <div className="live__status">
-        <p className="status">
-          <span className={running ? "dot" : "dot off"} />
-          {running ? `Overlay live on :${shown.status.port}` : "Overlay listener stopped"}
-        </p>
-        <p className="status">
-          <span className={obsCheck?.connected ? "dot" : "dot off"} />
-          {obsCheck === null
-            ? "OBS not checked"
-            : obsCheck.connected
-              ? "OBS connected"
-              : "OBS not connected"}
-        </p>
+      <div className="live__top">
+        <div className="live__status">
+          <p className="live__pill status">
+            <span className={running ? "dot" : "dot off"} />
+            {running ? `Overlay live on :${shown.status.port}` : "Overlay listener stopped"}
+          </p>
+          <p className="live__pill status">
+            <span className={obsCheck?.connected ? "dot" : "dot off"} />
+            {obsCheck === null
+              ? "OBS not checked"
+              : obsCheck.connected
+                ? "OBS connected"
+                : "OBS not connected"}
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn primary live__picker-cta"
+          onClick={openBracketPicker}
+          disabled={busy}
+        >
+          Open Bracket Picker…
+        </button>
       </div>
 
       {actionError !== null || conflict || notice !== null ? (
@@ -826,63 +790,48 @@ export function Live({ api }: LiveProps) {
           <code className="live__code">{shown.status.error}</code>
         </p>
       ) : null}
-      <section className="card live__board" aria-labelledby={scoreboardHeading}>
-        <h2 className="card__heading" id={scoreboardHeading}>
+
+      <div className="live__preview" aria-hidden="true">
+        <div className="live__preview-bar">
+          <div className="live__preview-side live__preview-side--p1">
+            <span className="live__preview-name">{form.p1name || "Player 1"}</span>
+            <span className="live__preview-score">{form.p1score || "0"}</span>
+          </div>
+          <span className="live__preview-round">{form.subtitle || "Match"}</span>
+          <div className="live__preview-side live__preview-side--p2">
+            <span className="live__preview-name">{form.p2name || "Player 2"}</span>
+            <span className="live__preview-score">{form.p2score || "0"}</span>
+          </div>
+        </div>
+        {form.description ? <div className="live__preview-event">{form.description}</div> : null}
+      </div>
+
+      <section className="live__board" aria-labelledby={scoreboardHeading}>
+        <h2 className="live__sr-heading" id={scoreboardHeading}>
           Scoreboard
         </h2>
-        <div className="row">
-          <label className="l live__label" htmlFor={`${fieldIds}-description`}>
-            Event
-          </label>
-          <input
-            id={`${fieldIds}-description`}
-            className="input grow"
-            type="text"
-            value={form.description}
-            onChange={editField("description")}
-            disabled={busy}
-          />
-        </div>
-        <div className="row">
-          <label className="l live__label" htmlFor={`${fieldIds}-round`}>
-            Round
-          </label>
-          <input
-            id={`${fieldIds}-round`}
-            className="input grow"
-            type="text"
-            value={form.subtitle}
-            onChange={editField("subtitle")}
-            disabled={busy}
-          />
-        </div>
-        {(["1", "2"] as const).map((side) => (
-          <div className="row" key={side}>
-            <label className="l live__label" htmlFor={`${fieldIds}-p${side}name`}>
-              {`P${side}`}
+
+        <div className="live__versus">
+          <div className="live__player live__player--p1">
+            <label className="live__side-label live__side-label--p1" htmlFor={`${fieldIds}-p1name`}>
+              P1
             </label>
             <input
-              id={`${fieldIds}-p${side}name`}
-              className="input grow"
+              id={`${fieldIds}-p1name`}
+              className={manualEdit ? "live__inline-name live__inline-name--editable" : "live__inline-name"}
               type="text"
-              value={side === "1" ? form.p1name : form.p2name}
-              onChange={editField(side === "1" ? "p1name" : "p2name")}
+              value={form.p1name}
+              onChange={editField("p1name")}
+              placeholder="Player 1"
+              readOnly={!manualEdit}
               disabled={busy}
             />
-            <input
-              className="input live__character"
-              type="text"
-              aria-label={`P${side} character`}
-              value={side === "1" ? form.character1 : form.character2}
-              onChange={editField(side === "1" ? "character1" : "character2")}
-              disabled={busy}
-            />
-            <span className="live__score">
+            <div className="live__score">
               <button
                 type="button"
                 className="live__step"
-                aria-label={`Decrease P${side} score`}
-                onClick={() => stepScore(side === "1" ? "p1score" : "p2score", -1)}
+                aria-label="Decrease P1 score"
+                onClick={() => stepScore("p1score", -1)}
                 disabled={busy}
               >
                 −
@@ -891,43 +840,113 @@ export function Live({ api }: LiveProps) {
                 className="live__score-value mono"
                 type="text"
                 inputMode="numeric"
-                aria-label={`P${side} score`}
-                value={side === "1" ? form.p1score : form.p2score}
-                onChange={editField(side === "1" ? "p1score" : "p2score")}
+                aria-label="P1 score"
+                value={form.p1score}
+                onChange={editField("p1score")}
                 disabled={busy}
               />
               <button
                 type="button"
-                className="live__step"
-                aria-label={`Increase P${side} score`}
-                onClick={() => stepScore(side === "1" ? "p1score" : "p2score", 1)}
+                className="live__step live__step--plus"
+                aria-label="Increase P1 score"
+                onClick={() => stepScore("p1score", 1)}
                 disabled={busy}
               >
                 +
               </button>
-            </span>
+            </div>
           </div>
-        ))}
-        <div className="row live__actions">
-          <button
-            type="button"
-            className="btn primary"
-            onClick={() => void publish()}
-            disabled={busy}
-          >
-            Apply &amp; Publish
-          </button>
-          <button type="button" className="btn" onClick={() => void swapPlayers()} disabled={busy}>
-            ⇄ Swap Players
-          </button>
-          <button type="button" className="btn" onClick={() => void resetScores()} disabled={busy}>
+
+          <div className="live__swap-col">
+            <button
+              type="button"
+              className="live__swap-btn"
+              onClick={() => void swapPlayers()}
+              disabled={busy}
+              title="Swap Players"
+              aria-label="⇄ Swap Players"
+            >
+              ⇄
+            </button>
+          </div>
+
+          <div className="live__player live__player--p2">
+            <label className="live__side-label live__side-label--p2" htmlFor={`${fieldIds}-p2name`}>
+              P2
+            </label>
+            <input
+              id={`${fieldIds}-p2name`}
+              className={manualEdit ? "live__inline-name live__inline-name--editable" : "live__inline-name"}
+              type="text"
+              value={form.p2name}
+              onChange={editField("p2name")}
+              placeholder="Player 2"
+              readOnly={!manualEdit}
+              disabled={busy}
+            />
+            <div className="live__score">
+              <button
+                type="button"
+                className="live__step"
+                aria-label="Decrease P2 score"
+                onClick={() => stepScore("p2score", -1)}
+                disabled={busy}
+              >
+                −
+              </button>
+              <input
+                className="live__score-value mono"
+                type="text"
+                inputMode="numeric"
+                aria-label="P2 score"
+                value={form.p2score}
+                onChange={editField("p2score")}
+                disabled={busy}
+              />
+              <button
+                type="button"
+                className="live__step live__step--plus"
+                aria-label="Increase P2 score"
+                onClick={() => stepScore("p2score", 1)}
+                disabled={busy}
+              >
+                +
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="live__meta-bar">
+          <div className="live__meta-field">
+            <label className="l" htmlFor={`${fieldIds}-description`}>
+              Event
+            </label>
+            <input
+              id={`${fieldIds}-description`}
+              className={manualEdit ? "live__inline-meta live__inline-meta--editable" : "live__inline-meta"}
+              type="text"
+              value={form.description}
+              onChange={editField("description")}
+              readOnly={!manualEdit}
+              disabled={busy}
+            />
+          </div>
+          <div className="live__meta-field">
+            <label className="l" htmlFor={`${fieldIds}-round`}>
+              Round
+            </label>
+            <input
+              id={`${fieldIds}-round`}
+              className={manualEdit ? "live__inline-meta live__inline-meta--editable" : "live__inline-meta"}
+              type="text"
+              value={form.subtitle}
+              onChange={editField("subtitle")}
+              readOnly={!manualEdit}
+              disabled={busy}
+            />
+          </div>
+          <button type="button" className="btn live__reset-btn" onClick={() => void resetScores()} disabled={busy}>
             Reset Scores
-          </button>
-          <button type="button" className="btn" onClick={() => void captureMatch()} disabled={busy}>
-            Capture Match
-          </button>
-          <button type="button" className="btn" onClick={openBracketPicker} disabled={busy}>
-            Open Bracket Picker…
           </button>
         </div>
       </section>
@@ -938,6 +957,17 @@ export function Live({ api }: LiveProps) {
         onToggle={handleTechnicalToggle}
       >
         <summary className="live__technical-summary">Technical Settings</summary>
+        <section className="card live__manual-card">
+          <label className="live__toggle-row" htmlFor={`${fieldIds}-manual-edit`}>
+            <input
+              id={`${fieldIds}-manual-edit`}
+              type="checkbox"
+              checked={manualEdit}
+              onChange={(event) => setManualEdit(event.target.checked)}
+            />
+            <span>Allow manual player, event, and round edits</span>
+          </label>
+        </section>
         <section className="card live__listener" aria-labelledby={listenerHeading}>
           <h2 className="card__heading" id={listenerHeading}>
             Overlay listener
@@ -1081,8 +1111,7 @@ function NoProjectCard({ onRetry }: { onRetry: () => void }) {
   return (
     <div className="card live__no-project" role="alert">
       <p>
-        Overlay Control writes into a project, and this session has none saved to a file yet. Open
-        or save one in the VOD Editor, then reload this screen.
+        Overlay Control could not initialize its session state. Reload to try again.
       </p>
       <div className="row">
         <button type="button" className="btn" onClick={onRetry}>

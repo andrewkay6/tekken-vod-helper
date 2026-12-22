@@ -49,7 +49,7 @@ function manager(options = {}) {
 
 test("the shell's window table agrees with the frontend's", () => {
   const frontend = frontendWindows();
-  assert.ok(frontend.length >= 6, `the frontend table was parsed as ${frontend.length} windows`);
+  assert.ok(frontend.length >= 2, `the frontend table was parsed as ${frontend.length} windows`);
   assert.deepEqual(
     SECONDARY_WINDOWS.map((entry) => entry.name),
     frontend.map((entry) => entry.name)
@@ -71,7 +71,7 @@ test("every shell window is the frontend's route under the frontend's prefix", (
 test("a parity check that can fail: a table with one different size is a different table", () => {
   const drift = fs.readFileSync(path.join(__dirname, "fixtures", "windows-drift.ts"), "utf8");
   const parsed = parseWindowTable(drift);
-  assert.equal(parsed.length, SECONDARY_WINDOWS.length + 1);
+  assert.notEqual(parsed.length, SECONDARY_WINDOWS.length);
   assert.notDeepEqual(
     parsed.map((entry) => [entry.title, entry.width, entry.height]),
     SECONDARY_WINDOWS.map((entry) => [entry.title, entry.width, entry.height])
@@ -84,10 +84,8 @@ test("the window table file the parity check reads is the frontend's", () => {
 
 test("the main window's mode sizes are the frontend's, to the pixel", () => {
   assert.deepEqual(MAIN_MODE_SIZES, frontendModeSizes());
-  assert.deepEqual(Object.keys(MAIN_MODE_SIZES).sort(), ["editor", "live", "upload"]);
+  assert.deepEqual(Object.keys(MAIN_MODE_SIZES).sort(), ["live"]);
   assert.deepEqual(MAIN_MODE_SIZES.live, { width: 920, height: 800 });
-  assert.deepEqual(MAIN_MODE_SIZES.editor, { width: 1280, height: 820 });
-  assert.deepEqual(MAIN_MODE_SIZES.upload, { width: 1080, height: 740 });
 });
 
 test("a mode finds its size, and nothing else does", () => {
@@ -134,19 +132,19 @@ test("a maximized or full screen window keeps its geometry until the window mana
   const full = new FakeWindow({});
   full.fullScreen = true;
 
-  assert.equal(resizeToModeSize(maximized, "editor").ok, false);
+  assert.equal(resizeToModeSize(maximized, "live").ok, false);
   assert.equal(resizeToModeSize(full, "live").ok, false);
   assert.deepEqual(maximized.resizeCalls, []);
   assert.deepEqual(full.resizeCalls, []);
 
   // And once the window is back to a size it owns, the mode's size applies again.
   maximized.maximized = false;
-  assert.deepEqual(resizeToModeSize(maximized, "editor"), {
+  assert.deepEqual(resizeToModeSize(maximized, "live"), {
     ok: true,
-    width: MAIN_MODE_SIZES.editor.width,
-    height: MAIN_MODE_SIZES.editor.height,
+    width: MAIN_MODE_SIZES.live.width,
+    height: MAIN_MODE_SIZES.live.height,
   });
-  assert.deepEqual(maximized.resizeCalls, [[MAIN_MODE_SIZES.editor.width, MAIN_MODE_SIZES.editor.height]]);
+  assert.deepEqual(maximized.resizeCalls, [[MAIN_MODE_SIZES.live.width, MAIN_MODE_SIZES.live.height]]);
 });
 
 test("one name finds one entry, and an unknown name finds nothing", () => {
@@ -157,9 +155,9 @@ test("one name finds one entry, and an unknown name finds nothing", () => {
 });
 
 test("a window route is read off an address, with or without a trailing slash", () => {
-  assert.equal(windowForPath("/window/match-json").name, "match-json");
-  assert.equal(windowForPath("/window/match-json/").name, "match-json");
-  assert.equal(windowForPath("/editor"), undefined);
+  assert.equal(windowForPath("/window/settings").name, "settings");
+  assert.equal(windowForPath("/window/settings/").name, "settings");
+  assert.equal(windowForPath("/live"), undefined);
   assert.equal(windowForPath("/window/nowhere"), undefined);
   assert.equal(windowForPath(""), undefined);
 });
@@ -209,9 +207,9 @@ test("a name that is already open is focused instead of opened twice", () => {
 test("a different window name is a different window", () => {
   const { instance, createWindow } = manager();
   instance.open("settings");
-  instance.open("match-json");
+  instance.open("bracket-picker");
   assert.equal(createWindow.created.length, 2);
-  assert.deepEqual(instance.names().filter((name) => instance.isOpen(name)).sort(), ["match-json", "settings"]);
+  assert.deepEqual(instance.names().filter((name) => instance.isOpen(name)).sort(), ["bracket-picker", "settings"]);
 });
 
 test("a name the table does not know opens nothing", () => {
@@ -226,11 +224,11 @@ test("a name the table does not know opens nothing", () => {
 
 test("a closed window is not focused, it is opened again", () => {
   const { instance, createWindow } = manager();
-  const first = instance.open("recover-project");
+  const first = instance.open("bracket-picker");
   first.window.close();
-  assert.equal(instance.isOpen("recover-project"), false);
+  assert.equal(instance.isOpen("bracket-picker"), false);
 
-  const second = instance.open("recover-project");
+  const second = instance.open("bracket-picker");
   assert.equal(second.created, true);
   assert.equal(createWindow.created.length, 2);
 });
@@ -264,12 +262,12 @@ test("the page does not get to rename the window", () => {
 });
 
 test("a query rides on the window's route with its keys in order", () => {
-  const entry = windowEntry("match-json");
+  const entry = windowEntry("bracket-picker");
   assert.equal(
     windowUrl(entry, { match: "m_0004", tab: "review" }, "http://127.0.0.1:4317/"),
-    "http://127.0.0.1:4317/window/match-json?match=m_0004&tab=review"
+    "http://127.0.0.1:4317/window/bracket-picker?match=m_0004&tab=review"
   );
-  assert.equal(windowUrl(entry, null, () => "http://127.0.0.1:4317"), "http://127.0.0.1:4317/window/match-json");
+  assert.equal(windowUrl(entry, null, () => "http://127.0.0.1:4317"), "http://127.0.0.1:4317/window/bracket-picker");
   assert.equal(
     windowUrl(windowEntry("settings"), { section: "youtube&obs" }, "http://127.0.0.1:4317"),
     "http://127.0.0.1:4317/window/settings?section=youtube%26obs"
@@ -279,9 +277,9 @@ test("a query rides on the window's route with its keys in order", () => {
 test("closing every dialog leaves none open", () => {
   const { instance } = manager();
   instance.open("settings");
-  instance.open("match-json");
+  instance.open("bracket-picker");
   const closed = instance.closeAll();
-  assert.deepEqual(closed.sort(), ["match-json", "settings"]);
+  assert.deepEqual(closed.sort(), ["bracket-picker", "settings"]);
   assert.equal(instance.isOpen("settings"), false);
   assert.equal(instance.closeAll().length, 0);
 });

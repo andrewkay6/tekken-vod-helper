@@ -79,9 +79,9 @@ test("a file or script address is cancelled without opening anything", () => {
 
 test("window.open at a table route opens that table window, never a free one", () => {
   const { guard, opened } = harness();
-  const result = guard.onWindowOpen({ url: `${BASE}/window/match-json?match=m_0004` });
+  const result = guard.onWindowOpen({ url: `${BASE}/window/bracket-picker?match=m_0004` });
   assert.deepEqual(result, { action: "deny" });
-  assert.deepEqual(opened, [["match-json", { match: "m_0004" }]]);
+  assert.deepEqual(opened, [["bracket-picker", { match: "m_0004" }]]);
 });
 
 test("window.open at an unknown route is denied without opening", () => {

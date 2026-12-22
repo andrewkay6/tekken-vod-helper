@@ -1373,11 +1373,11 @@ def test_the_release_workflow_carries_the_desktop_jobs() -> None:
         for step in _steps_of(jobs["build"])
     )
 
-    # smoke: three operating systems installing the wheel with uv.
+    # smoke: Linux and Windows installing the wheel with uv.
     smoke = jobs["smoke"]
     assert smoke["needs"] == "build" or smoke["needs"] == ["build"]
     oses = smoke["strategy"]["matrix"]["os"]
-    assert oses == ["ubuntu-latest", "macos-latest", "windows-latest"]
+    assert oses == ["ubuntu-latest", "windows-latest"]
     smoke_runs = "\n".join(step.get("run", "") for step in _steps_of(smoke))
     for needed in ("uv tool install", "tvh --version", "api/v1/health", "build_id"):
         assert needed in smoke_runs, needed
@@ -1458,15 +1458,14 @@ def test_the_release_workflow_carries_the_desktop_jobs() -> None:
     assert "AppImage" in text
     assert "nsis" in text
 
-    # release: tags only, the only writer, attaching the wheel. The desktop artifacts
-    # are portable now but do not join it until the owner's first real CI run proves
-    # the installers (packet 23d keeps the release job untouched).
+    # release: tags only, the only writer, attaching the wheel and both portable desktop artifacts.
     release = jobs["release"]
     assert "refs/tags/" in release["if"]
     release_needs = release["needs"]
     assert set(release_needs if isinstance(release_needs, list) else [release_needs]) == {
         "build",
         "smoke",
+        "desktop-build",
     }
     assert release["permissions"] == {"contents": "write"}
     assert release["env"]["GH_REPO"] == "${{ github.repository }}"
@@ -1474,12 +1473,11 @@ def test_the_release_workflow_carries_the_desktop_jobs() -> None:
     release_runs = "\n".join(step.get("run", "") for step in release_steps)
     assert "gh release create" in release_runs
     assert "dist/*.whl" in release_runs
-    assert "find desktop-dist" not in release_runs
+    assert "desktop-dist/linux/*" in release_runs
+    assert "desktop-dist/windows/*" in release_runs
     downloads = [step for step in release_steps if step.get("uses", "").startswith("actions/download-artifact")]
-    assert any(step.get("with", {}).get("name") == "wheel" for step in downloads)
-    assert not any(
-        "tvh-desktop" in str(step.get("with", {})) for step in downloads
-    ), "the desktop artifacts are not attached to tagged releases yet"
+    download_names = {step.get("with", {}).get("name") for step in downloads}
+    assert download_names == {"wheel", "tvh-desktop-linux", "tvh-desktop-windows"}
 
     # Token hygiene (round 3): gh does not pick the run token up on its own — it
     # reads GH_TOKEN from the environment — so the release job sets it from
