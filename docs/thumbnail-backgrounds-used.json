@@ -57,6 +57,18 @@
       "file": "build/work/bb11/owner-reviewed-20261120/bb11-thumbnail-background.jpg",
       "picked": "2026-11-20",
       "picked_via": "thumbnail_chooser web page"
+    },
+    {
+      "event": "Basement Brawl #12",
+      "stage": "",
+      "reference": "docs/thumbnail-backgrounds/basement-brawl--12.jpg",
+      "source": "https://w.wallhaven.cc/full/5y/wallhaven-5ym2z3.jpg",
+      "page": "https://wallhaven.cc/w/5ym2z3",
+      "resolution": "1920x1080",
+      "sha256": "c22b97d8d3260ff918e253c2b6a9d0e588e7d047d56b52e56c89234d68b0dea1",
+      "file": "/srv/projects/tekken-vod-helper/build/work/2026-12-03-basement-brawl-12-cafe-edition/web-review-20261204/bb12-thumbnail-background.jpg",
+      "picked": "2026-12-04",
+      "picked_via": "thumbnail_chooser web page"
     }
   ]
 }

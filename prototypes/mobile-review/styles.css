@@ -401,3 +401,29 @@ textarea {
 
 .q-spots { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
 .q-spots-label { font-size: 13px; opacity: .8; margin-right: 4px; }
+
+.q-games { display: flex; flex-direction: column; gap: 6px; }
+.q-game { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.q-game .mono { min-width: 9.5em; }
+.q-win[aria-pressed="true"] { background: var(--accent); color: #06201d; border-color: transparent; }
+
+.q-bsuggest { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
+.q-bhead { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: none; padding: 0; color: var(--ink);
+  font: inherit; font-weight: 600; text-align: left; margin-bottom: 8px; }
+.q-bsum { flex: 1; font-weight: 400; color: var(--ink-2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+.q-chev { transition: transform .15s; color: var(--ink-2); }
+.q-bfield.collapsed .q-bbody { display: none; }
+.q-bfield.collapsed .q-bhead { margin-bottom: 0; }
+.q-bfield.collapsed .q-chev { transform: rotate(-90deg); }
+.bset { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; width: 100%; text-align: left;
+  padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; font-size: 14px; }
+.bset-names { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.bset i { color: var(--ink-2); font-style: normal; }
+.bset-meta { flex: 0 0 auto; font-size: 12px; color: var(--ink-2); }
+.bset.current { border-color: var(--accent); }
+.bset[data-used] { opacity: 0.45; }
+.bpick { margin-top: 8px; max-height: 45vh; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+  border-top: 1px solid var(--line); padding-top: 8px; }
+.bpick[hidden] { display: none; }
+.bpick-list { display: flex; flex-direction: column; gap: 4px; }
+.bpick-list h4 { margin: 8px 0 0; font-size: 12px; color: var(--ink-2); font-weight: 600; }

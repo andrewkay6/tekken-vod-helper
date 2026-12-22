@@ -91,7 +91,10 @@ def remote_exists(rel: str) -> bool:
 def mkdirs(rel_dir: PurePosixPath) -> None:
     parts = rel_dir.parts
     # "-" prefix: ignore "already exists".
-    sftp([f"-mkdir {q(str(PurePosixPath(*parts[:i])))}" for i in range(2, len(parts) + 1)], 60)
+    # Group-writable (staff), so the Mac render worker (ak-llm) can write renders next to the recordings.
+    # "-chmod" fails harmlessly on folders this account does not own.
+    sftp([cmd for i in range(2, len(parts) + 1)
+          for cmd in (f"-mkdir {q(str(PurePosixPath(*parts[:i])))}", f"-chmod 775 {q(str(PurePosixPath(*parts[:i])))}")], 60)
 
 
 def sha256_file(path: Path) -> str:

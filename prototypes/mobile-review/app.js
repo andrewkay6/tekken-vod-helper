@@ -917,6 +917,7 @@
     const out = { start: Number.isFinite(raw.start) ? round3(raw.start) : null,
                   end: Number.isFinite(raw.end) ? round3(raw.end) : null };
     SET_TEXT.forEach((key) => { out[key] = String(raw[key] || "").trim().slice(0, 80); });
+    out.games = String(raw.games || "").trim().slice(0, 2000);
     return out;
   }
   function sameFields(a, b) { return JSON.stringify(setFields(a || {})) === JSON.stringify(setFields(b || {})); }
@@ -1118,6 +1119,125 @@
     renderQuestionClock();
   }
 
+  // Games travel as the card builder's answer string ("170.191=A; 408.4=?"): A is player 1, B player 2, ? open.
+  function clockToSeconds(text) {
+    const parts = String(text).trim().split(":").map((p) => Number(p));
+    return parts.length && parts.every((n) => Number.isFinite(n)) ? parts.reduce((a, n) => a * 60 + n, 0) : NaN;
+  }
+  function parseGames(text) {
+    return String(text || "").split(/[;\n]/).map((e) => e.trim()).filter(Boolean).map((e) => {
+      const [t, w] = e.split("=");
+      const side = String(w || "?").trim().toUpperCase();
+      return { t: clockToSeconds(t), w: side === "A" || side === "B" ? side : "?" };
+    }).filter((g) => Number.isFinite(g.t)).sort((a, b) => a.t - b.t);
+  }
+  function gamesText(list) { return list.map((g) => round3(g.t) + "=" + g.w).join("; "); }
+  function renderGames(draft) {
+    const box = els["q-set"].querySelector(".q-games");
+    if (!box) return;
+    const f = draft.fields, list = parseGames(f.games);
+    const p1 = f.player1 || "Player 1", p2 = f.player2 || "Player 2";
+    const wins = { A: list.filter((g) => g.w === "A").length, B: list.filter((g) => g.w === "B").length };
+    box.innerHTML = list.map((g, i) => "<div class='q-game'><span class='mono'>Game " + (i + 1) + " · "
+      + clock(g.t, true) + "</span><button class='btn btn-mini' data-game-go='" + i + "'>Go to</button>"
+      + ["A", "B", "?"].map((side) => "<button class='btn btn-mini q-win' aria-pressed='" + (g.w === side) + "' data-game='"
+        + i + "' data-win='" + side + "'>" + escapeHtml(side === "A" ? p1 : side === "B" ? p2 : "?") + "</button>").join("")
+      + "<button class='btn btn-mini btn-quiet' data-game-del='" + i + "' aria-label='Remove game'>✕</button></div>").join("")
+      + "<p class='hint'>" + (list.length ? "Score " + escapeHtml(p1) + " " + wins.A + " – " + wins.B + " " + escapeHtml(p2)
+        + (list.some((g) => g.w === "?") ? " · " + list.filter((g) => g.w === "?").length + " open" : "")
+        : "No games yet.") + "</p>";
+  }
+
+  function bracketSets() {
+    return ((state.data && state.data.review_run && state.data.review_run.lists) || {}).bracket_sets || [];
+  }
+  function bracketPicker() {
+    if (!bracketSets().length) return "";
+    return "<div class='q-field q-bfield'><button class='q-bhead' data-bracket-toggle><span>Bracket set</span>"
+      + "<span class='q-bsum'></span><span class='q-chev' aria-hidden='true'>▾</span></button>"
+      + "<div class='q-bbody'><div class='q-bsuggest'></div>"
+      + "<button class='btn btn-mini btn-quiet' data-bracket-browse>Browse the whole bracket</button>"
+      + "<div class='bpick' hidden></div></div></div>";
+  }
+  // Sets already given to another saved card, by player pair, so a pick never lands twice.
+  function usedSets(currentKey) {
+    const used = {};
+    queue().forEach((other) => {
+      const ans = answerFor(other);
+      if (!ans || qkey(other) === currentKey || !ans.fields) return;
+      const pair = [ans.fields.player1, ans.fields.player2].map((n) => String(n || "").toLowerCase()).sort().join("|");
+      bracketSets().forEach((st, i) => {
+        if ([st.player1, st.player2].map((n) => n.toLowerCase()).sort().join("|") === pair) used[i] = other.title || qkey(other);
+      });
+    });
+    return used;
+  }
+  function setCardHtml(st, i, used, current) {
+    return "<button class='bset" + (current ? " current" : "") + "' data-bset='" + i + "'" + (used ? " data-used='1'" : "") + ">"
+      + "<span class='bset-names'>" + escapeHtml(st.player1) + " <i>vs</i> " + escapeHtml(st.player2) + "</span>"
+      + "<span class='bset-meta'>" + escapeHtml(shortRound(st.round_name)) + (st.score ? " " + escapeHtml(st.score) : "")
+      + (used ? " · " + escapeHtml(used) : "") + "</span></button>";
+  }
+  function shortRound(name) {
+    return String(name || "").replace("Winners ", "W ").replace("Losers ", "L ").replace("Quarter-Final", "QF")
+      .replace("Semi-Final", "SF").replace("Round ", "R").replace("Grand Final", "GF");
+  }
+  function isCurrent(st, draft) {
+    const a = [draft.fields.player1, draft.fields.player2].map((n) => String(n || "").toLowerCase()).sort().join("|");
+    return a === [st.player1, st.player2].map((n) => n.toLowerCase()).sort().join("|");
+  }
+  function applyBracketSet(draft, st) {
+    // start.gg's player order isn't the seating: Player 1 is the left seat, so Swap stays one tap away.
+    Object.assign(draft.fields, { player1: st.player1, player2: st.player2, round_name: st.round_name });
+    draft.bracketOpen = false;
+    state.q.builtFor = null; renderQuestion();
+    say("Filled from the bracket. Check the seats on the webcam and swap if needed.");
+  }
+  function renderSuggestions(item, draft) {
+    const box = els["q-set"].querySelector(".q-bsuggest");
+    if (!box) return;
+    const used = usedSets(qkey(item)), sets = bracketSets();
+    const picks = (item.bracket_suggest || []).filter((i) => sets[i] && !used[i]).slice(0, 4);
+    box.innerHTML = picks.map((i) => setCardHtml(sets[i], i, null, isCurrent(sets[i], draft))).join("")
+      || "<p class='hint'>No suggestion left. Browse the bracket.</p>";
+    const field = box.closest(".q-bfield");
+    const named = !!(draft.fields.player1 && draft.fields.player2);
+    const open = draft.bracketOpen !== undefined ? draft.bracketOpen : !named;
+    field.classList.toggle("collapsed", !open);
+    field.querySelector(".q-bsum").textContent = open ? "" : (named ? draft.fields.player1 + " vs " + draft.fields.player2 : "tap to pick");
+  }
+  function openBracketBrowser(item, draft, panel) {
+    if (!panel.hidden) { panel.hidden = true; return; }
+    const sets = bracketSets(), used = usedSets(qkey(item));
+    let tab = "all", needle = "";
+    panel.hidden = false;
+    panel.innerHTML = "<input class='q-input' type='search' placeholder='Filter by player or round' data-filter>"
+      + "<div class='q-seg bpick-tabs'>" + [["all", "All"], ["w", "Winners"], ["l", "Losers"]].map(([id, label]) =>
+        "<button class='q-seg-btn' data-tab='" + id + "'>" + label + "</button>").join("") + "</div><div class='bpick-list'></div>";
+    const draw = () => {
+      panel.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.tab === tab)));
+      const groups = [];
+      sets.forEach((st, i) => {
+        const losers = /^Losers/.test(st.round_name);
+        if ((tab === "w" && losers) || (tab === "l" && !losers)) return;
+        if (needle && !(st.player1 + " " + st.player2 + " " + st.round_name).toLowerCase().includes(needle)) return;
+        let g = groups.find((x) => x.round === st.round_name);
+        if (!g) groups.push(g = { round: st.round_name, items: [] });
+        g.items.push(setCardHtml(st, i, used[i], isCurrent(st, draft)));
+      });
+      panel.querySelector(".bpick-list").innerHTML = groups.map((g) => "<h4>" + escapeHtml(g.round || "Round") + "</h4>"
+        + g.items.join("")).join("") || "<p class='hint'>No set matches.</p>";
+    };
+    panel.onclick = (event) => {
+      const b = event.target.closest("button");
+      if (!b) return;
+      if (b.dataset.tab) { tab = b.dataset.tab; draw(); }
+      else if (b.dataset.bset !== undefined) { panel.hidden = true; applyBracketSet(draft, sets[Number(b.dataset.bset)]); }
+    };
+    panel.querySelector("[data-filter]").oninput = (e) => { needle = e.target.value.trim().toLowerCase(); draw(); };
+    draw();
+  }
+
   function renderSetCard(item, draft) {
     const key = qkey(item);
     const src = item.sources || {};
@@ -1128,7 +1248,8 @@
         "<div class='q-field q-time' data-edge='" + edge + "'><div class='q-field-head'><span>" + label + "</span>"
         + tag(edge) + "</div><div class='q-time-row'><span class='mono q-time-val'></span>"
         + "<button class='btn btn-mini' data-go='" + edge + "'>Go to</button>"
-        + "<button class='btn btn-mini' data-mark-edge='" + edge + "'>Mark here</button></div>"
+        + "<button class='btn btn-mini' data-mark-edge='" + edge + "'>Mark here</button>"
+        + "<button class='btn btn-mini btn-quiet' data-reset-edge='" + edge + "'>Reset</button></div>"
         + "<p class='hint'>" + hint + "</p></div>";
       const text = (field, list, placeholder) => "<input class='q-input' data-field='" + field + "' list='" + list
         + "' placeholder='" + placeholder + "' autocomplete='off' autocapitalize='off' spellcheck='false'>";
@@ -1139,6 +1260,7 @@
         + "<div class='q-set-body'>"
         + timeRow("start", "Start", "Middle of the stage select.")
         + timeRow("end", "End", "Where the set's clip should finish.")
+        + bracketPicker()
         + "<div class='q-field'><div class='q-field-head'><span>Players and characters</span>"
         + tag("players") + "</div><div class='q-sides'>"
         + "<div class='q-side'><span class='q-side-label'>Player 1 (left)</span>" + text("player1", "dl-players", "player")
@@ -1147,9 +1269,27 @@
         + text("character2", "dl-characters", "character") + "</div></div>"
         + "<button class='btn btn-mini btn-quiet q-swap' data-swap>⇄ Swap sides</button></div>"
         + "<div class='q-field'><div class='q-field-head'><span>Round</span>" + tag("round_name") + "</div>"
-        + text("round_name", "dl-rounds", "e.g. Winners Final") + "</div></div>";
+        + text("round_name", "dl-rounds", "e.g. Winners Final") + "</div>"
+        + "<div class='q-field'><div class='q-field-head'><span>Games</span>" + tag("games") + "</div>"
+        + "<div class='q-games'></div><div class='q-time-row'><button class='btn btn-mini' data-game-add>"
+        + "Add a game ending at the current time</button></div>"
+        + "<p class='hint'>Pick who won each game. Go to plays the last few seconds before it ends.</p></div></div>";
       els["q-set"].querySelectorAll("[data-set-choice]").forEach((b) => b.addEventListener("click", () => {
         draft.choice = b.dataset.setChoice; renderQuestion(); }));
+      const suggest = els["q-set"].querySelector(".q-bsuggest");
+      if (suggest) suggest.addEventListener("click", (event) => {
+        const b = event.target.closest("[data-bset]");
+        if (b) applyBracketSet(draft, bracketSets()[Number(b.dataset.bset)]);
+      });
+      const browse = els["q-set"].querySelector("[data-bracket-browse]");
+      if (browse) browse.addEventListener("click", () =>
+        openBracketBrowser(item, draft, els["q-set"].querySelector(".bpick")));
+      const toggle = els["q-set"].querySelector("[data-bracket-toggle]");
+      if (toggle) toggle.addEventListener("click", () => {
+        const field = toggle.closest(".q-bfield");
+        draft.bracketOpen = field.classList.contains("collapsed");
+        renderQuestion();
+      });
       els["q-set"].querySelectorAll("[data-field]").forEach((input) => {
         input.value = draft.fields[input.dataset.field] || "";
         input.addEventListener("input", () => { draft.fields[input.dataset.field] = input.value; renderQuestion(); });
@@ -1166,6 +1306,39 @@
         draft.fields[b.dataset.markEdge] = round3(video.currentTime);
         renderQuestion();
       }));
+      // Undo for a stray "Mark here": put back the time the card arrived with (the analysis's).
+      els["q-set"].querySelectorAll("[data-reset-edge]").forEach((b) => b.addEventListener("click", () => {
+        const original = (item.fields || {})[b.dataset.resetEdge];
+        if (Number.isFinite(original)) {
+          draft.fields[b.dataset.resetEdge] = original;
+          say("Reset to the analysis time");
+          renderQuestion();
+        }
+      }));
+      els["q-set"].querySelector(".q-games").addEventListener("click", (event) => {
+        const b = event.target.closest("button");
+        if (!b) return;
+        const list = parseGames(draft.fields.games);
+        if (b.dataset.gameGo !== undefined) {
+          const g = list[Number(b.dataset.gameGo)];
+          if (g && els["q-player"].readyState >= 1) { els["q-player"].currentTime = Math.max(0, g.t - 8); els["q-player"].play(); }
+          return;
+        }
+        if (b.dataset.win !== undefined) list[Number(b.dataset.game)].w = b.dataset.win;
+        else if (b.dataset.gameDel !== undefined) list.splice(Number(b.dataset.gameDel), 1);
+        else return;
+        draft.fields.games = gamesText(list);
+        renderQuestion();
+      });
+      els["q-set"].querySelector("[data-game-add]").addEventListener("click", () => {
+        const video = els["q-player"];
+        if (video.readyState < 1) { say("The video hasn't loaded yet"); return; }
+        video.pause();
+        const list = parseGames(draft.fields.games);
+        list.push({ t: round3(video.currentTime), w: "?" });
+        draft.fields.games = gamesText(list.sort((a, b) => a.t - b.t));
+        renderQuestion();
+      });
       els["q-set"].querySelector("[data-swap]").addEventListener("click", () => {
         const f = draft.fields;
         [f.player1, f.player2, f.character1, f.character2] = [f.player2, f.player1, f.character2, f.character1];
@@ -1182,9 +1355,11 @@
       const changed = !item.fields || !Number.isFinite(item.fields[edge]) || Math.abs(at - item.fields[edge]) > 0.05;
       row.classList.toggle("changed", changed);
     });
+    renderGames(draft);
+    renderSuggestions(item, draft);
     const orig = item.fields || {};
     const groups = { start: ["start"], end: ["end"], players: ["player1", "player2", "character1", "character2"],
-                     round_name: ["round_name"] };
+                     round_name: ["round_name"], games: ["games"] };
     Object.keys(groups).forEach((group) => {
       const edited = groups[group].some((f) => typeof orig[f] === "number"
         ? Math.abs(draft.fields[f] - orig[f]) > 0.05 : String(draft.fields[f] || "").trim() !== String(orig[f] || ""));

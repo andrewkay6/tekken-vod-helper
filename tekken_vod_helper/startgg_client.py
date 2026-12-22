@@ -3,7 +3,7 @@ import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Dict, List
+from typing import Optional, Any, Dict, List
 
 
 STARTGG_URL = "https://api.start.gg/gql/alpha"
@@ -24,6 +24,16 @@ class BracketSet:
     round: int = 0
     parent_set_ids: List[str] = field(default_factory=list)
     identifier: str = ""
+    #: Games won in the set as reported to start.gg (None: not reported; -1 is start.gg's DQ marker).
+    score1: Optional[int] = None
+    score2: Optional[int] = None
+
+    @property
+    def final_score(self) -> str:
+        """``"a-b"`` for a reported, non-DQ result, else ``""``."""
+        if self.score1 is None or self.score2 is None or min(self.score1, self.score2) < 0:
+            return ""
+        return "{}-{}".format(self.score1, self.score2)
 
     @property
     def label(self) -> str:
@@ -79,6 +89,13 @@ query TournamentSets($slug: String!) {
             entrant {
               id
               name
+            }
+            standing {
+              stats {
+                score {
+                  value
+                }
+              }
             }
           }
         }
@@ -168,9 +185,19 @@ def parse_tournament_sets(tournament: Dict[str, Any]) -> List[BracketSet]:
                     round=int(node.get("round", 0) or 0),
                     parent_set_ids=_slot_parent_set_ids(slots),
                     identifier=str(node.get("identifier", "") or ""),
+                    score1=_slot_score(slots[0]) if len(slots) > 0 else None,
+                    score2=_slot_score(slots[1]) if len(slots) > 1 else None,
                 )
             )
     return results
+
+
+def _slot_score(slot: Dict[str, Any]) -> Optional[int]:
+    try:
+        value = slot["standing"]["stats"]["score"]["value"]
+    except (KeyError, TypeError):
+        return None
+    return int(value) if isinstance(value, (int, float)) else None
 
 
 def _slot_name(slot: Dict[str, Any]) -> str:

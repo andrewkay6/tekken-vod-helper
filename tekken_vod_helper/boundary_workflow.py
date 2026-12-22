@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from . import local_model
 from . import boundary_contract
+from . import set_games
 from .boundary_media import VisionClient, probe_duration, resolve_source, sample_frames, _write_atomic
 from .boundary_reasoning import (
     DEFAULT_ADJUDICATION_REQUESTS,
@@ -345,6 +346,11 @@ def finalize_run(out, matches, review_items, src, dur, event_name, policy_hash, 
     Keyword args: proposal_algorithm, vision_calls, adjudication_calls, adjudication, counts,
     usage, refinement_status, status, error, cache_enabled, cached_frame_count, extra_paths,
     provenance_extra.
+
+    ``games`` is the game-recovery payload from :func:`tekken_vod_helper.set_games.recover_games`
+    (``{"tracked": ..., "options": ...}``). It is attached to the project *after* ``ProjectState.to_dict``
+    because ``MatchSegment`` carries the reviewed clip fields and not the analysis's game rows: the
+    scoreboard the render draws lives beside those fields, at ``match["games"]``.
     """
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -360,9 +366,20 @@ def finalize_run(out, matches, review_items, src, dur, event_name, policy_hash, 
     if status == "complete":
         write_json(out / "predictions.json", matches)
         project = _build_project(matches, src, dur, event_name, str(out))
-        write_json(out / "project.tvh.json", project.to_dict())
-        paths["predictions"] = str(out / "predictions.json")
-        paths["project"] = str(out / "project.tvh.json")
+        project_data = project.to_dict()
+        games = kw.get("games")
+        if games:
+            project_data = set_games.attach_games(project_data, games.get("tracked") or {},
+                                                  **(games.get("options") or {}))
+            write_json(out / "project.tvh.json", project_data)
+            write_json(out / "games.json", games.get("tracked") or {})
+            paths["predictions"] = str(out / "predictions.json")
+            paths["project"] = str(out / "project.tvh.json")
+            paths["games"] = str(out / "games.json")
+        else:
+            write_json(out / "project.tvh.json", project_data)
+            paths["predictions"] = str(out / "predictions.json")
+            paths["project"] = str(out / "project.tvh.json")
 
     review_payload = {
         "policy_hash": policy_hash, "source_id": src.get("source", ""), "model": model,
@@ -420,6 +437,68 @@ def _adjudication_allowance(temporal, adjudication_requests):
     return adjudication_requests
 
 
+def _run_frames(out, samples_manifest=None):
+    # type: (Path, Optional[str]) -> List[Dict[str, Any]]
+    """The frames this run can point a crop at, read from the manifest it wrote (or was handed)."""
+    path = Path(samples_manifest) if samples_manifest else Path(out) / "frames" / "sample-manifest.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    frames = data.get("frames") if isinstance(data, dict) else data
+    return [f for f in (frames or []) if isinstance(f, dict)]
+
+
+def _games_crop_probe(endpoint, model, out):
+    # type: (str, str, Path) -> Any
+    """A win-dot crop probe that persists every answer, so a re-run charges nothing it already has.
+
+    Returned as the ``crop_probe`` callback :mod:`tekken_vod_helper.set_games` expects: it is handed the
+    frame entries the stage selected and the directory to answer into, and it is the only place that knows
+    about arms, cropping and the pip reader.
+    """
+    from . import boundary_pips
+
+    def probe(records, out_dir, arm="crops", max_requests=8):
+        # type: (Sequence[Dict[str, Any]], Path, str, int) -> Dict[str, Any]
+        store = Path(str(out_dir))
+        store.mkdir(parents=True, exist_ok=True)
+        built = boundary_pips.build_records(records, store.parent / "crop-images")
+        reader = boundary_pips.PipReadClient(arm=arm, endpoint=endpoint, model=model,
+                                            max_requests=int(max_requests), output_dir=str(store))
+        return boundary_pips.persist_probe(records=built, out_dir=store, arm=arm, client=reader,
+                                           max_requests=int(max_requests))
+
+    return probe
+
+
+def games_stage(out, refined, client, samples_manifest=None, games_requests=24, games_crops=False,
+                rounds_per_game=3, games_per_set=3, endpoint="", model="", attach_options=None, matches=None):
+    # type: (Path, List[Dict[str, Any]], Any, Optional[str], int, bool, int, int, str, str, Optional[Dict[str, Any]]) -> Dict[str, Any]
+    """Recover the games inside this run's own readings, inside whatever requests the run has left.
+
+    The default costs no inference: the rows the run already classified are the evidence, and a game they
+    cannot settle is attached as ``winner: null`` with ``needs_review`` for the owner. ``games_crops`` buys
+    win-dot reads for the games that named no winner, capped by both ``games_requests`` and the requests
+    ``--max-requests`` still leaves after classification -- the games stage can never push a run over its
+    budget, and a stage that runs out of allowance defers rather than failing.
+
+    The payload is what :func:`finalize_run` attaches, so it carries the ``attach_games`` options alongside
+    the tracker result: a name the analysis cannot match to the project is an owner question, and the only
+    honest way to answer it in advance is ``aliases``.
+    """
+    remaining = max(0, int(getattr(client, "max_requests", 0)) - int(getattr(client, "calls", 0)))
+    allowance = max(0, min(int(games_requests or 0), remaining)) if games_crops else 0
+    payload = set_games.recover_games(
+        refined, crop_probe=(_games_crop_probe(endpoint, model, out) if allowance else None),
+        extra_requests=allowance, out_dir=out, frames=_run_frames(out, samples_manifest),
+        rounds_per_game=rounds_per_game, games_per_set=games_per_set,
+        cuts=[t for m in (matches or []) for t in (m.get("start"), m.get("end"))])
+    payload["options"] = dict(attach_options or {})
+    payload["requests"] = int((payload.get("reads") or {}).get("used") or 0)
+    return payload
+
+
 def detect(source, output_dir, duration=None, interval=5, fine_step=1,
            max_frames=2000, batch_size=8, max_requests=300,
            endpoint=None, model=None,
@@ -429,7 +508,9 @@ def detect(source, output_dir, duration=None, interval=5, fine_step=1,
            recognition_crops=False, vision_thinking=True, max_attempts=3,
            adjudication_requests=None, adjudication_max_chars=MAX_INPUT_CHARS,
            adjudication_overlap=DEFAULT_WINDOW_OVERLAP,
-           adjudication_max_tokens=DEFAULT_COMPLETION_TOKENS):
+           adjudication_max_tokens=DEFAULT_COMPLETION_TOKENS,
+           games=True, games_rounds_per_game=3, games_games_per_set=3,
+           games_crops=False, games_requests=24, games_aliases=None):
     endpoint = endpoint or local_model.default_endpoint()
     model = model or local_model.default_model()
     policy_text = read_policy()
@@ -576,11 +657,41 @@ def detect(source, output_dir, duration=None, interval=5, fine_step=1,
         proposal_algorithm = "gameplay-required-v2"
         adjudication_calls = 0
 
+    games_payload = None
+    games_error = None
+    games_calls = 0
+    if games and status == "complete":
+        # Games are recovered from the rows this run already classified, so the default costs no request.
+        # A stage that cannot finish leaves its games nameless for review instead of failing the run: the
+        # boundaries it published are already worth the calls spent on them, and the reason is reported.
+        try:
+            games_payload = games_stage(
+                out, refined, client, samples_manifest=samples_manifest,
+                games_requests=games_requests, games_crops=games_crops,
+                rounds_per_game=games_rounds_per_game, games_per_set=games_games_per_set,
+                endpoint=endpoint, model=model,
+                attach_options={"aliases": dict(games_aliases or {})} if games_aliases else None,
+                matches=matches)
+            games_calls = int(games_payload.get("requests") or 0)
+        except Exception as exc:  # noqa: BLE001 -- reported in the artifacts, never raised over a done run
+            games_payload, games_error = None, str(exc)
+
+    games_block = {"on": bool(games), "crops": bool(games_crops), "requests_used": games_calls,
+                   "error": games_error}
+    if games_payload:
+        games_block.update({
+            "reads": games_payload.get("reads"),
+            "evidence_base": games_payload.get("evidence_base"),
+            "games": len((games_payload.get("tracked") or {}).get("games") or []),
+            "sets": len((games_payload.get("tracked") or {}).get("sets") or [])})
+    elif games and status == "complete":
+        games_block["games"] = 0
+
     return finalize_run(
         out, matches, review_items, src, dur, event_name, ph, model,
         policy=policy_text, policy_source=str(_POLICY),
         proposal_algorithm=proposal_algorithm,
-        vision_calls=client.calls,
+        vision_calls=client.calls + games_calls,
         adjudication_calls=adjudication_calls,
         adjudication=adj_provenance,
         counts={"sampled": sample_count, "classified": len(all_res), "refined": len(refined)},
@@ -590,6 +701,9 @@ def detect(source, output_dir, duration=None, interval=5, fine_step=1,
         cached_frame_count=len(cached_frames),
         status=status,
         error=adjudication_error,
+        games=games_payload,
+        provenance_extra={"games": games_block},
+        result_extra={"games": games_block},
         extra_paths={"timeline": str(out / "timeline.json")},
     )
 

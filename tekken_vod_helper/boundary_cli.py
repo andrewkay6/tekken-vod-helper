@@ -104,6 +104,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--recognition-crops", dest="recognition_crops", action="store_true", help="Enable recognition crops for vision model.")
     p.add_argument("--no-vision-thinking", dest="vision_thinking", action="store_false", default=True, help="Disable vision model thinking.")
     p.add_argument("--max-attempts", dest="max_attempts", type=int, default=3, help="Requests per batch before giving up; each attempt charges --max-requests (default 3).")
+    p.add_argument("--no-games", dest="games", action="store_false", default=True,
+                   help="Skip game recovery: the project ships without per-set games, so "
+                        "scripts/event_vod_render.py check stays blocked. Games are on by default and cost "
+                        "no extra request -- they are read from the rows this run already classified.")
+    p.add_argument("--games-crops", dest="games_crops", action="store_true",
+                   help="Let the games stage ask win-dot crops for games the sequence rows left without a "
+                        "winner. Each ask is one request charged against --max-requests like any other "
+                        "vision read, and every answer is persisted under <output-dir>/games-crops so a "
+                        "re-run asks nothing it already answered. Out of allowance, the games left over stay "
+                        "needs_review instead of failing the run.")
+    p.add_argument("--games-requests", dest="games_requests", type=int, default=24,
+                   help="Cap on --games-crops reads (default 24), further capped by whatever "
+                        "--max-requests still leaves when the games stage starts.")
+    p.add_argument("--games-rounds-per-game", dest="games_rounds_per_game", type=int, default=3,
+                   help="Rounds that win a game, for the games stage (default 3).")
+    p.add_argument("--games-per-set", dest="games_games_per_set", type=int, default=3,
+                   help="Games that win a set, for the games stage (default 3).")
     _add_adjudication_options(p)
 
     # backtest-boundaries
@@ -387,6 +404,9 @@ def main(argv=None) -> None:
                 adjudication_max_chars=args.adjudication_max_chars,
                 adjudication_overlap=args.adjudication_overlap,
                 adjudication_max_tokens=args.adjudication_max_tokens,
+                games=args.games, games_rounds_per_game=args.games_rounds_per_game,
+                games_games_per_set=args.games_games_per_set, games_crops=args.games_crops,
+                games_requests=args.games_requests,
             )
         elif args.command == "backtest-boundaries":
             result = boundary_workflow.backtest(
