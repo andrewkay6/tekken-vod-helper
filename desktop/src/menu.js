@@ -11,22 +11,16 @@
 /** The three modes, in the order the switch and the menu show them, with the route each is. */
 const MODES = [
   { key: "live", label: "Overlay Control", route: "/live" },
-  { key: "editor", label: "VOD Editor", route: "/editor" },
-  { key: "upload", label: "Upload Manager", route: "/upload" },
 ];
 
 /** The tools the shell can put in front of the operator without leaving the app. */
 const TOOLS = [
   { label: "start.gg Bracket Picker", window: "bracket-picker", accelerator: "CmdOrCtrl+B" },
   { label: "Settings", window: "settings", accelerator: "CmdOrCtrl+," },
-  { label: "Recover Project", window: "recover-project" },
-  { label: "Match JSON", window: "match-json" },
 ];
 
 const DEFAULTS = {
   live: "live",
-  editor: "editor",
-  upload: "upload",
 };
 
 /** The mode a route belongs to, or `null` when the route is not one of the three. */
@@ -52,14 +46,10 @@ function noOp() {}
  */
 function buildMenuTemplate(actions = {}) {
   const {
-    currentMode = DEFAULTS.editor,
-    setMode = noOp,
     openWindow = noOp,
-    openVideo,
     advancedData = false,
     toggleAdvancedData,
     quit = noOp,
-    showCodecSupport = noOp,
     toggleDevTools = noOp,
     showAbout = noOp,
   } = actions;
@@ -68,24 +58,8 @@ function buildMenuTemplate(actions = {}) {
     {
       label: "File",
       submenu: [
-        {
-          label: "Open Video…",
-          accelerator: "CmdOrCtrl+O",
-          enabled: typeof openVideo === "function",
-          click: typeof openVideo === "function" ? openVideo : noOp,
-        },
-        { type: "separator" },
         { label: "Quit", accelerator: "CmdOrCtrl+Q", click: quit },
       ],
-    },
-    {
-      label: "Mode",
-      submenu: MODES.map((mode) => ({
-        label: mode.label,
-        type: "radio",
-        checked: mode.key === currentMode,
-        click: () => setMode(mode.key),
-      })),
     },
     {
       label: "View",
@@ -110,7 +84,6 @@ function buildMenuTemplate(actions = {}) {
     {
       label: "Help",
       submenu: [
-        { label: "Codec Support…", click: showCodecSupport },
         { label: "Toggle DevTools", accelerator: "CmdOrCtrl+Shift+I", click: toggleDevTools },
         { label: "About", click: showAbout },
       ],

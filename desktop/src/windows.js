@@ -27,8 +27,6 @@ function windowPath(name) {
  */
 const MAIN_MODE_SIZES = {
   live: { width: 920, height: 800 },
-  editor: { width: 1280, height: 820 },
-  upload: { width: 1080, height: 740 },
 };
 
 /** The main window is never resized below this, whatever a mode asks for. */
@@ -83,10 +81,6 @@ function resizeToModeSize(window, mode, min = MAIN_WINDOW_MIN_SIZE) {
 const SECONDARY_WINDOWS = [
   { name: "bracket-picker", path: windowPath("bracket-picker"), title: "start.gg Bracket Picker", width: 1180, height: 700 },
   { name: "settings", path: windowPath("settings"), title: "Settings", width: 880, height: 680 },
-  { name: "character-picker", path: windowPath("character-picker"), title: "Choose Character", width: 640, height: 560 },
-  { name: "match-json", path: windowPath("match-json"), title: "Match JSON", width: 880, height: 620 },
-  { name: "recover-project", path: windowPath("recover-project"), title: "Recover Project", width: 520, height: 210 },
-  { name: "match-youtube-video", path: windowPath("match-youtube-video"), title: "Match YouTube Video", width: 760, height: 520 },
 ];
 
 /** One window by name, or `undefined` when the shell has never heard of it. */
@@ -147,6 +141,7 @@ function createWindowManager(options = {}) {
     mainWindow = () => null,
     base = () => "",
     preload = "",
+    icon,
     webPreferences = windowWebPreferences(preload),
     log = () => {},
   } = options;
@@ -185,6 +180,7 @@ function createWindowManager(options = {}) {
         width: entry.width,
         height: entry.height,
         title: entry.title,
+        ...(icon ? { icon } : {}),
         // The main window is the parent, so a dialog is drawn over the app it belongs to
         // and dies with it rather than outliving the shell.
         parent: mainWindow(),

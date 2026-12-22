@@ -11,8 +11,7 @@
   `App.test.tsx`; nothing here repeats them.
 */
 
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App, type AppApiClient } from "./App";
@@ -39,14 +38,10 @@ const HEALTH: Health = {
 
 const SESSION: Session = { csrf_token: "csrf-token-never-shown" };
 
-/** The six windows, their titles and their mockup sizes, exactly as the packet names them. */
+/** The two windows, their titles and their sizes. */
 const WINDOW_TABLE: readonly { name: string; heading: string; title: string; width: number; height: number }[] = [
   { name: "bracket-picker", heading: "start.gg Bracket Picker", title: "start.gg Bracket Picker", width: 1180, height: 700 },
   { name: "settings", heading: "Settings", title: "Settings", width: 880, height: 680 },
-  { name: "character-picker", heading: "Choose Character", title: "Choose Character", width: 640, height: 560 },
-  { name: "match-json", heading: "Match JSON", title: "Match JSON", width: 880, height: 620 },
-  { name: "recover-project", heading: "Recover Project", title: "Recover Project", width: 520, height: 210 },
-  { name: "match-youtube-video", heading: "Match YouTube Video", title: "Match YouTube Video", width: 760, height: 520 },
 ];
 
 function readyClient(): AppApiClient {
@@ -60,20 +55,6 @@ function readyClient(): AppApiClient {
     session: () => Promise.resolve(SESSION),
     capabilities: () => Promise.resolve(capabilities),
   };
-}
-
-/** Reaches an address the way a shell menu or a typed URL does. */
-async function openPath(path: string): Promise<void> {
-  act(() => {
-    window.history.pushState(null, "", path);
-    window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
-  });
-  await waitFor(() => expect(window.location.pathname).toBe(path));
-}
-
-function modeLinks(): HTMLElement[] {
-  const nav = screen.getByRole("navigation", { name: "Modes" });
-  return within(nav).getAllByRole("link");
 }
 
 /**
@@ -100,106 +81,25 @@ afterEach(() => {
   delete window.tvhDesktop;
 });
 
-describe("the mode switch", () => {
-  it("draws no mode bar inside the desktop shell, whose native Mode menu switches modes", async () => {
-    window.tvhDesktop = { openWindow: vi.fn() };
-    window.history.replaceState(null, "", "/editor");
+describe("the main window", () => {
+  it("draws no mode bar — Overlay Control is the only screen", async () => {
     render(<App client={readyClient()} />);
-    await screen.findByRole("heading", { level: 2 });
+    await screen.findByRole("heading", { name: "Overlay Control", level: 2 });
 
     expect(screen.queryByRole("navigation", { name: "Modes" })).toBeNull();
+    expect(screen.queryByRole("banner")).toBeNull();
   });
 
-  it("shows exactly the three modes the desktop app has, in the mockup's order", async () => {
+  it("names the app in document.title", async () => {
     render(<App client={readyClient()} />);
-    await screen.findByRole("navigation", { name: "Modes" });
-
-    const links = modeLinks();
-    expect(links.map((link) => link.textContent)).toEqual(["Overlay", "VOD Editor", "Upload"]);
-    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/live", "/editor", "/upload"]);
-  });
-
-  it("marks the mode showing, and only that one", async () => {
-    window.history.replaceState(null, "", "/upload");
-    render(<App client={readyClient()} />);
-    await screen.findByRole("navigation", { name: "Modes" });
-
-    const current = modeLinks().filter((link) => link.getAttribute("aria-current") === "page");
-    expect(current.map((link) => link.textContent)).toEqual(["Upload"]);
-  });
-
-  it("changes mode without a page load", async () => {
-    const user = userEvent.setup();
-    render(<App client={readyClient()} />);
-    const nav = await screen.findByRole("navigation", { name: "Modes" });
-
-    await user.click(screen.getByRole("link", { name: "Overlay" }));
-
-    // The same element is still on the page, so nothing was thrown away and re-fetched.
-    expect(screen.getByRole("navigation", { name: "Modes" })).toBe(nav);
-    expect(window.location.pathname).toBe("/live");
-    expect(await screen.findByRole("heading", { name: "Overlay Control", level: 2 })).toBeTruthy();
-  });
-
-  it("is reachable and operable from the keyboard alone", async () => {
-    const user = userEvent.setup();
-    render(<App client={readyClient()} />);
-    await screen.findByRole("navigation", { name: "Modes" });
-
-    // The skip link first, then the three modes in order.
-    await user.tab();
-    expect(document.activeElement?.textContent).toBe("Skip to content");
-    await user.tab();
-    expect(document.activeElement).toBe(screen.getByRole("link", { name: "Overlay" }));
-    await user.tab();
-    expect(document.activeElement).toBe(screen.getByRole("link", { name: "VOD Editor" }));
-
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(window.location.pathname).toBe("/editor"));
-    expect(screen.getByRole("heading", { name: "VOD Editor", level: 2 })).toBeTruthy();
-  });
-});
-
-describe("the routes the switch does not offer", () => {
-  it("still answers export and boundary review by address", async () => {
-    render(<App client={readyClient()} />);
-    await screen.findByRole("navigation", { name: "Modes" });
-
-    await openPath("/export");
-    expect(screen.getByRole("heading", { name: "Export", level: 2 })).toBeTruthy();
-    expect(screen.getByText("Export planning and job control will appear here.")).toBeTruthy();
-
-    await openPath("/detection");
-    expect(screen.getByRole("heading", { name: "Boundary review", level: 2 })).toBeTruthy();
-    expect(screen.getByText("Not available in this build yet.")).toBeTruthy();
-
-    // Export and boundary review live inside the VOD Editor window, so the switch stays at three.
-    expect(modeLinks()).toHaveLength(3);
-  });
-});
-
-describe("the main window's title", () => {
-  it("names the app, not the page", async () => {
-    render(<App client={readyClient()} />);
-    await screen.findByRole("navigation", { name: "Modes" });
-
-    expect(document.title).toBe("KWTekken VOD Helper");
-  });
-
-  it("keeps that title across a mode change", async () => {
-    const user = userEvent.setup();
-    render(<App client={readyClient()} />);
-    await screen.findByRole("navigation", { name: "Modes" });
-
-    await user.click(screen.getByRole("link", { name: "Upload" }));
-    await screen.findByRole("heading", { name: "Upload Manager", level: 2 });
+    await screen.findByRole("heading", { name: "Overlay Control", level: 2 });
 
     expect(document.title).toBe("KWTekken VOD Helper");
   });
 });
 
 describe("the window table", () => {
-  it("holds the six secondary windows at their mockup sizes", () => {
+  it("holds the two secondary windows at their sizes", () => {
     expect(DESKTOP_WINDOWS.map((entry) => entry.name)).toEqual(WINDOW_TABLE.map((entry) => entry.name));
     expect(DESKTOP_WINDOWS.map((entry) => [entry.heading, entry.title, entry.width, entry.height])).toEqual(
       WINDOW_TABLE.map((entry) => [entry.heading, entry.title, entry.width, entry.height]),
@@ -215,7 +115,6 @@ describe("the window table", () => {
       expect(screen.getByText("Not available in this build yet.")).toBeTruthy();
       expect(document.title).toBe(entry.title);
       expect(screen.getByRole("main")).toBeTruthy();
-      // A dialog is not a mode: it has no switch, and nothing else in the page's way.
       expect(screen.queryByRole("navigation", { name: "Modes" })).toBeNull();
       expect(screen.queryByRole("banner")).toBeNull();
 
@@ -223,13 +122,12 @@ describe("the window table", () => {
     }
   });
 
-  it("sends a window name the app does not know to the main window", async () => {
+  it("sends a window name the app does not know to Overlay Control", async () => {
     window.history.replaceState(null, "", "/window/nowhere");
     render(<App client={readyClient()} />);
 
-    expect(await screen.findByRole("heading", { name: "VOD Editor", level: 2 })).toBeTruthy();
-    expect(screen.getByRole("navigation", { name: "Modes" })).toBeTruthy();
-    await waitFor(() => expect(window.location.pathname).toBe("/editor"));
+    expect(await screen.findByRole("heading", { name: "Overlay Control", level: 2 })).toBeTruthy();
+    await waitFor(() => expect(window.location.pathname).toBe("/live"));
     expect(document.title).toBe("KWTekken VOD Helper");
   });
 });
@@ -271,12 +169,12 @@ describe("openWindow", () => {
     const fallback = vi.fn((): Window | null => null);
     window.open = fallback;
 
-    openWindow("match-json", { match: "m_0004" });
+    openWindow("settings", { section: "startgg" });
 
     expect(fallback).toHaveBeenCalledWith(
-      "/window/match-json?match=m_0004",
-      "match-json",
-      "width=880,height=620",
+      "/window/settings?section=startgg",
+      "settings",
+      "width=880,height=680",
     );
   });
 
@@ -293,100 +191,29 @@ describe("openWindow", () => {
 
 describe("the no-caption rule", () => {
   it("leaves the decorative furniture out of every screen it can draw", async () => {
-    for (const path of ["/editor", "/live", "/upload", "/export", "/detection"]) {
-      window.history.replaceState(null, "", path);
-      const { unmount } = render(<App client={readyClient()} />);
-      await screen.findByRole("navigation", { name: "Modes" });
-      expect(decorativeFurniture(document.body)).toHaveLength(0);
-      unmount();
-    }
+    window.history.replaceState(null, "", "/live");
+    const { unmount } = render(<App client={readyClient()} />);
+    await screen.findByRole("heading", { name: "Overlay Control", level: 2 });
+    expect(decorativeFurniture(document.body)).toHaveLength(0);
+    unmount();
 
     for (const entry of WINDOW_TABLE) {
       window.history.replaceState(null, "", windowPath(entry.name));
-      const { unmount } = render(<App client={readyClient()} />);
+      const { unmount: unmountWin } = render(<App client={readyClient()} />);
       await screen.findByRole("heading", { level: 1 });
       expect(decorativeFurniture(document.body)).toHaveLength(0);
-      unmount();
+      unmountWin();
     }
-  });
-
-  it("adds none of it when the mode changes", async () => {
-    const user = userEvent.setup();
-    render(<App client={readyClient()} />);
-    await screen.findByRole("navigation", { name: "Modes" });
-
-    await user.click(screen.getByRole("link", { name: "Upload" }));
-    await screen.findByRole("heading", { name: "Upload Manager", level: 2 });
-
-    expect(decorativeFurniture(document.body)).toHaveLength(0);
-  });
-});
-
-describe("the shell's close-window message", () => {
-  const realClose = window.close;
-
-  afterEach(() => {
-    window.close = realClose;
-  });
-
-  it("gives the character picker a Close button that asks the shell to close its own window", async () => {
-    const user = userEvent.setup();
-    const closeWindow = vi.fn();
-    window.tvhDesktop = { openWindow: vi.fn(), closeWindow };
-    window.history.replaceState(null, "", windowPath("character-picker"));
-    render(<App client={readyClient()} />);
-
-    await screen.findByRole("heading", { name: "Choose Character", level: 1 });
-    await user.click(screen.getByRole("button", { name: "Close" }));
-
-    // The message carries no name: the shell works out which window the sender is.
-    expect(closeWindow).toHaveBeenCalledTimes(1);
-    expect(closeWindow).toHaveBeenCalledWith();
-  });
-
-  it("closes its own browser window when there is no shell to ask", async () => {
-    const user = userEvent.setup();
-    const close = vi.fn();
-    window.close = close;
-    window.history.replaceState(null, "", windowPath("character-picker"));
-    render(<App client={readyClient()} />);
-
-    await screen.findByRole("heading", { name: "Choose Character", level: 1 });
-    await user.click(screen.getByRole("button", { name: "Close" }));
-
-    expect(close).toHaveBeenCalledTimes(1);
-  });
-
-  it("draws the Close button on the character picker alone, and never in the main window", async () => {
-    for (const entry of WINDOW_TABLE) {
-      if (entry.name === "character-picker") {
-        continue;
-      }
-      window.history.replaceState(null, "", windowPath(entry.name));
-      const { unmount } = render(<App client={readyClient()} />);
-      await screen.findByRole("heading", { name: entry.heading, level: 1 });
-      expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
-      unmount();
-    }
-
-    window.history.replaceState(null, "", "/editor");
-    const { unmount } = render(<App client={readyClient()} />);
-    await screen.findByRole("heading", { name: "VOD Editor", level: 2 });
-    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
-    unmount();
   });
 });
 
 describe("the shell's per-mode window sizes", () => {
-  it("holds the three modes, each with a size the shell can mirror", () => {
-    expect(Object.keys(MODE_SIZES)).toEqual(["live", "editor", "upload"]);
+  it("holds the live mode size the shell can mirror", () => {
+    expect(Object.keys(MODE_SIZES)).toEqual(["live"]);
     for (const size of Object.values(MODE_SIZES)) {
       expect(size.width).toBeGreaterThan(0);
       expect(size.height).toBeGreaterThan(0);
     }
-    // The overlay is the narrow window, the editor the roomy one, the queue between.
-    expect(modeSize("live")!.width).toBeLessThan(modeSize("editor")!.width);
-    expect(modeSize("upload")!.width).toBeLessThan(modeSize("editor")!.width);
     expect(modeSize("nowhere")).toBeUndefined();
   });
 
@@ -394,8 +221,8 @@ describe("the shell's per-mode window sizes", () => {
     const setModeSizeBridge = vi.fn();
     window.tvhDesktop = { openWindow: vi.fn(), setModeSize: setModeSizeBridge };
 
-    setModeSize("editor");
-    expect(setModeSizeBridge).toHaveBeenCalledWith("editor");
+    setModeSize("live");
+    expect(setModeSizeBridge).toHaveBeenCalledWith("live");
 
     delete window.tvhDesktop;
     expect(() => setModeSize("live")).not.toThrow();

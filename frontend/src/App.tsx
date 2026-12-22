@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ApiError, type Capabilities, type Health, type ProjectFeatures, type Session } from "./api/client";
 import { ErrorNotice } from "./ErrorNotice";
@@ -6,17 +6,10 @@ import { BracketPicker } from "./features/bracket/BracketPicker";
 import type { BracketApi } from "./features/bracket/api";
 import type { DetectionApi } from "./features/detection/api";
 import type { ExportApi } from "./features/export/api";
-import { Editor } from "./features/editor/Editor";
 import type { EditorApi } from "./features/editor/api";
 import { Live } from "./features/live/Live";
 import type { LiveApi } from "./features/live/api";
-import { Uploads } from "./features/uploads/Uploads";
 import type { UploadsApi } from "./features/uploads/api";
-import { MatchYouTubeVideoWindow } from "./features/uploads/MatchYouTubeVideoWindow";
-import { WindowCloseButton } from "./features/secondary/WindowCloseButton";
-import { CharacterPickerWindow } from "./features/windows/CharacterPickerWindow";
-import { MatchJsonWindow } from "./features/windows/MatchJsonWindow";
-import { RecoverProjectWindow } from "./features/windows/RecoverProjectWindow";
 import { SettingsWindow } from "./features/windows/SettingsWindow";
 import type { WindowsApi } from "./features/windows/api";
 import { type DesktopWindow, windowForPath } from "./windows";
@@ -117,52 +110,10 @@ const WORKSPACES: readonly Workspace[] = [
     placeholder: "The overlay control panel will appear here.",
     headingHidden: false,
   },
-  {
-    id: "editor",
-    path: "/editor",
-    heading: "VOD Editor",
-    mode: "VOD Editor",
-    feature: "project",
-    built: true,
-    placeholder: "The match editor will appear here.",
-    headingHidden: true,
-  },
-  {
-    id: "upload",
-    path: "/upload",
-    heading: "Upload Manager",
-    mode: "Upload",
-    feature: null,
-    built: false,
-    placeholder: "",
-    headingHidden: false,
-  },
-  {
-    id: "export",
-    path: "/export",
-    heading: "Export",
-    mode: null,
-    feature: "project",
-    built: true,
-    placeholder: "Export planning and job control will appear here.",
-    headingHidden: false,
-  },
-  {
-    id: "detection",
-    path: "/detection",
-    heading: "Boundary review",
-    mode: null,
-    feature: null,
-    built: false,
-    placeholder: "",
-    headingHidden: false,
-  },
 ];
 
-const MODES = WORKSPACES.filter((workspace) => workspace.mode !== null);
-
-/** `/` and anything unknown land on the editor, which is the app's front door. */
-const DEFAULT_PATH = "/editor";
+/** `/` and anything unknown land on Overlay Control, which is the app's only main screen. */
+const DEFAULT_PATH = "/live";
 
 type Startup =
   | { kind: "loading" }
@@ -236,13 +187,9 @@ function unavailable(error: unknown): Startup {
 
 export function App({
   client,
-  editorApi,
   liveApi,
   bracketApi,
-  detectionApi,
-  exportApi,
   windowsApi,
-  uploadsApi,
 }: AppProps) {
   const [startup, setStartup] = useState<Startup>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -299,31 +246,6 @@ export function App({
 
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
 
-  const navigate = useCallback(
-    (nextPath: string) => (event: MouseEvent<HTMLAnchorElement>) => {
-      // A modified or non-primary click means "open this somewhere else", which is the
-      // browser's decision, not the router's.
-      if (
-        event.defaultPrevented ||
-        event.button !== 0 ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.shiftKey ||
-        event.altKey
-      ) {
-        return;
-      }
-      event.preventDefault();
-      if (nextPath === path) {
-        return;
-      }
-      focusPending.current = true;
-      window.history.pushState(null, "", nextPath);
-      setPath(nextPath);
-    },
-    [path],
-  );
-
   const desktop = windowForPath(path);
   if (desktop !== undefined) {
     return (
@@ -331,7 +253,6 @@ export function App({
         entry={desktop}
         bracketApi={bracketApi}
         windowsApi={windowsApi}
-        uploadsApi={uploadsApi}
       />
     );
   }
@@ -390,50 +311,15 @@ export function App({
   const workspace = workspaceFor(currentPath);
   const allowed = workspace.feature === null || startup.features[workspace.feature];
   const showPlaceholder = workspace.built && allowed;
-  const editor =
-    workspace.id === "editor" && editorApi !== undefined && startup.features.project
-      ? renderEditor(editorApi, detectionApi, exportApi)
-      : null;
   const live = workspace.id === "live" && liveApi !== undefined ? renderLive(liveApi) : null;
-  // The Upload Manager brings the whole mode: its actions, its queue and its row editor are the
-  // screen, so it takes the panel's edges the way the other two full-window modes do.
-  const upload =
-    workspace.id === "upload" && uploadsApi !== undefined ? <Uploads api={uploadsApi} /> : null;
-  const screen = editor ?? live ?? upload;
   const panelClass =
-    editor !== null
-      ? "workspace__panel workspace__panel--editor"
-      : live !== null
-        ? "workspace__panel workspace__panel--live"
-        : upload !== null
-          ? "workspace__panel workspace__panel--uploads"
-          : "workspace__panel";
+    live !== null ? "workspace__panel workspace__panel--live" : "workspace__panel";
 
   return (
     <div className="app">
       <a className="skip-link" href="#tvh-main">
         Skip to content
       </a>
-      {/* In the desktop shell the native Mode menu switches modes, as in the legacy app, so the
-          page draws no mode bar of its own; a plain browser has no menu and keeps it. */}
-      {window.tvhDesktop !== undefined ? null : (
-        <header className="menubar">
-          <div className="menubar__spacer" />
-          <nav className="mode" aria-label="Modes">
-            {MODES.map((entry) => (
-              <a
-                key={entry.id}
-                className={entry.path === currentPath ? "mode__item mode__item--current" : "mode__item"}
-                href={entry.path}
-                onClick={navigate(entry.path)}
-                aria-current={entry.path === currentPath ? "page" : undefined}
-              >
-                {entry.mode}
-              </a>
-            ))}
-          </nav>
-        </header>
-      )}
       <main className="workspace" id="tvh-main" tabIndex={-1}>
         <section className={panelClass} aria-labelledby={`workspace-${workspace.id}`}>
           <h2
@@ -448,7 +334,7 @@ export function App({
           >
             {workspace.heading}
           </h2>
-          {screen ?? (
+          {live ?? (
             <p className="workspace__body">{showPlaceholder ? workspace.placeholder : NOT_AVAILABLE}</p>
           )}
         </section>
@@ -457,98 +343,41 @@ export function App({
   );
 }
 
-/**
- * A secondary window: the app's dialog, in its own native window or its own browser one.
- *
- * It leaves out the mode switch because the window *is* the mode the shell opened it from,
- * and it owns its heading so the same focus rule that serves the main window lands somewhere
- * sensible when a traversal brings one up. The heading is the frame's, never the screen's:
- * `windows.ts` names the window and one level-one heading is what makes that name the first
- * thing a reader or a screen reader reaches.
- *
- * The Bracket Picker and the four utility windows arrive on the editor's seam: with no API
- * for them a window keeps the placeholder packet 13b left there, which is what lets a shell
- * test say nothing about start.gg or the integration screens.
- */
 function DesktopWindowPage({
   entry,
   bracketApi,
   windowsApi,
-  uploadsApi,
 }: {
   entry: DesktopWindow;
   bracketApi?: BracketApi;
   windowsApi?: WindowsApi;
-  uploadsApi?: UploadsApi;
 }) {
   const picker =
     entry.name === "bracket-picker" && bracketApi !== undefined ? (
       <BracketPicker api={bracketApi} />
     ) : null;
-  const screen = picker ?? renderWindow(entry.name, windowsApi, uploadsApi);
-  // The character picker is the one window that grew a close affordance of its own: the shell's
-  // `closeWindow` bridge message lets a secondary window ask its own window to close. When the
-  // real picker is mounted the screen owns that single button and draws it in its own action
-  // bar, so the frame only draws its copy in the placeholder state - never two at once. The
-  // other five windows stay the title bar's business.
-  const closeable = entry.name === "character-picker" && screen === null;
+  const screen = picker ?? renderWindow(entry.name, windowsApi);
   return (
     <main
       className={picker === null ? "window" : "window window--picker"}
       id="tvh-main"
       tabIndex={-1}
     >
-      {closeable ? (
-        <div className="window__head">
-          <h1 className="window__heading" tabIndex={-1}>
-            {entry.heading}
-          </h1>
-          <WindowCloseButton />
-        </div>
-      ) : (
-        <h1 className="window__heading" tabIndex={-1}>
-          {entry.heading}
-        </h1>
-      )}
+      <h1 className="window__heading" tabIndex={-1}>
+        {entry.heading}
+      </h1>
       {screen ?? <p className="window__body">{NOT_AVAILABLE}</p>}
     </main>
   );
 }
 
-/**
- * The window's own screen, for the five the shell has built, from one dispatch point.
- *
- * Each case answers its screen when the API it reads has been wired and null when it has not,
- * which is the whole reason a window can be built a packet at a time: `bracket-picker` is 18c's
- * and `match-youtube-video` is 21b's, and a shell test that wires neither sees the one sentence
- * the frame already owns rather than a half-drawn form whose API belongs to somebody else. Both
- * APIs are therefore optional here, and adding a window means adding a case rather than another
- * branch beside this one.
- */
-function renderWindow(name: string, windowsApi?: WindowsApi, uploadsApi?: UploadsApi): ReactNode {
+function renderWindow(name: string, windowsApi?: WindowsApi): ReactNode {
   switch (name) {
     case "settings":
       return windowsApi === undefined ? null : <SettingsWindow api={windowsApi} />;
-    case "character-picker":
-      return windowsApi === undefined ? null : <CharacterPickerWindow api={windowsApi} />;
-    case "match-json":
-      return windowsApi === undefined ? null : <MatchJsonWindow api={windowsApi} />;
-    case "recover-project":
-      return windowsApi === undefined ? null : <RecoverProjectWindow api={windowsApi} />;
-    case "match-youtube-video":
-      return uploadsApi === undefined ? null : <MatchYouTubeVideoWindow api={uploadsApi} />;
     default:
       return null;
   }
-}
-
-/** The editor keeps the shell's own panel, so it adds no landmark and no second heading. */
-function renderEditor(
-  editorApi: EditorApi,
-  detectionApi?: DetectionApi,
-  exportApi?: ExportApi,
-): ReactNode {
-  return <Editor api={editorApi} detectionApi={detectionApi} exportApi={exportApi} />;
 }
 
 /** Overlay Control keeps the shell's heading too: the window is titled, the screen is not. */

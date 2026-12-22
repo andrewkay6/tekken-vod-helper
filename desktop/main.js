@@ -13,7 +13,7 @@
 
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, session, shell } = require("electron");
 
 const {
   ADVANCED_DATA_CHANNEL,
@@ -47,8 +47,14 @@ const {
 } = require("./src/windows");
 
 const APP_TITLE = "KWTekken VOD Helper";
+const APP_ICON_PATH = path.join(__dirname, "icon.png");
 const PRELOAD = path.join(__dirname, "preload.js");
-const MAIN_WINDOW_SIZE = { width: 1280, height: 820 };
+const MAIN_WINDOW_SIZE = { width: 920, height: 800 };
+
+function loadAppIcon() {
+  const image = nativeImage.createFromPath(APP_ICON_PATH);
+  return image.isEmpty() ? APP_ICON_PATH : image;
+}
 
 /**
  * This run's native-grant key: fresh on every launch, and only ever in two places — the
@@ -101,6 +107,7 @@ function versions() {
 const windows = createWindowManager({
   base,
   preload: PRELOAD,
+  icon: loadAppIcon(),
   createWindow: (options) => new BrowserWindow(options),
   mainWindow: () => mainWindow,
   log,
@@ -275,7 +282,7 @@ function createMainWindow(bootstrapUrl) {
     minWidth: MAIN_WINDOW_MIN_SIZE.width,
     minHeight: MAIN_WINDOW_MIN_SIZE.height,
     title: APP_TITLE,
-    icon: path.join(__dirname, "icon.png"),
+    icon: loadAppIcon(),
     show: false,
     // The page gets the bridge and nothing else: no Node, no fs, and an isolated world.
     webPreferences: {

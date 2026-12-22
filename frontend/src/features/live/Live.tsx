@@ -502,28 +502,7 @@ export function Live({ api }: LiveProps) {
     setNotice("The overlay listener is stopped.");
   }, [api, run]);
 
-  /** Publishes the draft: the one click in this window that writes the browser source. */
-  const publish = useCallback(async () => {
-    if (autoTimerRef.current !== null) {
-      clearTimeout(autoTimerRef.current);
-      autoTimerRef.current = null;
-    }
-    const held = boardRef.current;
-    const form = draftRef.current;
-    if (held === null || form === null) {
-      return;
-    }
-    const applied = await run((revision) =>
-      api.applyOverlay(snapshotRequest(held, form, revision)),
-    );
-    if (applied === null) {
-      return;
-    }
-    commitApplied(applied);
-    setNotice("The scoreboard was published.");
-  }, [api, commitApplied, run]);
-
-  /** Trades the two sides, characters included, as the route answers it. */
+  /** Trades the two sides as the route answers it. */
   const swapPlayers = useCallback(async () => {
     flushAutoPublish();
     const form = draftRef.current;
@@ -550,32 +529,6 @@ export function Live({ api }: LiveProps) {
     commitApplied(applied);
     setNotice("Both scores were reset to zero.");
   }, [api, commitApplied, flushAutoPublish, run]);
-
-  /**
-   * Captures the published scoreboard as a match row.
-   *
-   * The service reads `state.overlay`, so an unpublished edit in this form is not what the row
-   * holds; the notice says whose clock timed the capture and what OBS said, because an unexpected
-   * start time is otherwise unreadable.
-   */
-  const captureMatch = useCallback(async () => {
-    flushAutoPublish();
-    const form = draftRef.current;
-    const answer = await run((revision) =>
-      api.captureMatch({
-        expected_revision: revision,
-        character1: form?.character1 ?? "",
-        character2: form?.character2 ?? "",
-      }),
-    );
-    if (answer === null) {
-      return;
-    }
-    commitRevision(answer.revision);
-    setNotice(
-      `Captured ${answer.match.player1} vs ${answer.match.player2} from the ${answer.source} clock. ${answer.obs_message}`,
-    );
-  }, [api, commitRevision, flushAutoPublish, run]);
 
   /** Open Bracket Picker…: the shell's second window, or a browser window shaped like it. */
   const openBracketPicker = useCallback(() => {
@@ -869,14 +822,6 @@ export function Live({ api }: LiveProps) {
               onChange={editField(side === "1" ? "p1name" : "p2name")}
               disabled={busy}
             />
-            <input
-              className="input live__character"
-              type="text"
-              aria-label={`P${side} character`}
-              value={side === "1" ? form.character1 : form.character2}
-              onChange={editField(side === "1" ? "character1" : "character2")}
-              disabled={busy}
-            />
             <span className="live__score">
               <button
                 type="button"
@@ -909,24 +854,13 @@ export function Live({ api }: LiveProps) {
           </div>
         ))}
         <div className="row live__actions">
-          <button
-            type="button"
-            className="btn primary"
-            onClick={() => void publish()}
-            disabled={busy}
-          >
-            Apply &amp; Publish
-          </button>
           <button type="button" className="btn" onClick={() => void swapPlayers()} disabled={busy}>
             ⇄ Swap Players
           </button>
           <button type="button" className="btn" onClick={() => void resetScores()} disabled={busy}>
             Reset Scores
           </button>
-          <button type="button" className="btn" onClick={() => void captureMatch()} disabled={busy}>
-            Capture Match
-          </button>
-          <button type="button" className="btn" onClick={openBracketPicker} disabled={busy}>
+          <button type="button" className="btn primary" onClick={openBracketPicker} disabled={busy}>
             Open Bracket Picker…
           </button>
         </div>
@@ -1081,8 +1015,7 @@ function NoProjectCard({ onRetry }: { onRetry: () => void }) {
   return (
     <div className="card live__no-project" role="alert">
       <p>
-        Overlay Control writes into a project, and this session has none saved to a file yet. Open
-        or save one in the VOD Editor, then reload this screen.
+        Overlay Control could not initialize its session state. Reload to try again.
       </p>
       <div className="row">
         <button type="button" className="btn" onClick={onRetry}>

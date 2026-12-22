@@ -23,7 +23,7 @@ export interface DesktopWindow {
   height: number;
 }
 
-/** The six secondary windows this build knows about, in mockup order. */
+/** The two secondary windows this build knows about. */
 export const DESKTOP_WINDOWS: readonly DesktopWindow[] = [
   {
     name: "bracket-picker",
@@ -39,41 +39,13 @@ export const DESKTOP_WINDOWS: readonly DesktopWindow[] = [
     width: 880,
     height: 680,
   },
-  {
-    name: "character-picker",
-    heading: "Choose Character",
-    title: "Choose Character",
-    width: 640,
-    height: 560,
-  },
-  {
-    name: "match-json",
-    heading: "Match JSON",
-    title: "Match JSON",
-    width: 880,
-    height: 620,
-  },
-  {
-    name: "recover-project",
-    heading: "Recover Project",
-    title: "Recover Project",
-    width: 520,
-    height: 210,
-  },
-  {
-    name: "match-youtube-video",
-    heading: "Match YouTube Video",
-    title: "Match YouTube Video",
-    width: 760,
-    height: 520,
-  },
 ];
 
 /** The address bar's prefix for a secondary window. */
 export const WINDOW_PREFIX = "/window/";
 
-/** The three main-window modes, keyed the way the shell's Mode menu knows them. */
-export type ModeKey = "live" | "editor" | "upload";
+/** The main-window mode key. */
+export type ModeKey = "live";
 
 /** A native grant the shell's picker earned, for the Editor to open directly.
 
@@ -118,8 +90,6 @@ export interface ModeSize {
  */
 export const MODE_SIZES: Readonly<Record<ModeKey, ModeSize>> = {
   live: { width: 920, height: 800 },
-  editor: { width: 1280, height: 820 },
-  upload: { width: 1080, height: 740 },
 };
 
 /** One mode's size, or `undefined` when the mode is not one of the three. */

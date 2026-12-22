@@ -488,8 +488,10 @@ describe("opening Overlay Control", () => {
     expect(box("Round").value).toBe(ROUND);
     expect(box("P1").value).toBe("googy");
     expect(box("P2").value).toBe("PWDDA | Ariz");
-    expect(box("P1 character").value).toBe("Nina");
-    expect(box("P2 character").value).toBe("Reina");
+    expect(screen.queryByRole("textbox", { name: "P1 character" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "P2 character" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Apply & Publish" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Capture Match" })).toBeNull();
     expect(box("P1 score").value).toBe("2");
     expect(box("P2 score").value).toBe("1");
     // The listener was stopped, so the screen started it, as the legacy app does on opening.
@@ -519,11 +521,11 @@ describe("opening Overlay Control", () => {
     openLive(server);
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("none saved to a file");
+    expect(alert.textContent).toContain("could not initialize");
     expect(screen.getByRole("button", { name: "Reload Overlay Control" })).toBeTruthy();
     // The screen asks nothing else of a server that cannot answer.
     expect(server.sent).toEqual([`GET ${OVERLAY_PATH}`, `GET ${OBS_SETTINGS_PATH}`]);
-    expect(screen.queryByRole("button", { name: "Apply & Publish" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reset Scores" })).toBeNull();
   });
 
   it("re-reads a project the operator saved while this screen was open", async () => {
@@ -573,7 +575,7 @@ describe("opening Overlay Control", () => {
     expect(screen.getByText("The OBS endpoint could not be read.")).toBeTruthy();
     // A scoreboard is still a scoreboard on a machine whose OBS is closed.
     expect(box("P1").value).toBe("googy");
-    expect(button("Apply & Publish").disabled).toBe(false);
+    expect(button("Reset Scores").disabled).toBe(false);
   });
 });
 
@@ -619,19 +621,19 @@ describe("publishing as you type, as the legacy app did", () => {
     await waitFor(() => expect(server.overlay.p1score).toBe(3));
   });
 
-  it("sends waiting typing before a capture, so the row is what is on stream", async () => {
+  it("sends waiting typing before a swap, so the swapped sides reflect what is on stream", async () => {
     const server = await ready(new TestLiveServer());
     const user = userEvent.setup({ delay: null });
 
     await user.clear(box("P1"));
     await user.type(box("P1"), "Crispy");
-    await user.click(button("Capture Match"));
+    await user.click(button("⇄ Swap Players"));
 
-    await waitFor(() => expect(server.sent).toContain(`POST ${OVERLAY_CAPTURE_PATH}`));
+    await waitFor(() => expect(server.sent).toContain(`POST ${OVERLAY_SWAP_PATH}`));
     const writes = server.sent.filter((line) => !line.startsWith("GET"));
-    expect(writes.at(-1)).toBe(`POST ${OVERLAY_CAPTURE_PATH}`);
+    expect(writes.at(-1)).toBe(`POST ${OVERLAY_SWAP_PATH}`);
     expect(writes.at(-2)).toBe(`PUT ${OVERLAY_PATH}`);
-    expect(server.overlay.p1name).toBe("Crispy");
+    expect(server.overlay.p2name).toBe("Crispy");
   });
 });
 
@@ -821,14 +823,14 @@ describe("the listener", () => {
 });
 
 describe("the scoreboard", () => {
-  it("publishes the whole snapshot, keeping what this screen does not draw", async () => {
+  it("auto-publishes the whole snapshot, keeping what this screen does not draw", async () => {
     const server = await ready(new TestLiveServer());
     const user = userEvent.setup();
 
     await user.clear(box("P2"));
     await user.type(box("P2"), "Ariz");
-    await user.click(button("Apply & Publish"));
 
+    await waitFor(() => expect(server.overlay.p2name).toBe("Ariz"));
     const sent = server.for("PUT", OVERLAY_PATH)?.body as Record<string, unknown>;
     expect(sent).toEqual({
       expected_revision: expect.any(Number),
@@ -848,39 +850,17 @@ describe("the scoreboard", () => {
       character1: "Nina",
       character2: "Reina",
     });
-    await statusShown("scoreboard was published");
-    expect(server.overlay.p2name).toBe("Ariz");
   });
 
-  it("adopts the snapshot the service published instead of the text it sent", async () => {
-    const server = await ready(new TestLiveServer());
-    const user = userEvent.setup();
-
-    await user.clear(box("P1"));
-    await user.type(box("P1"), "  googy  ");
-    await user.clear(box("P1 score"));
-    await user.type(box("P1 score"), "03");
-    await user.click(button("Apply & Publish"));
-
-    // The service trims and parses; the form goes back to what the overlay will show.
-    await waitFor(() => expect(box("P1").value).toBe("googy"));
-    expect(box("P1 score").value).toBe("3");
-    expect(server.overlay.p1score).toBe(3);
-  });
-
-  it("refuses a snapshot the service would not publish and leaves the draft alone", async () => {
+  it("ignores an invalid half-typed score during auto-publish and leaves the published state intact", async () => {
     const server = await ready(new TestLiveServer());
     const user = userEvent.setup();
 
     await user.clear(box("P1 score"));
     await user.type(box("P1 score"), "2.5");
-    await user.click(button("Apply & Publish"));
 
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("The overlay state could not be published.");
-    expect(alert.textContent).toContain("invalid_overlay_state");
-    // A refused write moved nothing, so the next write still carries the same revision.
-    expect(server.revision).toBe(7);
+    await waitFor(() => expect(server.count("PUT", OVERLAY_PATH)).toBeGreaterThan(0));
+    expect(server.overlay.p1score).toBe(2);
     expect(box("P1 score").value).toBe("2.5");
   });
 
@@ -903,7 +883,7 @@ describe("the scoreboard", () => {
     });
   });
 
-  it("swaps the two sides and takes their characters across", async () => {
+  it("swaps the two sides", async () => {
     const server = await ready(new TestLiveServer());
     const user = userEvent.setup();
 
@@ -918,9 +898,6 @@ describe("the scoreboard", () => {
     expect(box("P2").value).toBe("googy");
     expect(box("P1 score").value).toBe("1");
     expect(box("P2 score").value).toBe("2");
-    // The characters trade places with the players they belong to.
-    expect(box("P1 character").value).toBe("Reina");
-    expect(box("P2 character").value).toBe("Nina");
     await statusShown("two sides were swapped");
   });
 
@@ -934,35 +911,6 @@ describe("the scoreboard", () => {
     await waitFor(() => expect(box("P1 score").value).toBe("0"));
     expect(box("P2 score").value).toBe("0");
     await statusShown("reset to zero");
-  });
-
-  it("captures the published scoreboard and says which clock it used", async () => {
-    const server = await ready(new TestLiveServer());
-    const user = userEvent.setup();
-
-    await user.click(button("Capture Match"));
-
-    expect(server.for("POST", OVERLAY_CAPTURE_PATH)?.body).toEqual({
-      expected_revision: 7,
-      character1: "Nina",
-      character2: "Reina",
-    });
-    await statusShown("Captured googy vs PWDDA | Ariz from the OBS clock. OBS is ready.");
-    expect(server.rows).toHaveLength(1);
-  });
-
-  it("reports what OBS said when a capture had to fall back to another clock", async () => {
-    const server = new TestLiveServer();
-    server.captureSource = "draft";
-    server.obsMessage = "OBS is not reachable with those settings.";
-    const user = userEvent.setup();
-    await ready(server);
-
-    await user.click(button("Capture Match"));
-
-    await screen.findByText(
-      "Captured googy vs PWDDA | Ariz from the draft clock. OBS is not reachable with those settings.",
-    );
   });
 
   it("opens the bracket picker through the shell bridge when there is one", async () => {
@@ -1160,7 +1108,7 @@ describe("a stale view", () => {
     await user.click(button("Reset Scores"));
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("none saved to a file");
+    expect(alert.textContent).toContain("could not initialize");
     expect(server.revision).toBe(7);
   });
 });
@@ -1174,8 +1122,8 @@ describe("one write at a time", () => {
     await user.click(button("Reset Scores"));
 
     expect(button("Reset Scores").disabled).toBe(true);
-    expect(button("Apply & Publish").disabled).toBe(true);
-    expect(button("Capture Match").disabled).toBe(true);
+    expect(button("⇄ Swap Players").disabled).toBe(true);
+    expect(button("Open Bracket Picker…").disabled).toBe(true);
     await user.click(button("Reset Scores"));
     expect(server.count("POST", OVERLAY_RESET_SCORES_PATH)).toBe(1);
 
@@ -1198,7 +1146,7 @@ describe("Overlay Control in the window frame", () => {
     expect(await screen.findByRole("heading", { name: "Overlay Control", level: 2 })).toBeTruthy();
     await screen.findByRole("heading", { name: "Overlay listener", level: 2 });
     expect(screen.queryByText("Not available in this build yet.")).toBeNull();
-    expect(screen.getByRole("link", { name: "Overlay" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.queryByRole("navigation", { name: "Modes" })).toBeNull();
     expect(box("P1").value).toBe("googy");
   });
 

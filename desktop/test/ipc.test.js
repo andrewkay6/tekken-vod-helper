@@ -47,9 +47,9 @@ test("a known window and a string query are accepted as they stand", () => {
 });
 
 test("no query means an empty one", () => {
-  assert.deepEqual(check("match-json", undefined), { ok: true, name: "match-json", query: {} });
-  assert.deepEqual(check("match-json", null), { ok: true, name: "match-json", query: {} });
-  assert.deepEqual(check("match-json", {}), { ok: true, name: "match-json", query: {} });
+  assert.deepEqual(check("bracket-picker", undefined), { ok: true, name: "bracket-picker", query: {} });
+  assert.deepEqual(check("bracket-picker", null), { ok: true, name: "bracket-picker", query: {} });
+  assert.deepEqual(check("bracket-picker", {}), { ok: true, name: "bracket-picker", query: {} });
 });
 
 test("a window the table does not know is refused", () => {
@@ -89,7 +89,7 @@ test("a query must be a flat map of strings", () => {
     { match: "a".repeat(513) },
   ];
   for (const query of bad) {
-    const result = check("match-json", query);
+    const result = check("bracket-picker", query);
     assert.equal(result.ok, false, JSON.stringify(query) ?? String(query));
     assert.match(result.error, /query/);
   }
@@ -99,16 +99,16 @@ test("a query is bounded in size", () => {
   const many = Object.fromEntries(
     Array.from({ length: MAX_QUERY_ENTRIES + 1 }, (_, index) => [`k${index}`, "v"])
   );
-  assert.equal(check("match-json", many).ok, false);
+  assert.equal(check("bracket-picker", many).ok, false);
   const fits = Object.fromEntries(
     Array.from({ length: MAX_QUERY_ENTRIES }, (_, index) => [`k${index}`, "v"])
   );
-  assert.equal(check("match-json", fits).ok, true);
+  assert.equal(check("bracket-picker", fits).ok, true);
 });
 
 test("a checked query is a copy of what was asked for", () => {
   const query = { slot: "1", tab: "p2" };
-  const result = check("character-picker", query);
+  const result = check("bracket-picker", query);
   assert.equal(result.ok, true);
   assert.deepEqual(result.query, { slot: "1", tab: "p2" });
   assert.notEqual(result.query, query);
@@ -140,8 +140,8 @@ test("a valid request opens the window it names", () => {
       return { ok: true, created: true };
     },
   });
-  send(ipcMain, { name: "match-json", query: { match: "m_0004" } });
-  assert.deepEqual(opened, [["match-json", { match: "m_0004" }]]);
+  send(ipcMain, { name: "bracket-picker", query: { match: "m_0004" } });
+  assert.deepEqual(opened, [["bracket-picker", { match: "m_0004" }]]);
 });
 
 test("an invalid request never reaches the window manager", () => {
