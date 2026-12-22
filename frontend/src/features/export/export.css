@@ -1,0 +1,118 @@
+/* The export panel, drawn from theme.css.
+
+  The panel opens under the two controls that own it at the foot of the VOD Editor's matches column,
+  so it scrolls inside that column rather than growing the window. Every colour, radius and control
+  size is a token: nothing here restates the design system, and nothing here reaches a network for a
+  font or an image.
+
+  The log box and the two tables are the only parts of this panel that grow without bound, so each
+  one carries its own overflow.
+*/
+
+.export {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.export__alerts {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* The sentence under a refusal that says what to do next, in the warn token the mockups use. */
+.export__step {
+  color: var(--warn);
+  font-size: 12px;
+  margin: 0;
+}
+
+.export__failure {
+  color: var(--danger);
+  margin: 0;
+}
+
+.export__block {
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+}
+
+.export__table {
+  max-height: 220px;
+}
+
+/* The service's own held report, kept verbatim so the reviewer reads what the export logged. */
+.export__text {
+  background: #0f1116;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  color: var(--muted);
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+}
+
+.export__report {
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.export__log {
+  background: #0f1116;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  color: var(--muted);
+  list-style: none;
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  padding: 8px 10px;
+}
+
+.export__log li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.export__bar {
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  flex: none;
+  height: 8px;
+  overflow: hidden;
+}
+
+.export__fill {
+  background: var(--accent);
+  display: block;
+  height: 100%;
+}
+
+.export__incomplete {
+  border: 1px solid rgba(229, 72, 77, 0.4);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+}
+
+.export__incomplete p {
+  margin: 0;
+}

@@ -1,0 +1,7 @@
+# Headless dependencies: everything the media, integration and detection code
+# needs with no display server. Nothing here imports Tk, VLC or customtkinter;
+# tests/test_headless_imports.py is the contract for that.
+Pillow>=10.4,<11; python_version < "3.9"
+Pillow>=11.3,<12; python_version == "3.9"
+Pillow>=12,<13; python_version >= "3.10"
+websocket-client>=1.8,<2

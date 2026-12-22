@@ -1,0 +1,379 @@
+# Builds the installable wheel, proves it runs on the three supported systems, and
+# publishes it on a version tag. `scripts/build_release.py` carries the logic; this file
+# only decides when it runs and what happens to its output.
+#
+# A pushed `v*` tag builds, smokes and releases. `workflow_dispatch` builds and smokes
+# without releasing, so the matrix can be exercised from a branch.
+#
+# Packet 23c adds the desktop shell; packet 23d makes its artifacts portable:
+#   - desktop-test: the shell's node:test suite (no Electron, no display, no network)
+#     and the bundle contract in tests/distribution/test_bundle.py.
+#   - desktop-build: stages desktop/backend/ and desktop/icon.png with
+#     scripts/build_desktop_bundle.py, verifies the bundle, then electron-builder's
+#     AppImage (Linux) and nsis + zip (Windows) targets. The bundle carries a pinned
+#     python-build-standalone runtime: desktop/python-runtime.json pins the release,
+#     the asset names and their SHA-256 digests, the workflow verifies the download
+#     against the pin before extracting it, and the wheel is pip-installed into the
+#     runtime itself. The shell then launches the bundled interpreter directly from
+#     the manifest's launch record (no launcher executable), so the manifest records
+#     self_contained=true and the artifacts are portable. They are still NOT attached
+#     to tagged releases until the owner's first real CI run proves the installers;
+#     the release job attaches the wheel alone until then.
+#
+# No FFmpeg is staged by these jobs: the app runs on the operator's system FFmpeg
+# (docs/install.md), and docs/licensing.md records what bundling one would obligate
+# the app to. A bundled FFmpeg must come from an explicit, pinned, LGPL, static
+# archive with its checksum verified and its license text and source offer staged.
+#
+# The workflow references no secrets: the release job authenticates with the automatic
+# run token, set once in that job's env. The file stays in block-style YAML (no flow
+# collections, no anchors), the subset tests/distribution/test_bundle.py parses strictly.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+# The narrowest set that lets checkout work. The one job that writes (the release) asks
+# for `contents: write` for itself, so nothing else in here can push a release.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the build requirements
+        run: python -m pip install -r requirements-build.txt
+
+      - name: Refuse a tag that is not this version
+        # A wheel is named after the package version and a release is named after the
+        # tag, so a mismatch silently offers v0.2.0 a file that says 0.1.0.
+        if: github.event_name == 'push'
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+
+          import tekken_vod_helper
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          expected = f"v{tekken_vod_helper.__version__}"
+          if tag != expected:
+              sys.exit(f"the tag {tag} is not this package's version ({expected})")
+          PY
+
+      - name: Build
+        run: python scripts/build_release.py --out dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel
+          path: dist/*.whl
+          if-no-files-found: error
+
+  smoke:
+    name: Install and serve on ${{ matrix.os }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel
+          path: dist
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install the wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          wheel="$(echo dist/tekken_vod_helper-*-py3-none-any.whl)"
+          echo "wheel=$wheel" >> "$GITHUB_ENV"
+          uv tool install "$wheel"
+          command -v tvh
+
+      - name: tvh --version
+        shell: bash
+        run: tvh --version
+
+      - name: Report the build id the wheel carries
+        id: build_id
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+          import zipfile
+
+          with zipfile.ZipFile(os.environ["wheel"]) as archive:
+              manifest = archive.read("tekken_vod_helper/_web/build.json")
+          print(f"value={json.loads(manifest)['build_id']}")
+          PY
+
+      - name: Serve, probe the API and the built UI, stop
+        # `--no-browser`: CI has no browser and must not want one. No FFmpeg either,
+        # which the launcher reports in one line and then serves anyway.
+        # The log is printed with the credential masked: it is single-use and this job
+        # never consumes it, but it is still a secret in a permanent artifact.
+        shell: bash
+        env:
+          BUILD_ID: ${{ steps.build_id.outputs.value }}
+        run: |
+          set -euo pipefail
+          port=8731
+          tvh --no-browser --port "$port" > tvh.log 2>&1 &
+          pid=$!
+          dump_and_stop() {
+            sed -E 's/token=[^&[:space:]]+/token=<redacted>/g' tvh.log || true
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+          }
+          trap dump_and_stop EXIT
+          for _ in $(seq 1 60); do
+            if curl -fsS --max-time 5 "http://127.0.0.1:$port/api/v1/health" -o health.json; then
+              break
+            fi
+            sleep 1
+          done
+          test -s health.json
+          grep -q "$BUILD_ID" health.json
+          curl -fsS --max-time 5 "http://127.0.0.1:$port/" -o index.html
+          grep -q "<script" index.html
+          grep -q "assets/" index.html
+
+      - name: Uninstall
+        shell: bash
+        run: uv tool uninstall tekken-vod-helper
+
+  desktop-test:
+    name: Desktop shell and bundle checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run the shell's headless checks
+        shell: bash
+        run: |
+          set -eu
+          cd desktop
+          node --test "test/*.test.js"
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run the bundle contract checks
+        shell: bash
+        run: |
+          set -eu
+          python3 -m pip install -r requirements-test.txt
+          python3 -m pytest -q -p no:cacheprovider tests/distribution/test_bundle.py
+
+  desktop-build:
+    name: Desktop bundle (${{ matrix.os }})
+    needs:
+      - build
+      - desktop-test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            bundle-target: posix
+            npm-script: dist:linux
+            artifact: tvh-desktop-linux
+            artifact-paths: |
+              desktop/dist/*.AppImage
+            host-python: python3
+            runtime-os: linux
+            runtime-python: python/bin/python3
+          - os: windows-latest
+            bundle-target: windows
+            npm-script: dist:win
+            artifact: tvh-desktop-windows
+            artifact-paths: |
+              desktop/dist/*.exe
+              desktop/dist/*.zip
+            host-python: python
+            runtime-os: windows
+            runtime-python: python/python.exe
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Download the wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: wheel
+          path: dist
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Read the runtime pin
+        id: pin
+        shell: bash
+        env:
+          TVH_RUNTIME_OS: ${{ matrix.runtime-os }}
+        run: |
+          set -eu
+          # desktop/python-runtime.json pins the release, the two asset names and
+          # their SHA-256 digests (the owner's values, from GitHub's asset
+          # metadata). The `+` in an asset name is percent-encoded as %2B in the
+          # download URL; the digest is verified against the pin before anything
+          # is extracted, and a mismatch fails the job.
+          "${{ matrix.host-python }}" - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+
+          with open("desktop/python-runtime.json", encoding="utf-8") as handle:
+              pin = json.load(handle)
+          asset = pin["assets"][os.environ["TVH_RUNTIME_OS"]]
+          url = pin["base_url"] + asset["name"].replace("+", "%2B")
+          print(f"url={url}")
+          print(f"sha256={asset['sha256']}")
+          PY
+      - name: Download and verify the pinned runtime (Linux)
+        if: matrix.runtime-os == 'linux'
+        shell: bash
+        run: |
+          set -eu
+          curl -fsSL -o runtime.tar.gz "${{ steps.pin.outputs.url }}"
+          echo "${{ steps.pin.outputs.sha256 }}  runtime.tar.gz" | sha256sum -c -
+          tar -xzf runtime.tar.gz
+      - name: Download and verify the pinned runtime (Windows)
+        if: matrix.runtime-os == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          curl.exe -fsSL -o runtime.tar.gz "${{ steps.pin.outputs.url }}"
+          $expected = "${{ steps.pin.outputs.sha256 }}".ToLower()
+          $actual = (Get-FileHash runtime.tar.gz -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) {
+              throw "runtime digest mismatch: $actual does not match the pin $expected"
+          }
+          tar -xzf runtime.tar.gz
+      - name: Install the wheel into the runtime
+        shell: bash
+        run: |
+          set -eu
+          # The extracted runtime is the bundle's python/: the wheel's install (the
+          # package plus FastAPI, Uvicorn, Pillow, ...) lives inside it, so the
+          # bundle needs no PYTHONPATH and no separate site-packages/, and the
+          # shell launches the bundled interpreter directly from the manifest's
+          # launch record. See desktop/README.md and docs/licensing.md.
+          "${{ matrix.runtime-python }}" -m pip install --quiet dist/*.whl
+      - name: Stage the desktop bundle
+        shell: bash
+        run: |
+          set -eu
+          # desktop/backend/ is what package.json's extraResources copies into the
+          # app; desktop/icon.png is what its files list names. Both are staged,
+          # never committed: the builder records what it staged in a manifest. The
+          # tree is the pinned install_only runtime with the wheel pip-installed
+          # into it, so no preview flag is passed — the bundle must verify as
+          # self-contained. No FFmpeg is staged: the app runs on the operator's
+          # system FFmpeg, and docs/licensing.md records what bundling one would
+          # obligate.
+          "${{ matrix.host-python }}" scripts/build_desktop_bundle.py \
+            --out desktop/backend \
+            --python-runtime python \
+            --target "${{ matrix.bundle-target }}"
+      - name: Verify the bundle
+        shell: bash
+        run: |
+          set -eu
+          # The full structural checks, the self-containment requirement in place,
+          # and the launch import probe — the bundled interpreter importing
+          # tekken_vod_helper, fastapi and uvicorn. No flags: a release bundle
+          # verifies as it is.
+          "${{ matrix.host-python }}" scripts/build_desktop_bundle.py \
+            --verify-only desktop/backend \
+            --target "${{ matrix.bundle-target }}"
+      - name: Install the shell's dependencies
+        working-directory: desktop
+        shell: bash
+        run: |
+          set -eu
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+      - name: Build the desktop app
+        working-directory: desktop
+        shell: bash
+        run: npm run "${{ matrix.npm-script }}"
+      - name: Upload the artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          # Installers only: electron-builder also leaves the whole unpacked app
+          # tree (linux-unpacked/, win-unpacked/), builder-debug.yml and friends in
+          # dist/, and none of that belongs in an artifact or a release.
+          path: ${{ matrix.artifact-paths }}
+
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs:
+      - build
+      - smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # GH_REPO because this job deliberately has no checkout: with no git repository to
+    # ask, gh cannot work out which repository it is publishing to and stops with "not
+    # a git repository" after a green build and a green smoke. gh does not pick the run
+    # token up on its own, so it is set here, scoped to this job alone: desktop-build
+    # must never see a publish-capable token, because electron-builder publishes on its
+    # own when it detects CI plus a tag.
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel
+          path: dist
+
+      - name: Attach the wheel to the tag's release
+        # The desktop artifacts are deliberately not attached: they stage a copied venv
+        # and are not portable (see the desktop-build job). They join the release once
+        # a relocatable runtime and a relocatable Windows entrypoint exist.
+        run: gh release create "$GITHUB_REF_NAME" dist/*.whl --title "$GITHUB_REF_NAME" --generate-notes

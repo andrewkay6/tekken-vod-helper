@@ -3,6 +3,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 portraits/
+portraits_full/
 build/work/
 build/output/
 build/home/
@@ -10,3 +11,43 @@ build/pyinstaller/
 dist/
 *.zip
 *_matches/
+
+.env
+
+# Local configuration, credentials, and resumable upload sessions
+.env.*
+!.env.example
+!.env.sample
+credentials.json
+.credentials-*
+client_secret*.json
+client_secrets*.json
+oauth*.json
+token.json
+tokens.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.state.json
+
+# Stray local screenshots
+/pil.png
+/window.png
+
+# Frontend (packet 04): installed packages, build output, TypeScript incremental
+# state, and the offline npm bundle a sandbox snapshot carries in (never committed).
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+frontend/.offline-npm/
+
+# Distribution (packet 23a): the built web UI and the cutting policy that
+# scripts/build_release.py stages inside the package before building the wheel. The
+# committed sources stay frontend/dist (built, ignored above) and docs/cutting-policy.md.
+tekken_vod_helper/_web/
+
+# Desktop bundle (packet 23c): scripts/build_desktop_bundle.py stages these for
+# electron-builder; they are build output, never committed.
+desktop/backend/
+desktop/icon.png

@@ -1,0 +1,112 @@
+{
+  "video_path": "C:/Users/kwtekken/Videos/2026-09-19_basement-brawl-7.mkv",
+  "event_name": "Basement Brawl #7 (CAFÉ EDITION)",
+  "description_boilerplate": "",
+  "output_dir": "C:/Users/kwtekken/Videos/2026-09-19_basement-brawl-7_matches",
+  "portrait_dir": "",
+  "thumbnail_background_path": "",
+  "ffmpeg_path": "",
+  "ffprobe_path": "",
+  "reencode": false,
+  "duration": 8672.581,
+  "players": [
+    "Ag",
+    "Buk",
+    "CrispyBacon",
+    "derpingtoast",
+    "Mattiniero",
+    "PWDDA | Ariz",
+    "Spitfire2929"
+  ],
+  "characters": [
+    "Alisa",
+    "Azucena",
+    "Claudio",
+    "Nina",
+    "Reina"
+  ],
+  "player_characters": {
+    "ag": "Claudio",
+    "crispybacon": "Alisa",
+    "mattiniero": "Reina",
+    "buk": "Nina",
+    "pwdda | ariz": "Reina",
+    "derpingtoast": "Nina",
+    "spitfire2929": "Azucena"
+  },
+  "matches": [
+    {
+      "start": 219.669,
+      "end": 962.377,
+      "player1": "Ag",
+      "player2": "CrispyBacon",
+      "character1": "Claudio",
+      "character2": "Alisa",
+      "round_name": "Winners Round 1",
+      "notes": ""
+    },
+    {
+      "start": 1129.528,
+      "end": null,
+      "player1": "Mattiniero",
+      "player2": "Buk",
+      "character1": "Reina",
+      "character2": "Nina",
+      "round_name": "Winners Quarter-Final",
+      "notes": "end unmarked at capture time"
+    },
+    {
+      "start": 2506.716,
+      "end": 2942.378,
+      "player1": "PWDDA | Ariz",
+      "player2": "derpingtoast",
+      "character1": "Reina",
+      "character2": "Nina",
+      "round_name": "Winners Quarter-Final",
+      "notes": ""
+    },
+    {
+      "start": 5829.826,
+      "end": 6648.895,
+      "player1": "Mattiniero",
+      "player2": "derpingtoast",
+      "character1": "Reina",
+      "character2": "Nina",
+      "round_name": "Losers Final",
+      "notes": ""
+    },
+    {
+      "start": 6764.938,
+      "end": null,
+      "player1": "Spitfire2929",
+      "player2": "Mattiniero",
+      "character1": "Azucena",
+      "character2": "Reina",
+      "round_name": "Grand Final",
+      "notes": "final match, end unmarked"
+    }
+  ],
+  "overlay": {
+    "description": "Basement Brawl #7 - Cafe Edition",
+    "subtitle": "Grand Final",
+    "p1name": "Matt",
+    "p1country": "",
+    "p1score": 3,
+    "p1team": "",
+    "p2name": "Spitfire2929",
+    "p2country": "",
+    "p2score": 2,
+    "p2team": "",
+    "font": "Bahnschrift",
+    "accent_color": "#f3135e",
+    "opacity": 1.0
+  },
+  "obs": {
+    "host": "127.0.0.1",
+    "port": 4455,
+    "password": "obs-test-password"
+  },
+  "startgg": {
+    "tournament_slug": "tournament/basement-brawl-7-cafe-edition"
+  }
+}

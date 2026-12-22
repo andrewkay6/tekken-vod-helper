@@ -1,0 +1,10 @@
+# The legacy Tk/customtkinter desktop shell (tekken_vod_helper/app.py) and the
+# VLC preview pane. Nothing in the headless backend or the new web stack imports
+# any of these; they exist only so the current desktop app keeps running as the
+# rollback path while the migration proceeds.
+#
+# Tk itself is not installable from a wheel here: it comes from the interpreter
+# (the Windows installer bundles it, on Linux it is the python3-tk package).
+-r requirements-base.txt
+customtkinter>=5.2,<6
+python-vlc>=3.0,<4

@@ -1,0 +1,14 @@
+# What an sdist carries (packet 23a). The wheel is built from a staging copy by
+# scripts/build_release.py, which places the built web UI at tekken_vod_helper/_web and
+# a copy of the cutting policy inside the package; both are gitignored or generated
+# there, so they are listed as they will be seen at build time.
+include README.md
+include pyproject.toml
+include tekken_vod_helper/cutting-policy.md
+graft tekken_vod_helper/_web
+graft tekken_vod_helper/overlay_static
+include tekken_vod_helper/characters.txt
+include tekken_vod_helper/kwtekken-icon*.png
+include tekken_vod_helper/kwtekken-icon.ico
+global-exclude *.py[cod]
+global-exclude __pycache__

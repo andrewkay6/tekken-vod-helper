@@ -1,0 +1,298 @@
+/* The four utility windows, built from the tokens and components in theme.css.
+
+  Every colour, radius and control size here is a token; nothing in this file restates the
+  design system. What it does add is the three shapes the mockups in
+  `prototypes/desktop-mockups/mockups.html` give these windows and the frame does not: a
+  settings screen split into a section list and a scrolling pane (`#settings`), a five-column
+  character grid that scrolls while its search box stays put (`#character`), and a JSON field
+  that takes the height the window leaves (`#matchjson`, `#recover`).
+
+  A secondary window never scrolls the page — `.window` in styles.css owns that rule — so each
+  root here is `flex: 1` over a column whose one overflowing child is the list or the field.
+  Below the mockup's own width the columns stack, which is the browser fallback the plan keeps.
+*/
+
+/* ---- parts every window shares -------------------------------------------- */
+
+.window__section {
+  color: #cfd3dc;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  margin: 0 0 2px;
+}
+
+.window__notice {
+  color: #7fd8ad;
+  margin: 0;
+}
+
+/* The mockups draw these buttons in a bar pinned to the window's foot. */
+.window__actions {
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex: none;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: auto;
+  padding-top: 10px;
+}
+
+/* ---- settings ------------------------------------------------------------- */
+
+.settings {
+  display: flex;
+  flex: 1;
+  gap: 14px;
+  min-height: 0;
+}
+
+.settings__nav {
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex: 0 0 190px;
+  flex-direction: column;
+  gap: 2px;
+  padding-right: 10px;
+}
+
+.settings__nav__item {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  color: var(--muted);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  height: 32px;
+  justify-content: flex-start;
+  padding: 0 10px;
+  text-align: left;
+  white-space: normal;
+}
+
+.settings__nav__item:hover {
+  color: var(--text);
+}
+
+.settings__nav__item--current {
+  background: var(--raise);
+  color: var(--text);
+}
+
+.settings__panes {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.settings__section {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.settings__status {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.settings__field {
+  align-items: center;
+  display: flex;
+  flex: none;
+  gap: 10px;
+}
+
+.settings__field .l {
+  width: 150px;
+}
+
+.settings__field--stack {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings__field--stack .l {
+  width: auto;
+}
+
+.settings__field .input {
+  flex: 1;
+}
+
+.settings__field textarea.input {
+  resize: vertical;
+}
+
+.settings__check {
+  align-items: center;
+  color: var(--muted);
+  display: flex;
+  flex: none;
+  font-size: 12px;
+  gap: 6px;
+}
+
+/* ---- character picker ----------------------------------------------------- */
+
+.picker {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.picker__filter {
+  align-items: center;
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+.picker__count {
+  font-size: 12px;
+}
+
+.picker__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* The mockup's `.cg`: five tiles across, whatever the roster holds down the page. */
+.picker__grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(5, 1fr);
+}
+
+.picker__tile {
+  align-items: center;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  font-family: inherit;
+  font-size: 12px;
+  gap: 6px;
+  justify-content: center;
+  overflow: hidden;
+  padding: 8px 6px;
+  text-align: center;
+}
+
+.picker__tile:hover {
+  border-color: var(--line2);
+}
+
+.picker__tile--sel {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* The mockup's `.av`, drawn with initials: this build ships no portrait and may fetch none. */
+.picker__av {
+  align-items: center;
+  background: #2b3140;
+  border: 1px solid var(--line2);
+  border-radius: 8px;
+  color: #cfd3dc;
+  display: flex;
+  flex: none;
+  font-size: 14px;
+  font-weight: 600;
+  height: 56px;
+  justify-content: center;
+  width: 56px;
+}
+
+/* ---- match json ----------------------------------------------------------- */
+
+.matchjson {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.matchjson__table {
+  flex: 0 1 210px;
+  min-height: 90px;
+}
+
+.matchjson__conflict {
+  background: rgba(229, 72, 77, 0.1);
+  border-color: rgba(229, 72, 77, 0.6);
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.matchjson__invalid {
+  color: #ff8a8d;
+  margin: 0;
+}
+
+/* The editor takes the height the list leaves and scrolls inside itself. */
+.matchjson__editor {
+  flex: 1 1 auto;
+  min-height: 140px;
+  resize: none;
+}
+
+/* ---- recover project ------------------------------------------------------ */
+
+.recover {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.recover__lead {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.recover__detail {
+  margin: 0;
+}
+
+@media (max-width: 980px) {
+  .settings {
+    flex-direction: column;
+  }
+
+  .settings__nav {
+    border-right: 0;
+    flex: none;
+    flex-direction: row;
+    flex-wrap: wrap;
+    padding-right: 0;
+  }
+
+  .settings__panes {
+    overflow: visible;
+  }
+
+  .picker__grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}

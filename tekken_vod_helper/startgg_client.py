@@ -3,7 +3,7 @@ import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Dict, List
+from typing import Optional, Any, Dict, List
 
 
 STARTGG_URL = "https://api.start.gg/gql/alpha"
@@ -24,6 +24,16 @@ class BracketSet:
     round: int = 0
     parent_set_ids: List[str] = field(default_factory=list)
     identifier: str = ""
+    #: Games won in the set as reported to start.gg (None: not reported; -1 is start.gg's DQ marker).
+    score1: Optional[int] = None
+    score2: Optional[int] = None
+
+    @property
+    def final_score(self) -> str:
+        """``"a-b"`` for a reported, non-DQ result, else ``""``."""
+        if self.score1 is None or self.score2 is None or min(self.score1, self.score2) < 0:
+            return ""
+        return "{}-{}".format(self.score1, self.score2)
 
     @property
     def label(self) -> str:
@@ -80,6 +90,13 @@ query TournamentSets($slug: String!) {
               id
               name
             }
+            standing {
+              stats {
+                score {
+                  value
+                }
+              }
+            }
           }
         }
       }
@@ -96,38 +113,25 @@ query TournamentSets($slug: String!) {
 
 
 def fetch_owned_tournaments(token: str, per_page: int = 50) -> List[TournamentSummary]:
+    """Fetch tournaments the token account administers, including upcoming events."""
     if not token.strip():
         raise StartggError("Enter a start.gg token first.")
 
-    user_query = """
-query CurrentUser {
-  currentUser {
-    id
-  }
-}
-"""
-    user_payload = _graphql(token, user_query, {})
-    user_id = user_payload.get("data", {}).get("currentUser", {}).get("id")
-    if not user_id:
-        raise StartggError("Could not read current start.gg user from this token.")
-
     query = """
-query TournamentsByOwner($page: Int!, $perPage: Int!, $ownerId: ID!) {
-  tournaments(query: {
-    perPage: $perPage
-    page: $page
-    sortBy: "startAt desc"
-    filter: {
-      ownerId: $ownerId
-    }
-  }) {
-    pageInfo {
-      totalPages
-    }
-    nodes {
-      name
-      slug
-      startAt
+query AdminTournaments($page: Int!, $perPage: Int!) {
+  currentUser {
+    tournaments(query: {
+      perPage: $perPage
+      page: $page
+      sortBy: "startAt desc"
+      filter: { tournamentView: "admin" }
+    }) {
+      pageInfo { totalPages }
+      nodes {
+        name
+        slug
+        startAt
+      }
     }
   }
 }
@@ -136,8 +140,11 @@ query TournamentsByOwner($page: Int!, $perPage: Int!, $ownerId: ID!) {
     page = 1
     total_pages = 1
     while page <= total_pages:
-        payload = _graphql(token, query, {"ownerId": user_id, "perPage": per_page, "page": page})
-        tournaments = payload.get("data", {}).get("tournaments", {}) or {}
+        payload = _graphql(token, query, {"perPage": per_page, "page": page})
+        user = payload.get("data", {}).get("currentUser")
+        if not user:
+            raise StartggError("Could not read current start.gg user from this token.")
+        tournaments = user.get("tournaments", {}) or {}
         page_info = tournaments.get("pageInfo", {}) or {}
         total_pages = int(page_info.get("totalPages", total_pages) or total_pages)
         nodes = tournaments.get("nodes", []) or []
@@ -178,9 +185,19 @@ def parse_tournament_sets(tournament: Dict[str, Any]) -> List[BracketSet]:
                     round=int(node.get("round", 0) or 0),
                     parent_set_ids=_slot_parent_set_ids(slots),
                     identifier=str(node.get("identifier", "") or ""),
+                    score1=_slot_score(slots[0]) if len(slots) > 0 else None,
+                    score2=_slot_score(slots[1]) if len(slots) > 1 else None,
                 )
             )
     return results
+
+
+def _slot_score(slot: Dict[str, Any]) -> Optional[int]:
+    try:
+        value = slot["standing"]["stats"]["score"]["value"]
+    except (KeyError, TypeError):
+        return None
+    return int(value) if isinstance(value, (int, float)) else None
 
 
 def _slot_name(slot: Dict[str, Any]) -> str:

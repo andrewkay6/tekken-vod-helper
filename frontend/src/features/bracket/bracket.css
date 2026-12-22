@@ -1,0 +1,317 @@
+/* The Bracket Picker window: the mockup's two columns, built from theme.css.
+
+  The shape is `#bracket` in prototypes/desktop-mockups/mockups.html — a 330px column of search
+  and tournament list on the left, and the board, its filter and the action bar down the right.
+  Every colour, radius and control size comes from the tokens, so nothing here restates the
+  design system; what is local is only the bracket's own geometry.
+
+  The board is one unified start.gg-style canvas: the cards and the round columns sit at the
+  spots `layout.ts` computed, absolutely positioned over an SVG layer of orthogonal connector
+  paths, so the canvas scrolls inside its own panel in both directions exactly as the legacy Tk
+  window panned a bracket that was wider than the screen. Below the desktop width the columns
+  stack, because a browser is still a supported fallback.
+*/
+
+.bracket {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.bracket__alerts {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bracket__alerts .card {
+  gap: 8px;
+}
+
+/* A credential or a project that is simply not there is a fact to act on, not an emergency. */
+.bracket__guidance {
+  border-color: var(--line2);
+}
+
+.bracket__conflict {
+  background: rgba(229, 72, 77, 0.1);
+  border-color: rgba(229, 72, 77, 0.6);
+}
+
+.bracket__columns {
+  display: flex;
+  flex: 1;
+  gap: 12px;
+  min-height: 0;
+}
+
+/* ---- the tournament column ----------------------------------------------- */
+
+.bracket__picker {
+  display: flex;
+  flex: 0 1 330px;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.bracket__list {
+  flex: 1;
+  min-height: 0;
+}
+
+/* A row is the picker's option: it is picked, not read. */
+.bracket__row {
+  cursor: pointer;
+}
+
+.bracket__row[aria-disabled="true"] {
+  color: var(--dim);
+  cursor: default;
+}
+
+.bracket__empty {
+  margin: 0;
+  padding: 10px;
+}
+
+/* ---- the board column ---------------------------------------------------- */
+
+.bracket__board {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.bracket__event {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0;
+}
+
+/* The event selector is the board's one selector: it appears only for a tournament with more
+   than one event, because Winners and Losers are one canvas and never tabs. */
+.bracket__event-select {
+  flex: none;
+}
+
+.bracket__event-select .input {
+  width: 210px;
+}
+
+.bracket__canvas {
+  background: #0f1116;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* ---- the unified canvas -------------------------------------------------- */
+
+/* The surface is exactly the size layout.ts computed: cards, headings and connectors all
+   resolve against it, and the canvas panel above scrolls it in both directions. */
+.bracket__surface {
+  flex: none;
+  margin: 10px;
+  position: relative;
+}
+
+.bracket__links {
+  left: 0;
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+}
+
+/* start.gg's own lines: thin, neutral, and the selected or hovered set's path in the accent. */
+.bracket__connector {
+  fill: none;
+  stroke: var(--line2);
+  stroke-width: 1.5;
+}
+
+.bracket__connector--hot {
+  stroke: var(--accent);
+}
+
+.bracket__section {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  margin: 0;
+  position: absolute;
+}
+
+.bracket__round {
+  position: absolute;
+}
+
+.bracket__round-heading {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- the set card -------------------------------------------------------- */
+
+/* One set: a two-row slot per player, the identifier badge in the gutter, the characters the
+   project knows as tags, and the state carried by the edge stripe, the border and the names. */
+.bracket__set {
+  background: var(--panel);
+  border: 1px solid var(--line2);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 0;
+  position: absolute;
+  text-align: left;
+}
+
+.bracket__set::after {
+  background: transparent;
+  bottom: 0;
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 3px;
+}
+
+.bracket__set-gutter {
+  align-items: center;
+  background: var(--panel2);
+  border-right: 1px solid var(--line);
+  border-radius: calc(var(--r-sm) - 1px) 0 0 calc(var(--r-sm) - 1px);
+  display: flex;
+  flex: none;
+  justify-content: center;
+  width: 22px;
+}
+
+.bracket__set-id {
+  color: var(--dim);
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bracket__set-rows {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.bracket__set-row {
+  align-items: center;
+  display: flex;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 8px;
+}
+
+.bracket__set-row + .bracket__set-row {
+  border-top: 1px solid var(--line);
+}
+
+.bracket__set-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bracket__set-tag {
+  color: var(--muted);
+  flex: none;
+  font-size: 10.5px;
+  margin-left: auto;
+}
+
+/* A pending set is a name not settled yet; a TBD slot says so. */
+.bracket__set--pending .bracket__set-name {
+  color: var(--muted);
+}
+
+.bracket__set-row--empty .bracket__set-name {
+  color: var(--dim);
+}
+
+/* A done set keeps its full-strength names and carries an ok edge. */
+.bracket__set--done::after {
+  background: var(--ok);
+}
+
+/* A live set pulses in the accent: the one thing on the board that is happening now. */
+.bracket__set--live {
+  border-color: var(--accent-line);
+  animation: bracket-live-pulse 1.8s ease-in-out infinite;
+}
+
+.bracket__set--live::after {
+  background: var(--accent);
+}
+
+@keyframes bracket-live-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(232, 23, 93, 0);
+  }
+  50% {
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+}
+
+.bracket__set:hover {
+  border-color: var(--accent-line);
+}
+
+/* The selected card is unmistakable: the accent ring, and no pulse competing with it. */
+.bracket__set--sel,
+.bracket__set--sel:hover {
+  animation: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* ---- the action bar ----------------------------------------------------- */
+
+.bracket__actions {
+  border-top: 1px solid var(--line);
+  flex: none;
+  padding-top: 10px;
+}
+
+.bracket__target {
+  width: 230px;
+}
+
+@media (max-width: 980px) {
+  .bracket__columns {
+    flex-direction: column;
+  }
+
+  .bracket__picker {
+    flex: none;
+    width: auto;
+  }
+
+  .bracket__list {
+    max-height: 240px;
+  }
+}

@@ -1,0 +1,77 @@
+# The installable distribution (packet 23a): `uv tool install <wheel>`, then `tvh`.
+#
+# The requirements files keep their job - they are how a development checkout and the
+# legacy desktop setup install their dependencies, and this file deliberately does not
+# read them: a build backend that resolves a requirements file needs the network and a
+# parser of its own, and the alternative is a second list of four pinned names. That
+# duplication is not trusted, it is tested: tests/distribution/test_pyproject.py
+# resolves requirements-server.txt and requirements-base.txt for Python 3.13 and fails
+# when the two lists disagree.
+#
+# The version is single-sourced from tekken_vod_helper.__version__ (dynamic, read from
+# the module's own AST by setuptools), and the built web UI is not in the repository:
+# scripts/build_release.py builds it and stages it at tekken_vod_helper/_web, which is
+# what the `_web` package data below packages. Building without that staging step
+# produces a wheel with no UI, which is why the release workflow runs the script and
+# never calls `pip wheel` directly.
+
+[build-system]
+requires = ["setuptools>=84,<85"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tekken-vod-helper"
+description = "Turn a local Tekken tournament recording into match clips, in your browser."
+readme = "README.md"
+requires-python = ">=3.13"
+dynamic = ["version"]
+dependencies = [
+  "fastapi>=0.165,<0.166",
+  "opentelemetry-api<1.46",
+  "uvicorn>=0.54,<0.55",
+  "Pillow>=12,<13",
+  "websocket-client>=1.8,<2",
+]
+
+[project.optional-dependencies]
+# The legacy Tk/customtkinter/VLC shell only (requirements-desktop-legacy.txt). Nothing
+# the `tvh` launcher runs imports any of it; it is here so an operator who still uses
+# `python -m tekken_vod_helper` from the same install can add it.
+desktop = [
+  "customtkinter>=5.2,<6",
+  "python-vlc>=3.0,<4",
+]
+
+[project.scripts]
+tvh = "tekken_vod_helper.launcher:main"
+
+[project.urls]
+Homepage = "https://github.com/andrewkay6/tekken-vod-helper"
+Releases = "https://github.com/andrewkay6/tekken-vod-helper/releases"
+
+[tool.setuptools.dynamic]
+version = { attr = "tekken_vod_helper.__version__" }
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+# Only the package: no tests/, scripts/, docs/ or frontend/ source in the wheel.
+# Namespace discovery is what lets the asset directories inside the package
+# (overlay_static/, _web/ and their own subdirectories) travel with it without
+# pretending to be importable Python packages; with plain `find`, setuptools warns
+# that each of them "would be ignored" while quietly adding them anyway.
+include = ["tekken_vod_helper*"]
+namespaces = true
+
+[tool.setuptools.package-data]
+"tekken_vod_helper" = [
+  "characters.txt",
+  "cutting-policy.md",
+  "*.png",
+  "*.ico",
+  "overlay_static/*",
+  "overlay_static/assets/*",
+  "_web/*",
+  "_web/assets/*",
+]

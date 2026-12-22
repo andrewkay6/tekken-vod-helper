@@ -1,0 +1,6 @@
+# Backend API dependencies for the full-stack app (packet 02 onward). Headless:
+# nothing here imports Tk, VLC or customtkinter. Supported backend Python: 3.13+.
+-r requirements-base.txt
+fastapi>=0.165,<0.166
+opentelemetry-api<1.46
+uvicorn>=0.54,<0.55

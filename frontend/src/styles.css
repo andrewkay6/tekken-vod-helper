@@ -1,0 +1,268 @@
+/* The frame: one window's worth of chrome around whatever screen is showing.
+
+  The tokens and the component classes live in theme.css, which is the mockups' design system
+  ported over; this file is only the parts of a window that a component class cannot express —
+  the height chain that keeps the page itself from ever scrolling, the mode switch's place in
+  the top bar, and the startup and secondary-window screens.
+
+  The app fills the window at the mockups' sizes (1280x820 for the VOD Editor): the body is
+  `overflow: hidden` and every list scrolls inside the panel that owns it. Below the desktop
+  widths the columns stack and the page is allowed to scroll, because a browser is still a
+  supported fallback and a clipped editor is worse than a long one.
+*/
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+}
+
+#root {
+  display: flex;
+  flex-direction: column;
+}
+
+.app {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* The mode switch sits at the right of the top bar; File/Mode/Tools/Help are the shell's
+   native menus, so nothing here draws them. */
+.mode__item {
+  border-radius: 5px;
+  color: var(--muted);
+  font-weight: 500;
+  padding: 3px 10px;
+  text-decoration: none;
+}
+
+.mode__item:hover {
+  color: var(--text);
+}
+
+.mode__item--current,
+.mode__item--current:hover {
+  background: var(--raise);
+  color: var(--text);
+}
+
+.workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  padding: 14px;
+}
+
+.workspace:focus {
+  outline: none;
+}
+
+/* A screen that is only a message still reads as one of the window's cards. */
+.workspace__panel {
+  align-content: start;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+}
+
+/* The editor brings its own cards and has to reach all four edges of the window. */
+.workspace__panel--editor {
+  background: none;
+  border: 0;
+  display: flex;
+  flex: 1;
+  gap: 10px;
+  min-height: 0;
+  padding: 0;
+}
+
+/* Overlay Control also brings its own cards, but it is one column that scrolls inside itself. */
+.workspace__panel--live {
+  background: none;
+  border: 0;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 0;
+}
+
+/* The Upload Manager brings the same shape: its own cards, its own columns, and a queue table
+   that scrolls inside the mode rather than growing the window. */
+.workspace__panel--uploads {
+  background: none;
+  border: 0;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 0;
+}
+
+.workspace__heading {
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 600;
+  margin: 0;
+}
+
+/* The VOD Editor is the window, so the mockup gives it no title to draw. The heading stays
+   for the outline and for the focus that follows a navigation. */
+.workspace__heading--hidden {
+  border: 0;
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+.workspace__heading:focus,
+.window__heading:focus,
+.window:focus {
+  outline: none;
+}
+
+.workspace__body {
+  color: var(--muted);
+  margin: 0;
+}
+
+/* ---- a secondary window --------------------------------------------------- */
+
+.window {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+}
+
+.window__heading {
+  font-size: 17px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.window__body {
+  color: var(--muted);
+  margin: 0;
+}
+
+/* A window that brings its own two columns scrolls inside them, so the frame stops scrolling. */
+.window--picker {
+  overflow: hidden;
+}
+
+/* ---- the startup states --------------------------------------------------- */
+
+/* A startup screen is not inside `.app`, so it centres itself in #root's column. */
+.screen {
+  align-content: start;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  margin: auto;
+  max-width: 60ch;
+  padding: 16px;
+}
+
+.screen__heading {
+  font-size: 17px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.screen__body {
+  color: var(--muted);
+  margin: 0;
+}
+
+/* The whole startup message is a live region, so it is announced when it appears. */
+.screen[role="status"] {
+  color: var(--muted);
+}
+
+/* ---- errors --------------------------------------------------------------- */
+
+.error-notice {
+  background: rgba(229, 72, 77, 0.1);
+  border: 1px solid rgba(229, 72, 77, 0.6);
+  border-radius: var(--r);
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding: 12px;
+}
+
+.error-notice__heading {
+  color: #ff8a8d;
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.error-notice__message {
+  margin: 0;
+}
+
+/* The code is a smaller detail line under the message the user actually reads. */
+.error-notice__code {
+  color: var(--muted);
+  font-size: 11.5px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---- the skip link -------------------------------------------------------- */
+
+/* Off-screen until it takes focus, so keyboard users get it and mouse users do not. */
+.skip-link {
+  background: var(--raise);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  left: 8px;
+  padding: 4px 10px;
+  position: absolute;
+  top: -3rem;
+  text-decoration: none;
+  z-index: 1;
+}
+
+.skip-link:focus {
+  top: 4px;
+}
+
+@media (max-width: 980px) {
+  body {
+    overflow: auto;
+  }
+
+  .app {
+    min-height: 100vh;
+  }
+
+  .workspace {
+    padding: 10px;
+  }
+}

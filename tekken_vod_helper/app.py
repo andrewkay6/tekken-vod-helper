@@ -6,14 +6,17 @@ import threading
 import tempfile
 import tkinter as tk
 import ctypes
-import hashlib
 import unicodedata
 import urllib.request
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from .ffmpeg_tools import FfmpegError, extract_frame, probe_duration, require_tool, slice_clip
+from . import boundary_review
+from . import boundary_review_flow
+from .services import exports as export_service
+from .services import upload_text as upload_text_service
 from .models import (
     DEFAULT_DESCRIPTION_BOILERPLATE,
     DEFAULT_OVERLAY_ACCENT_COLOR,
@@ -26,8 +29,8 @@ from .models import (
 from .obs_client import ObsClient, ObsError
 from .overlay_server import OverlayServer
 from .startgg_client import BracketSet, TournamentSummary, fetch_bracket_sets, fetch_owned_tournaments, normalize_tournament_slug
-from .thumbnails import Image, ImageTk, find_portrait, make_thumbnail
-from .util import parse_timestamp, safe_relative_name, seconds_to_timestamp, slugify, unique_sorted
+from .thumbnails import Image, find_portrait, make_thumbnail
+from .util import parse_timestamp, seconds_to_timestamp, unique_sorted
 from .windows_credentials import (
     CredentialError,
     delete_startgg_token,
@@ -47,6 +50,11 @@ try:
 except ImportError:  # pragma: no cover - keeps source importable before dependencies are installed
     ctk = None
 
+try:
+    from .desktop import images as desktop_images
+except ImportError:  # pragma: no cover - the shell reports the missing Tk bridge itself
+    desktop_images = None
+
 
 APP_BG = "#101216"
 APP_PANEL = "#181b22"
@@ -58,8 +66,8 @@ APP_ACCENT = DEFAULT_OVERLAY_ACCENT_COLOR
 APP_ACCENT_HOVER = "#c90f4c"
 TEMP_PROJECT_FILENAME = "tekken-vod-helper-recovery.tvh.json"
 TEMP_PROJECT_SAVE_INTERVAL_MS = 30000
-YOUTUBE_UPLOAD_DIRNAME = "_youtube_uploads"
-YOUTUBE_MANIFEST_FILENAME = "manifest.json"
+YOUTUBE_UPLOAD_DIRNAME = export_service.YOUTUBE_UPLOAD_DIRNAME
+YOUTUBE_MANIFEST_FILENAME = export_service.YOUTUBE_MANIFEST_FILENAME
 YOUTUBE_UPLOAD_ID_PATTERN = re.compile(r"(?<![a-z0-9])tvh[-_\s]+(\d{3})[-_\s]+([0-9a-f]{6})(?![a-z0-9])", re.IGNORECASE)
 YOUTUBE_THUMBNAIL_DIRNAME = "tekken-vod-helper-youtube-thumbnails"
 UPLOAD_MANAGER_YOUTUBE_PAGE_SIZE = 25
@@ -74,6 +82,42 @@ def _set_windows_app_user_model_id() -> None:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("KWTekken.TekkenVodHelper")
     except Exception:
         pass
+
+
+def _is_structural_review_action(action: str) -> bool:
+    """Whether an action can move a boundary, and so has to rebuild the clip tree as well as the card.
+
+    Listed in one place because it is the whole difference between a tree that updates and one that keeps
+    showing a clip that is no longer there. Applying a machine proposal moves a boundary; rejecting one
+    leaves every row exactly where it was, which is why the two verbs are not the same case.
+    """
+    if action == "proposal:apply":
+        return True
+    return action.startswith(("answer:", "nudge:", "end:", "start:", "orientation:", "claim",
+                              "undo", "undo-last"))
+
+
+def cut_mode_disclosure(reencode: bool) -> str:
+    """One line saying what the configured cut mode can promise about the bounds the plan names.
+
+    The plan's start is a frame's presentation time. A copy cannot begin on one unless it happens to be a
+    keyframe, which is worth a reviewer knowing before the export starts rather than after playback.
+    """
+    if reencode:
+        return ("re-encode, so each clip is intended to begin on the frame the plan names; the delivered "
+                "range is still not measured")
+    return ("stream copy, which can only begin on a keyframe, so a clip may start up to one GOP before the "
+            "planned start and end after the planned end. Settings has 'Re-encode for more exact cuts'.")
+
+
+def receipt_path_for(job) -> str:
+    """The receipt beside the clip it describes, named after that clip.
+
+    Every clip is written flat into the upload folder, so a fixed filename would leave one receipt for a
+    whole export and it would belong to whichever clip finished last. The promise has to travel with the
+    footage it is about.
+    """
+    return str(export_service.cut_receipt_path(job))
 
 
 class TekkenVodHelperApp(AppWindow):
@@ -100,6 +144,13 @@ class TekkenVodHelperApp(AppWindow):
         self.selected_index: Optional[int] = None
         self.preview_after_id: Optional[str] = None
         self.playback_after_id: Optional[str] = None
+        # Where a boundary clip is allowed to play to. Playback of saved evidence is a window, not the
+        # whole tape, and the reviewer should not have to watch for the stop.
+        self.review_stop_at: Optional[float] = None
+        self.review_seek_target: Optional[float] = None
+        self.review_seek_tries = 0
+        self._review_panel_object: Optional[boundary_review_flow.ReviewPanel] = None
+        self._review_shown: Optional[str] = None
         self.preview_photo = None
         self.vlc_instance = None
         self.vlc_player = None
@@ -439,11 +490,16 @@ class TekkenVodHelperApp(AppWindow):
 
         notebook = ttk.Notebook(right)
         notebook.grid(row=0, column=0, sticky="nsew")
+        self.workspace_notebook = notebook
         match_tab = ttk.Frame(notebook)
         notebook.add(match_tab, text="Matches")
+        review_tab = ttk.Frame(notebook)
+        notebook.add(review_tab, text="Boundary review")
+        self.review_tab = review_tab      # so a driver can address this tab alone, not every hidden frame
 
         self._build_video_panel(left)
         self._build_match_panel(match_tab)
+        self._build_review_panel(review_tab)
 
         self.upload_workspace = ttk.Frame(self.workspace, style="TFrame")
         self.upload_workspace.columnconfigure(0, weight=1)
@@ -976,6 +1032,565 @@ class TekkenVodHelperApp(AppWindow):
             command=self.generate_metadata_only,
         )
         self.metadata_button.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+    # -------------------------------------------------------------------------- boundary review
+
+    def _review_panel(self) -> boundary_review_flow.ReviewPanel:
+        """The controller behind the tab, rebuilt whenever a different project is loaded.
+
+        Every choice here is a call into :class:`boundary_review_flow.ReviewPanel`; the widgets only draw
+        what it reports and hand a button's action string back. That split is deliberate: this box cannot
+        import tkinter, so a control that lived only inside a callback would ship unverified. The flow is
+        tested against real projects, and what is left below is layout.
+        """
+        panel = self.__dict__.get("_review_panel_object")
+        if panel is None or panel.flow.state is not self.project_state:
+            panel = boundary_review_flow.ReviewPanel(self.project_state)
+            self.__dict__["_review_panel_object"] = panel
+        return panel
+
+    def _wrap_label(self, label: ttk.Label) -> ttk.Label:
+        """Keep a label's text inside whatever width Tk actually gave it.
+
+        ``wraplength`` is a pixel guess, and this panel is a scrolling frame inside a resizable notebook, so
+        every guess is wrong for somebody: at the recorded window size the source path wanted 1336 px and was
+        given 334, and the coverage line -- the two-account numbers that exist to stop a bad figure being
+        quoted -- was cut off too. Re-deriving the wrap from the label's own allocation makes truncation
+        impossible instead of unlikely, and the driver asserts it.
+        """
+        def resize(event) -> None:
+            wanted = max(80, int(event.width) - 2)
+            if int(event.width) > 1 and int(str(label.cget("wraplength")) or 0) != wanted:
+                label.configure(wraplength=wanted)
+
+        label.bind("<Configure>", resize)
+        return label
+
+    def _build_review_panel(self, parent: ttk.Frame) -> None:
+        """The review tab, built inside its own scrolling body.
+
+        Weighted rows alone were not enough: at a 900 px window the question card asked for more than the
+        notebook page had, Tk gave the queue and the hold list zero height, and a zero-height window is not
+        mapped at all -- the reviewer saw a panel with no list and no way to tell it was there. So the parts
+        keep their natural size and the tab scrolls, which costs a scrollbar and buys the guarantee that
+        every control is on screen.
+        """
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(0, weight=1)
+        canvas = tk.Canvas(parent, borderwidth=0, highlightthickness=0, background=APP_BG)
+        bar = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
+        body = ttk.Frame(canvas)
+        window_id = canvas.create_window((0, 0), window=body, anchor="nw")
+        canvas.configure(yscrollcommand=bar.set)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        bar.grid(row=0, column=1, sticky="ns")
+
+        def rescroll(_event=None) -> None:
+            canvas.configure(scrollregion=canvas.bbox("all") or (0, 0, 0, 0))
+
+        def resize(event) -> None:
+            canvas.itemconfigure(window_id, width=event.width)
+            rescroll()
+
+        body.bind("<Configure>", rescroll)
+        canvas.bind("<Configure>", resize)
+        # The pointer has to work where the reviewer is looking, not only over bare canvas.
+        for widget in (canvas, body):
+            widget.bind("<Button-4>", lambda _e: canvas.yview_scroll(-1, "units"))
+            widget.bind("<Button-5>", lambda _e: canvas.yview_scroll(1, "units"))
+            widget.bind("<MouseWheel>", lambda e: canvas.yview_scroll(
+                -1 * int(e.delta / 120) if e.delta else 0, "units"))
+        self.review_scroll_canvas = canvas
+
+        body.columnconfigure(0, weight=1)
+
+        source = ttk.Frame(body)
+        source.grid(row=0, column=0, sticky="ew", pady=(8, 6))
+        source.columnconfigure(1, weight=1)
+        self.review_source_var = tk.StringVar(value="No video chosen")
+        ttk.Label(source, text="Source").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self._wrap_label(ttk.Label(source, textvariable=self.review_source_var, style="Muted.TLabel",
+                                   anchor="w", justify="left")).grid(row=0, column=1, sticky="ew")
+        ttk.Button(source, text="Choose video...", width=16,
+                   command=self._review_choose_source).grid(row=0, column=2, padx=(6, 0))
+
+        views = ttk.Frame(body)
+        views.grid(row=1, column=0, sticky="ew")
+        self.review_summary_var = tk.StringVar(value="")
+        self.review_message_var = tk.StringVar(value="")
+        for column, name in enumerate(("open", "deferred", "answered")):
+            ttk.Button(views, text=name.title(), width=10,
+                       command=lambda view=name: self._review_press("view:" + view)).grid(
+                row=0, column=column, padx=(0, 4))
+        self._wrap_label(ttk.Label(views, textvariable=self.review_summary_var, style="Muted.TLabel",
+                                       justify="left")).grid(row=0, column=3, sticky="w", padx=(10, 0))
+
+        tree_frame = ttk.Frame(body)
+        tree_frame.grid(row=2, column=0, sticky="nsew", pady=(6, 4))
+        tree_frame.columnconfigure(0, weight=1)
+        tree_frame.rowconfigure(0, weight=1)
+        columns = ("kind", "state", "start", "end", "why")
+        self.review_tree = ttk.Treeview(tree_frame, columns=columns, show="headings",
+                                        selectmode="browse", height=8)
+        for column, heading, width in (("kind", "Question", 92), ("state", "State", 74),
+                                       ("start", "Start", 82), ("end", "End", 82),
+                                       ("why", "Why it is asked", 330)):
+            self.review_tree.heading(column, text=heading)
+            self.review_tree.column(column, width=width, stretch=(column == "why"), anchor="w")
+        self.review_tree.grid(row=0, column=0, sticky="nsew")
+        review_scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=self.review_tree.yview)
+        review_scroll.grid(row=0, column=1, sticky="ns")
+        self.review_tree.configure(yscrollcommand=review_scroll.set)
+        self.review_tree.bind("<<TreeviewSelect>>", self._review_selected)
+
+        card = ttk.LabelFrame(body, text="Question", padding=8)
+        card.grid(row=3, column=0, sticky="nsew", pady=(4, 4))
+        card.columnconfigure(0, weight=1)
+        self.review_ask_var = tk.StringVar(value="")
+        ask_label = ttk.Label(card, textvariable=self.review_ask_var)
+        ask_label.configure(font=("Segoe UI Semibold", 14))
+        ask_label.grid(row=0, column=0, sticky="w")
+        # A wraplength is a pixel guess, and at the recorded window size the "why" sentence ran off the end
+        # of the card: the reviewer saw "the round clock already reads 58 at the candidate insta" and no
+        # reason. A read-only Text wraps to whatever width it is given, so nothing can be cut off.
+        self.review_explain = tk.Text(card, height=4, state="disabled", wrap="word")
+        self._style_text_widget(self.review_explain)
+        self.review_explain.grid(row=1, column=0, sticky="nsew", pady=(2, 2))
+        self.review_note_var = tk.StringVar(value="")
+        note_row = ttk.Frame(card)
+        note_row.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        note_row.columnconfigure(1, weight=1)
+        ttk.Label(note_row, text="Reason (needed to accept a partial)").grid(row=0, column=0,
+                                                                             padx=(0, 6))
+        self.review_note_entry = ttk.Entry(note_row, textvariable=self.review_note_var)
+        self.review_note_entry.grid(row=0, column=1, sticky="ew")
+        self.review_answer_frame = ttk.Frame(card)
+        self.review_answer_frame.grid(row=4, column=0, sticky="ew", pady=(8, 0))
+        for column in range(2):
+            self.review_answer_frame.columnconfigure(column, weight=1, uniform="review-actions")
+        self.review_nudge_frame = ttk.Frame(card)
+        self.review_nudge_frame.grid(row=5, column=0, sticky="ew", pady=(4, 0))
+        for column in range(6):
+            self.review_nudge_frame.columnconfigure(column, weight=1)
+        self.review_evidence = tk.Text(card, height=5, state="disabled", wrap="word")
+        self._style_text_widget(self.review_evidence)
+        self.review_evidence.grid(row=5, column=0, sticky="nsew", pady=(8, 0))
+
+        held_frame = ttk.Frame(body)
+        held_frame.grid(row=4, column=0, sticky="nsew")
+        held_frame.columnconfigure(0, weight=1)
+        held_frame.rowconfigure(3, weight=1)
+        self._wrap_label(ttk.Label(held_frame, justify="left",
+                                   text="Footage no export would write: clips on hold, and stretches of "
+                                        "the recording no candidate covers")).grid(row=0, column=0,
+                                                                                   sticky="ew")
+        self.review_coverage_var = tk.StringVar(value="")
+        self.review_boundary_note_var = tk.StringVar(value="")
+        self._wrap_label(ttk.Label(held_frame, textvariable=self.review_coverage_var,
+                                       style="Muted.TLabel", justify="left")).grid(row=1, column=0,
+                                                                                   sticky="ew",
+                                                                                   pady=(0, 2))
+        self._wrap_label(ttk.Label(held_frame, textvariable=self.review_boundary_note_var,
+                                       style="Muted.TLabel", justify="left")).grid(row=2, column=0,
+                                                                                    sticky="ew")
+        columns = ("kind", "edge", "from", "to", "seconds", "evidence", "why")
+        self.review_unresolved_tree = ttk.Treeview(held_frame, columns=columns, show="headings",
+                                                   height=5, selectmode="browse")
+        for column, heading, width in (("kind", "What", 76), ("edge", "Where it is", 92),
+                                       ("from", "From", 86), ("to", "To", 86),
+                                       ("seconds", "Seconds", 66),
+                                       ("evidence", "Play in saved evidence?", 168),
+                                       ("why", "Why it is on this list", 300)):
+            self.review_unresolved_tree.heading(column, text=heading)
+            self.review_unresolved_tree.column(column, width=width,
+                                               stretch=(column == "why"), anchor="w")
+        self.review_unresolved_tree.grid(row=3, column=0, sticky="nsew")
+        held_scroll = ttk.Scrollbar(held_frame, orient="vertical",
+                                    command=self.review_unresolved_tree.yview)
+        held_scroll.grid(row=3, column=1, sticky="ns")
+        self.review_unresolved_tree.configure(yscrollcommand=held_scroll.set)
+        footage = ttk.Frame(held_frame)
+        footage.grid(row=4, column=0, sticky="w", pady=(4, 2))
+        ttk.Button(footage, text="Play the selected footage",
+                   command=self._review_play_unresolved).grid(row=0, column=0, sticky="w")
+        # Watching an unclaimed stretch and having nowhere to put the answer is how a match stays outside
+        # the export forever, so this list carries the two things a watcher can honestly say about it: make
+        # it a row, or write down what it was.
+        ttk.Button(footage, text="Claim it as a match",
+                   command=self._review_claim_unresolved).grid(row=0, column=1, sticky="w",
+                                                               padx=(6, 0))
+        self.review_dispose_var = tk.StringVar(value="Note what the footage was...")
+        # The wording comes from the controller's own list, so a button here cannot offer a disposition the
+        # journal does not recognise, and a new disposition shows up without touching this file.
+        self.review_dispose_choices = sorted(boundary_review.FOOTAGE_DISPOSITIONS.items())
+        dispose = ttk.Combobox(footage, textvariable=self.review_dispose_var, state="readonly", width=30,
+                               values=[label for _kind, label in self.review_dispose_choices])
+        dispose.grid(row=0, column=2, sticky="w", padx=(6, 0))
+        dispose.bind("<<ComboboxSelected>>", self._review_dispose_unresolved)
+        self.review_held = self.review_unresolved_tree      # the driver's room-check name for this part
+
+        self._wrap_label(ttk.Label(body, textvariable=self.review_message_var, style="Muted.TLabel",
+                                       justify="left")).grid(row=5, column=0, sticky="ew", pady=(2, 8))
+        self._review_refresh()
+
+    def _review_refresh(self) -> None:
+        view = self._review_panel().state_view()
+        self._review_refreshing = True
+        try:
+            source = view["source"]
+            self.review_source_var.set(source["video_path"] if source["has_source"] else
+                                       "No video chosen - the queue and its saved evidence still work, "
+                                       "but nothing can be played")
+            summary = view["summary"]
+            # Four counts, four names. "accepted" used to be one word doing the work of all of them, which
+            # is how an unreviewed candidate with no start evidence ended up reported as an accepted
+            # boundary; the label now has nowhere to collapse them back together.
+            self.review_summary_var.set(
+                "{open} open - {deferred} unsure - {answered} answered | exportable {exportable}, "
+                "held {held} | start: {machine_supported_starts} supported / "
+                "{unknown_starts} unknown / {machine_contradicted_starts} contradicting | "
+                "{start_readings_conflict} have readings that disagree | "
+                "{openings_needing_review} need a reading | operator accepted "
+                "{operator_accepted}, {operator_approved_partials} approved as partial | independently "
+                "validated {independently_validated} | {machine_proposals_pending} machine proposals "
+                "awaiting a decision | {unplaced_seconds:.1f}s unplaced | "
+                "no inference".format(**summary))
+            self.review_message_var.set(view["message"])
+            self.review_tree.delete(*self.review_tree.get_children())
+            for row in view["rows"]:
+                self.review_tree.insert(
+                    "", "end", iid=row["fingerprint"],
+                    values=(row["kind"], row["state"], seconds_to_timestamp(row["start"] or 0.0),
+                            seconds_to_timestamp(row["end"] or 0.0) if row["end"] else "-",
+                            row["why"]))
+            # Remember which row this render is standing on *before* the selection event can reach the
+            # callback: rebuilding the tree fires <<TreeviewSelect>>, and a callback that re-renders is an
+            # infinite loop that only shows up once anything actually drives the widgets.
+            self._review_shown = None if view["question"] is None else view["question"]["fingerprint"]
+            if view["question"] is not None:
+                self.review_tree.selection_set(view["question"]["fingerprint"])
+            question = view["question"]
+            for frame in (self.review_answer_frame, self.review_nudge_frame):
+                for child in frame.winfo_children():
+                    child.destroy()
+            if question is None:
+                self.review_ask_var.set("Nothing left in this view.")
+                self._set_review_text(self.review_explain, "")
+                self._set_review_text(self.review_evidence, "")
+            else:
+                self.review_ask_var.set(question["ask"])
+                self._set_review_text(self.review_explain, self._review_explain_text(question))
+                for position, button in enumerate(question["controls"]):
+                    # Two to a row: the labels are sentences ("Set opening to current time"), and a fourth
+                    # column with no room left is a button Tk never maps -- present in the tree, invisible
+                    # to the reviewer. The driver asserts every control is on screen so this cannot regress.
+                    ttk.Button(self.review_answer_frame, text=button["label"], width=30,
+                               state=("normal" if button.get("enabled", True) else "disabled"),
+                               command=lambda action=button["action"]: self._review_press(action)
+                               ).grid(row=position // 2, column=position % 2,
+                                      padx=(0, 4), pady=2, sticky="ew")
+                for column, button in enumerate(question["nudge_buttons"]):
+                    ttk.Button(self.review_nudge_frame, text=button["label"], width=8,
+                               command=lambda action=button["action"]: self._review_press(action)
+                               ).grid(row=0, column=column, padx=(0, 3))
+                self._set_review_text(self.review_evidence, self._review_evidence_text(question))
+            self._review_fill_unresolved(view)
+        finally:
+            self._review_refreshing = False
+
+    def _set_review_text(self, widget: tk.Text, text: str) -> None:
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", text)
+        widget.configure(state="disabled")
+
+    def _review_evidence_text(self, question: Dict[str, object]) -> str:
+        """Signals first, what they are taken to mean second, and never a number nobody named."""
+        evidence = question["evidence"]
+        consequence = question["consequence"]
+        lines = ["Signals: conclusion %s; winner confirmation %s; game wins %s; concluded by %s"
+                 % (evidence.get("conclusion_signals"), evidence.get("winner_confirmations"),
+                    evidence.get("game_wins"), evidence.get("concluded_by"))]
+        if evidence.get("start_clock_at_boundary") is not None:
+            lines.append("Round clock read at the opening: %s (60 does not prove a first round, and a "
+                         "non-fighting frame does not prove a set ended)"
+                         % evidence["start_clock_at_boundary"])
+        clip = evidence.get("clip") or {}
+        if clip.get("basis"):
+            lines.append("This clip's end is taken from: %s" % clip["basis"])
+        if clip.get("excluded_gameplay"):
+            lines.append("The clip loses: %s" % json.dumps(clip["excluded_gameplay"]))
+        if clip.get("included_past_recorded_end"):
+            lines.append("The clip also claims: %s" % json.dumps(clip["included_past_recorded_end"]))
+        lines.append("Export now: %s" % ("held - %s" % "; ".join(consequence.get("reasons") or ["?"])
+                                         if consequence.get("held") else
+                                         "%.3f to %s" % (question["segment"]["start"],
+                                                         clip.get("end"))))
+        decision = question.get("decision")
+        if decision:
+            lines.append("On the record: %s (%s)%s" % (decision.get("answer"), decision.get("status"),
+                                                       " - " + decision.get("invalidated_reason", "")
+                                                       if decision.get("invalidated_reason") else ""))
+        return "\n".join(lines)
+
+    def _review_explain_text(self, question: Dict[str, object]) -> str:
+        """Why this is being asked, in one block that cannot be cut off by a window edge."""
+        boundary = question["boundary"]
+        late = boundary.get("late_by_at_least_seconds")
+        earliest = boundary.get("earliest_supported_opening")
+        lines = [question["why"]]
+        lines.append("Boundary: %s (%s). Playback window %.3f-%.3f, no new analysis."
+                     % ("%.3f" % boundary["at"] if boundary["at"] is not None else "unknown",
+                        question["state"], question["context"]["play_from"],
+                        question["context"]["play_to"]))
+        if late:
+            lines.append("Saved clock evidence says the round was already running: this opening is at "
+                         "least %.1f s late, which means the clip starts on play in progress. Move it to "
+                         "the current time, nudge it, or accept the partial with a reason." % late)
+        if earliest is not None:
+            lines.append("Earliest opening the saved rows name: %.3f." % earliest)
+        offered = question.get("proposal")
+        if offered:
+            # The button under this block says "Apply this proposal", so the number it would apply, the number
+            # it would replace, and how wide the sampling says that instant is have to be on the screen first.
+            # Without them the reviewer is being asked to accept an invisible edit -- and a machine suggestion
+            # is only safe to expose because it is visibly a suggestion.
+            moved = offered.get("distance_seconds")
+            lines.append(
+                "Machine proposal (yours to apply, reject, or leave): move the %s from %.3f to %.3f, %s. "
+                "Sampling width %s. %s%s"
+                % (offered.get("kind") or "boundary", float(offered.get("current") or 0.0),
+                   float(offered.get("at") or 0.0),
+                   ("%+.3f s" % moved) if moved is not None else "distance unknown",
+                   offered.get("uncertainty_text") or "unknown", offered.get("why") or "",
+                   " Frame: %s." % offered["evidence"]["frame"]
+                   if (offered.get("evidence") or {}).get("frame") else ""))
+        if boundary.get("evidence_describes_boundary") is False:
+            # The row moved. Say which frame the saved reading belongs to instead of quoting it here.
+            lines.append("Start evidence: %s" % (boundary.get("needs_review_why")
+                                                 or "the saved reading no longer describes this instant"))
+        return "\n".join(lines)
+
+    def _review_fill_unresolved(self, view: Dict[str, object]) -> None:
+        """The footage an export would not write, listed in tape order and selectable."""
+        tree = self.review_unresolved_tree
+        tree.delete(*tree.get_children())
+        for row in view["unresolved"]:
+            tree.insert("", "end",
+                        iid="%s|%s|%s" % (row["kind"], row["from"], row["to"]),
+                        values=(row["kind"].upper(), row.get("edge") or "-",
+                                seconds_to_timestamp(row["from"] or 0.0),
+                                seconds_to_timestamp(row["to"] or 0.0) if row["to"] is not None else "-",
+                                ("%.1f" % row["seconds"]) if row.get("seconds") is not None else "-",
+                                # What the saved game spans say, never a claim that anybody watched the
+                                # stretch: "no play seen" reads like an empty segment somebody inspected,
+                                # and the only thing this column can prove is that no reconstructed game
+                                # span reaches this far.
+                                {True: "saved game span reaches it",
+                                 False: "no saved game span reaches it",
+                                 None: "unknown"}[row.get("gameplay_seen_in_saved_evidence")],
+                                row["why"]))
+        coverage = (view.get("coverage") or {})
+        sequence = coverage.get("sequence") or {}
+        boundary = coverage.get("boundary_summary") or {}
+        lines = []
+        if sequence:
+            lines.append("Saved sequence: %s (%s row(s)%s). %s"
+                         % (sequence.get("kind") or "none", sequence.get("rows_read", 0),
+                            ", digest %s" % sequence.get("sha256")
+                            if sequence.get("digest_matches") else "", sequence.get("reason") or ""))
+        if boundary.get("note"):
+            lines.append("Boundary claims: %s" % boundary["note"])
+        seen = view.get("footage_coverage") or {}
+        if seen.get("records"):
+            # The count of what was watched, said beside the count of what was not: a half-finished note
+            # pass is not a reviewed recording, and the page should not be able to suggest that it was.
+            lines.append("Footage somebody has described: %.1f s in %d record(s); %.1f s of the tape has "
+                         "no record at all. An annotation is an observation about footage, never a reviewed "
+                         "or validated boundary."
+                         % (seen.get("seconds_annotated") or 0.0, seen.get("records") or 0,
+                            seen.get("seconds_unwatched") or 0.0))
+        elif seen.get("seconds_unwatched") is not None:
+            lines.append("Nothing on this list has been described yet: all %.1f s of the tape is unwatched "
+                         "as far as this project knows." % seen["seconds_unwatched"])
+        if lines:
+            self.review_boundary_note_var.set("\n".join(lines))
+        self.review_coverage_var.set(
+            "Candidates cover {c:.1f} s; exports would write {j:.1f} s; uncovered by exports {u:.1f} s in "
+            "{n} stretch(es) (tape is {d:.1f} s).".format(
+                c=coverage.get("candidates_seconds") or 0.0,
+                j=coverage.get("jobs_seconds") or 0.0,
+                u=coverage.get("uncovered_seconds") or 0.0,
+                n=coverage.get("uncovered_intervals") or 0,
+                d=coverage.get("duration") or 0.0))
+
+    def _review_play_unresolved(self) -> None:
+        """Watch a stretch of tape that no clip claims -- where a missed match would actually be."""
+        chosen = self.review_unresolved_tree.selection()
+        if not chosen:
+            self.log("Select a row in the uncovered-footage list first: each one is a stretch of this "
+                     "recording that no export would write.")
+            return
+        kind, start, end = chosen[0].split("|")
+        self._review_press("play-interval:%s_%s" % (start, end if end != "None" else start))
+
+    def _review_claim_unresolved(self) -> None:
+        """Say what the list of unclaimed footage could never be told: that a match is in it.
+
+        The row arrives with no machine evidence, and its opening stays an open question; naming an end is
+        the operator's own decision about where the footage stops. Creating it accepts nothing and validates
+        nothing -- it only puts the stretch in front of the questions that can.
+        """
+        interval = self._review_selected_interval()
+        if interval is None:
+            return
+        self._review_press("claim-interval:" + interval)
+
+    def _review_dispose_unresolved(self, _event=None) -> None:
+        """Write down what a stretch of footage was, without pretending it was a reviewed boundary."""
+        interval = self._review_selected_interval()
+        if interval is None:
+            return
+        chosen = getattr(self, "review_dispose_var", None)
+        wanted = chosen.get() if chosen else ""
+        kind = next((key for key, label in self.review_dispose_choices if label == wanted), "")
+        if not kind:
+            self.log("Choose what the footage was first, from the list beside this button: the note has to "
+                     "say which of the five things you saw.")
+            return
+        self._review_press("dispose:%s:%s" % (kind, interval))
+
+    def _review_selected_interval(self) -> Optional[str]:
+        """The ``from_to`` pair the uncovered-footage list is standing on, or a nudge to pick a row."""
+        chosen = self.review_unresolved_tree.selection()
+        if not chosen:
+            self.log("Select a row in the uncovered-footage list first: each one is a stretch of this "
+                     "recording that no export would write.")
+            return None
+        kind, start, end = chosen[0].split("|")
+        if kind != "gap":
+            self.log("%s is footage a clip already claims and holds, not a stretch nobody marked: answer "
+                     "its own question instead of claiming it twice." % kind.upper())
+            return None
+        return "%s_%s" % (start, end if end != "None" else start)
+
+    def _review_selected(self, _event=None) -> str:
+        """Follow a reviewer's click, and only a click.
+
+        Redrawing the queue selects a row too, so the callback compares against the row the last render
+        already stood on and returns otherwise. Without that test a refresh re-enters itself forever --
+        the first recursion this box ever caught, and it took actually driving the widgets to see it.
+        """
+        selection = self.review_tree.selection()
+        chosen = selection[0] if selection else None
+        if getattr(self, "_review_refreshing", False) or chosen == self.__dict__.get("_review_shown"):
+            return ""
+        if chosen:
+            self._review_press("select:" + chosen)
+        return ""
+    def _review_press(self, action: str) -> None:
+        if action == "bracket:pick":
+            self._review_choose_bracket()
+            return
+        panel = self._review_panel()
+        panel.set_current_time(self.current_time)
+        note = self.review_note_var.get().strip() if hasattr(self, "review_note_var") else ""
+        message = panel.press(action, note=note)
+        structural = _is_structural_review_action(action)
+        if action.startswith("play") and panel.playback:
+            self._review_play(panel.playback)
+            panel.playback = None
+        if message:
+            self.log(message)
+        self._review_refresh()
+        if structural:
+            self._refresh_tree()
+            if hasattr(self, "video_surface"):
+                self._load_selected_form()
+
+    def _review_choose_bracket(self) -> None:
+        """Point the existing start.gg picker at the row the review tab is standing on.
+
+        The picker already handles loading a bracket, filtering it to this event and remembering the last
+        set; what it did not know was which row a reviewer was mid-question about, so the match list is
+        moved to that row first and the normal apply path records the pairing with its provenance.
+        """
+        start = self._review_target_start()
+        if start is not None:
+            matches = self.project_state.sorted_matches()
+            position = next((i for i, match in enumerate(matches) if match.start == start), None)
+            if position is not None:
+                self.match_tree.selection_set(str(position))
+                self.selected_index = position
+                self._load_selected_form()
+        self.open_startgg_bracket_picker("vod")
+
+    def _review_play(self, window: Dict[str, object]) -> None:
+        """Play the short window around the boundary in the recording that is already open.
+
+        Nothing is rendered or analysed here: it is a seek in the player the app already has, and a pause
+        at the far edge. The re-seek matters -- VLC accepts a ``set_time`` issued before it has parsed the
+        media and then ignores it, which on the real 23 GB BB9 file meant "play this boundary" started the
+        tape at 0:00.5. A boundary clip that opens on the wrong second of the recording is worse than no
+        clip, so the target is re-issued until it actually lands.
+        """
+        if not self.project_state.video_path:
+            self.log("No video chosen for this project, so the boundary cannot be played. Choose the "
+                     "recording above; the queue itself needs no video and costs no inference.")
+            return
+        start = float(window["from"])
+        self.review_stop_at = float(window["to"])
+        self.review_seek_target = start
+        self.review_seek_tries = 0
+        self._ensure_vlc_player_for_seek()
+        self.scrub_var.set(start)
+        self._seek_to_time(start)
+        self.start_playback()
+        self._review_reseek()
+        self.log("Playing %.3f-%.3f around the boundary." % (start, self.review_stop_at))
+
+    def _review_reseek(self) -> None:
+        target = self.__dict__.get("review_seek_target")
+        if target is None:
+            return
+        player = self.vlc_player
+        if player is not None and abs(player.get_time() / 1000.0 - target) <= 1.0:
+            self.review_seek_target = None       # the boundary is on screen; nothing more to do
+            return
+        self.review_seek_tries = int(self.__dict__.get("review_seek_tries") or 0) + 1
+        if self.review_seek_tries >= 12:
+            self.review_seek_target = None
+            self.log("Could not reach %.3f in this recording after 12 attempts, so the clip is playing "
+                     "from wherever VLC got to - do not treat this pass as the boundary window." % target)
+            return
+        if player is not None:
+            self._seek_vlc(target)
+        self.after(300, self._review_reseek)
+
+    def _review_choose_source(self) -> None:
+        """Point the project at its recording without leaving the review tab."""
+        path = filedialog.askopenfilename(
+            title="Choose the recording this review is about",
+            filetypes=[("Video files", "*.mkv *.mp4 *.mov *.avi *.ts"), ("All files", "*.*")])
+        if not path:
+            return
+        self.project_state.video_path = path
+        try:
+            self.project_state.duration = probe_duration(path) or self.project_state.duration
+        except FfmpegError as exc:
+            self.show_copyable_error("ffprobe required", exc)
+        self.stop_playback()
+        self._update_video_summary()
+        self._review_refresh()
+        self.log("Review source set to {}".format(path))
+
+    def _review_target_start(self) -> Optional[float]:
+        """The row the review tab is pointing at, so the bracket picker can target it."""
+        panel = self.__dict__.get("_review_panel_object")
+        if panel is None or not panel.selected:
+            return None
+        item = panel.flow.item(panel.selected, view="all")
+        return None if item is None else item["segment"]["start"]
 
     def _build_upload_manager_panel(self, parent: ttk.Frame) -> None:
         parent.columnconfigure(0, weight=1)
@@ -2387,10 +3002,18 @@ class TekkenVodHelperApp(AppWindow):
         if not self.overlay_description_var.get().strip():
             self.overlay_description_var.set(self.event_var.get().strip() or bracket_set.event_name)
         self.overlay_subtitle_var.set(bracket_set.round_name)
+        # Same rule as the match panel: if this player's character is already on the overlay it was put
+        # there deliberately, and a remembered default must not silently replace it mid-broadcast.
+        overlay_slots = [{"player": self.overlay_p1_var.get(),
+                          "character": self.overlay_character1_var.get()},
+                         {"player": self.overlay_p2_var.get(),
+                          "character": self.overlay_character2_var.get()}]
         self.overlay_p1_var.set(bracket_set.player1)
         self.overlay_p2_var.set(bracket_set.player2)
-        self.overlay_character1_var.set(self._remembered_player_character(bracket_set.player1))
-        self.overlay_character2_var.set(self._remembered_player_character(bracket_set.player2))
+        self.overlay_character1_var.set(self._character_for_player(bracket_set.player1,
+                                                                   slots=overlay_slots))
+        self.overlay_character2_var.set(self._character_for_player(bracket_set.player2,
+                                                                    slots=overlay_slots))
         self.reset_overlay_scores()
         self.project_state.players = unique_sorted(self.project_state.players + [bracket_set.player1, bracket_set.player2])
         self.project_state.characters = unique_sorted(
@@ -2406,10 +3029,25 @@ class TekkenVodHelperApp(AppWindow):
         if bracket_set is None:
             messagebox.showinfo("Select a set", "Load and select a start.gg set first.")
             return
+        # What is already on screen and on the selected segment counts as observation: it is what the
+        # recording or the reviewer put there, and a remembered default may not erase it.
+        index = self._selected_tree_index()
+        segment = self.project_state.matches[index] if index is not None else None
+        slots = [{"player": self.player1_var.get(), "character": self.character1_var.get()},
+                 {"player": self.player2_var.get(), "character": self.character2_var.get()}]
+        if segment is not None:
+            slots.append({"player": segment.player1, "character": segment.character1})
+            slots.append({"player": segment.player2, "character": segment.character2})
+        observed = {side: self._character_for_player(getattr(bracket_set, side), segment=segment,
+                                                     slots=slots)
+                    for side in ("player1", "player2")}
+        replaced = [side for side in observed
+                    if observed[side]
+                    and observed[side] != self._remembered_player_character(getattr(bracket_set, side))]
         self.player1_var.set(bracket_set.player1)
         self.player2_var.set(bracket_set.player2)
-        self.character1_var.set(self._remembered_player_character(bracket_set.player1))
-        self.character2_var.set(self._remembered_player_character(bracket_set.player2))
+        self.character1_var.set(observed["player1"])
+        self.character2_var.set(observed["player2"])
         self.round_var.set(bracket_set.round_name)
         if not self.event_var.get().strip():
             self.event_var.set(bracket_set.event_name)
@@ -2418,8 +3056,25 @@ class TekkenVodHelperApp(AppWindow):
         self._remember_player_character(bracket_set.player1, self.character1_var.get())
         self._remember_player_character(bracket_set.player2, self.character2_var.get())
         self._refresh_combo_values()
-        if self._selected_tree_index() is not None:
-            self.apply_match_details()
+        if replaced:
+            # Say which way the call went: a familiar name paired with an unfamiliar character needs to
+            # read as evidence from the tape, not as a stale default that nobody checked.
+            self.log("Kept the observed character over the remembered default for {}".format(
+                ", ".join(sorted({getattr(bracket_set, side) for side in replaced}))))
+        if index is not None:
+            self.apply_match_details(source="start.gg")
+            matches = self.project_state.sorted_matches()
+            if matches[index].recovery:
+                # A bracket match says *who* is playing. It never says where the footage begins, and it
+                # does not bind a character to a side: the listing is unordered, so the orientation stays
+                # an open question the reviewer has to answer.
+                try:
+                    self._review_panel().flow.assign_bracket_set(
+                        matches[index].start, [bracket_set.player1, bracket_set.player2],
+                        label=bracket_set.label)
+                    self._review_refresh()
+                except boundary_review.InvalidAnswer as exc:
+                    self.show_copyable_error("Could not record the bracket match", exc)
             self.log("Applied start.gg set to selected match: {}".format(bracket_set.label))
         else:
             self.log("Loaded start.gg set into match fields: {}".format(bracket_set.label))
@@ -2636,10 +3291,13 @@ class TekkenVodHelperApp(AppWindow):
             self.project_state.characters = self._load_default_characters()
         self.project_path = project_path
         self.temporary_project_dismissed = False
+        self.__dict__["_review_panel_object"] = None       # the old panel points at the old project
+        self.__dict__.pop("_clip_reports", None)
         self._state_to_controls()
         self._refresh_combo_values()
         self._refresh_tree()
         self._update_video_summary()
+        self._review_refresh()
         self._schedule_preview()
         self.log("{}: {}".format(log_label, path))
         return True
@@ -2987,6 +3645,14 @@ class TekkenVodHelperApp(AppWindow):
             self._schedule_playback_tick()
             return
         self.current_time = min(current_ms / 1000.0, max(self.project_state.duration, 0.0))
+        stop_at = self.__dict__.get("review_stop_at")
+        if stop_at is not None and self.current_time >= stop_at - 0.05:
+            # A boundary clip is a window, and a reviewer watching the next set's opening is not watching
+            # the boundary they were asked about. Pause at the edge; the operator decides what to play next.
+            self.review_stop_at = None
+            self.pause_playback()
+            self.log("Paused at the end of the boundary window.")
+            return
         self.updating_playback_time = True
         try:
             self.scrub_var.set(self.current_time)
@@ -3063,6 +3729,10 @@ class TekkenVodHelperApp(AppWindow):
             self.show_copyable_error("Invalid end time", "Match end must be after the match start.")
             return
 
+        if self._apply_human_end(match, end):
+            self._refresh_tree(select_start=match.start)
+            return
+
         match.end = end
         self.project_state.matches = matches
         self._refresh_tree(select_start=match.start)
@@ -3125,6 +3795,42 @@ class TekkenVodHelperApp(AppWindow):
         self.end_var.set(seconds_to_timestamp(end))
         self.set_selected_end()
 
+    def _apply_human_start(self, match: MatchSegment, start: float) -> bool:
+        """Route a typed opening through the journal when the row carries machine evidence.
+
+        Returns False for a hand-made row, where the flat field *is* the operator's decision and the
+        app's long-standing behaviour is the right one.
+        """
+        if not match.recovery:
+            return False
+        try:
+            self._review_panel().flow.move_start(
+                self._review_panel().flow.start_fingerprint(match.start), start)
+        except boundary_review.InvalidAnswer as exc:
+            self.show_copyable_error("Opening refused", exc)
+            return True
+        self.log("Recorded a human opening of {} for the row at {}.".format(
+            seconds_to_timestamp(start), seconds_to_timestamp(match.start)))
+        return True
+
+    def _apply_human_end(self, match: MatchSegment, end: Optional[float]) -> bool:
+        """The same for an ending: writing ``match.end`` alone never outranked ``recovery.clip_end_at``.
+
+        That is why an end typed over a recovered clip used to be ignored at export. ``None`` withdraws
+        the human end and lets the padded conclusion govern again.
+        """
+        if not match.recovery:
+            return False
+        try:
+            self._review_panel().flow.set_human_end(match.start, end)
+        except boundary_review.InvalidAnswer as exc:
+            self.show_copyable_error("End refused", exc)
+            return True
+        self.log("Recorded a human end of {} for the row at {}.".format(
+            seconds_to_timestamp(end) if end is not None else "none",
+            seconds_to_timestamp(match.start)))
+        return True
+
     def set_selected_start(self) -> None:
         index = self._selected_tree_index()
         if index is None:
@@ -3137,11 +3843,16 @@ class TekkenVodHelperApp(AppWindow):
             return
         start = min(max(start, 0.0), max(self.project_state.duration, 0.0))
         matches = self.project_state.sorted_matches()
-        matches[index].start = round(start, 3)
+        match = matches[index]
+        start = round(start, 3)
+        if self._apply_human_start(match, start):
+            self._refresh_tree(select_start=start)
+            return
+        match.start = start
         self.project_state.matches = matches
         self._refresh_tree(select_start=start)
         self.log("Updated selected match start to {}".format(seconds_to_timestamp(start)))
-    
+
     def set_selected_end(self) -> None:
         index = self._selected_tree_index()
         if index is None:
@@ -3169,6 +3880,10 @@ class TekkenVodHelperApp(AppWindow):
             self.show_copyable_error("Invalid end time", "Match end must be after the match start.")
             return
 
+        if self._apply_human_end(match, round(end, 3) if end is not None else None):
+            self._refresh_tree(select_start=match.start)
+            return
+
         match.end = round(end, 3) if end is not None else None
         self.project_state.matches = matches
         self._refresh_tree(select_start=match.start)
@@ -3186,7 +3901,8 @@ class TekkenVodHelperApp(AppWindow):
         self.selected_index = current_index
         self._load_selected_form()
 
-    def apply_match_details(self, show_errors: bool = True, index: Optional[int] = None, refresh: bool = True) -> None:
+    def apply_match_details(self, show_errors: bool = True, index: Optional[int] = None, refresh: bool = True,
+                            source: str = "human") -> None:
         if self.loading_form:
             return
         if index is None:
@@ -3197,12 +3913,25 @@ class TekkenVodHelperApp(AppWindow):
         if index >= len(matches):
             return
         match = matches[index]
+        before = {field: getattr(match, field) for field in ("player1", "player2", "character1",
+                                                             "character2", "round_name", "notes")}
         match.player1 = self.player1_var.get().strip()
         match.player2 = self.player2_var.get().strip()
         match.character1 = self.character1_var.get().strip()
         match.character2 = self.character2_var.get().strip()
         match.round_name = self.round_var.get().strip()
         match.notes = self.notes_var.get().strip()
+        if match.recovery:
+            # On a recovered row a typed field is a statement against the machine's evidence, and the next
+            # import has to be able to tell it apart from a value the pipeline wrote. Without this the
+            # name survives only until someone re-imports.
+            for field, value in ((field, getattr(match, field)) for field in before):
+                if value == before[field]:
+                    continue
+                try:
+                    self._review_panel().flow.set_field(match.start, field, value, source=source)
+                except boundary_review.InvalidAnswer as exc:
+                    self.show_copyable_error("Could not record the edit", exc)
         self.project_state.players = unique_sorted(self.project_state.players + [match.player1, match.player2])
         self.project_state.characters = unique_sorted(self.project_state.characters + [match.character1, match.character2])
         self._remember_player_character(match.player1, match.character1)
@@ -3213,6 +3942,27 @@ class TekkenVodHelperApp(AppWindow):
             self._refresh_tree(select_start=match.start)
         if show_errors:
             self.log("Applied details for match {}.".format(index + 1))
+
+    def _confirm_held_clips(self) -> bool:
+        """Show what will not be exported and make that a decision, not an absence.
+
+        An export that silently writes nine of ten folders is worse than one that stops to ask, because
+        the missing clip looks like it was never flagged. The list is also written next to the manifest so
+        the hold survives the session that made it.
+        """
+        plan = self.__dict__.get("_last_export_plan") or self._export_plan()
+        if not plan["held"] and not plan["unplaced_play"]:
+            return True
+        report = self._held_clip_report(plan)
+        self.log(report)
+        if not plan["exportable"]:
+            self.show_copyable_error("Nothing to export", "Every clip is held:\n\n" + report)
+            return False
+        return messagebox.askyesno(
+            "Held clips will not be exported",
+            "{} of {} clips are held and will not be exported:\n\n{}\n\nExport the {} ready clip(s) and "
+            "leave these for review?".format(len(plan["held"]), len(plan["clips"]), report,
+                                             len(plan["exportable"])))
 
     def export_clips(self) -> None:
         if self.export_thread and self.export_thread.is_alive():
@@ -3234,9 +3984,15 @@ class TekkenVodHelperApp(AppWindow):
         output_dir = self._resolved_output_dir()
 
         jobs = self._build_export_jobs(output_dir)
+        if not self._confirm_held_clips():
+            self.log("Export left where the review left it: nothing was cut.")
+            return
         if not jobs:
             self.show_copyable_error("No clips", "No valid match ranges are available to export.")
             return
+        # Say what the cut mode can promise before the work starts, not after a reviewer has opened the
+        # folder and found a clip that begins during the previous round.
+        self.log("Cut mode: {}.".format(cut_mode_disclosure(self.project_state.reencode)))
 
         self._set_export_state("disabled")
         self.export_thread = threading.Thread(target=self._export_worker, args=(jobs, output_dir), daemon=True)
@@ -3257,6 +4013,9 @@ class TekkenVodHelperApp(AppWindow):
             return
         output_dir = self._resolved_output_dir()
         jobs = self._build_export_jobs(output_dir)
+        if not self._confirm_held_clips():
+            self.log("Metadata left where the review left it: nothing was written.")
+            return
         if not jobs:
             self.show_copyable_error("No clips", "No valid match ranges are available to generate metadata.")
             return
@@ -3274,7 +4033,7 @@ class TekkenVodHelperApp(AppWindow):
                 folder.mkdir(parents=True, exist_ok=True)
                 Path(job.clip_path).parent.mkdir(parents=True, exist_ok=True)
                 self._thread_log("Exporting match {}.".format(job.index))
-                slice_clip(
+                receipt = slice_clip(
                     self.project_state.video_path,
                     job.start,
                     job.end,
@@ -3282,7 +4041,9 @@ class TekkenVodHelperApp(AppWindow):
                     self.project_state.ffmpeg_path,
                     self.project_state.reencode,
                     logger=self._thread_log,
+                    ffprobe_path=self.project_state.ffprobe_path,
                 )
+                self._write_cut_receipt(job, receipt)
                 self._write_export_artifacts(job)
             self._write_youtube_manifest(jobs, output_root)
             self.log_queue.put(("done", "Export complete."))
@@ -3303,179 +4064,122 @@ class TekkenVodHelperApp(AppWindow):
         except Exception as exc:
             self.log_queue.put(("error", str(exc)))
 
+    def _write_cut_receipt(self, job: ExportJob, receipt) -> None:
+        """Record, next to the clip, what the cut actually promised about its own bounds.
+
+        The plan's start is a frame-exact instant; a stream copy cannot honour one. Until now the export
+        said nothing about that, so a folder of clips looked as precise as the boundary table behind it.
+        The receipt names the requested bounds, the mode asked for and the mode used, and for a copy says
+        plainly that the delivered source range was not verified.
+        """
+        export_service.write_cut_receipt(job, receipt, logger=self._thread_log)
+
     def _write_export_artifacts(self, job: ExportJob) -> None:
-        make_thumbnail(
-            self.project_state.video_path,
-            job.match,
-            job.start,
-            job.end,
-            job.thumbnail_path,
-            self._resolved_portrait_dir(),
-            self.project_state.ffmpeg_path,
-            event_name=self.project_state.event_name,
-            background_path=self.project_state.thumbnail_background_path,
+        export_service.write_export_artifacts(
+            self.project_state,
+            job,
+            portrait_dir=self._resolved_portrait_dir(),
             logger=self._thread_log,
+            thumbnail_maker=make_thumbnail,
         )
-        self._write_match_metadata(job)
-        self._write_upload_sidecars(job)
+
+    def _export_plan(self) -> Dict[str, object]:
+        """The clip list an export would write, taken from the same plan the review tab shows.
+
+        The app used to resolve each end itself and skip a row when the answer was missing, which meant a
+        clip the pipeline called unresolved could still be written -- or quietly never written at all. Both
+        halves now read one plan, so the hold the operator saw is the hold the exporter obeys.
+        """
+        plan = export_service.build_export_plan(self.project_state,
+                                                review_project=self._review_panel().flow.project())
+        reports = self.__dict__.setdefault("_clip_reports", {})
+        for clip in plan["clips"]:
+            reports[clip["index"]] = clip
+        return plan
+
+    def _held_clip_report(self, plan: Dict[str, object]) -> str:
+        return export_service.format_held_clip_report(plan)
 
     def _build_export_jobs(self, output_dir: str) -> List[ExportJob]:
-        matches = self.project_state.sorted_matches()
-        jobs: List[ExportJob] = []
-        output_root = Path(output_dir)
-        video_stem = safe_relative_name(self.project_state.video_path)
-        upload_root = output_root / YOUTUBE_UPLOAD_DIRNAME
-
-        for index, match in enumerate(matches):
-            end = self._resolve_match_end(matches, index)
-            if end is None:
-                self.log("Skipping match {}: no end time or following boundary is available.".format(index + 1))
-                continue
-
-            if end <= match.start:
-                self.log("Skipping match {}: end is not after start.".format(index + 1))
-                continue
-
-            label = "{}_{}_vs_{}".format(
-                "{:02d}".format(index + 1),
-                slugify(match.player1 or "Player1"),
-                slugify(match.player2 or "Player2"),
-            )
-            if match.character1 or match.character2:
-                label += "_{}_vs_{}".format(slugify(match.character1 or "Character1"), slugify(match.character2 or "Character2"))
-
-            folder_name = slugify(label, "match_{:02d}".format(index + 1))
-            folder = output_root / folder_name
-            upload_id = self._youtube_upload_id(match, index + 1, end)
-            upload_label = slugify(self._upload_title(match), "{}_{}".format(video_stem, folder_name))
-            clip_path = str(upload_root / "{}__{}.mp4".format(upload_id, upload_label))
-
-            jobs.append(
-                ExportJob(
-                    match=match,
-                    index=index + 1,
-                    upload_id=upload_id,
-                    start=match.start,
-                    end=end,
-                    folder_name=folder_name,
-                    clip_path=clip_path,
-                    thumbnail_path=str(folder / "thumbnail.jpg"),
-                    metadata_path=str(folder / "match.json"),
-                    youtube_metadata_path=str(folder / "youtube.json"),
-                    title_path=str(folder / "title.txt"),
-                    description_path=str(folder / "description.txt"),
-                )
-            )
-
-        return jobs
+        plan = self._export_plan()
+        self.__dict__["_last_export_plan"] = plan
+        return list(export_service.plan_export_jobs(self.project_state,
+                                                    output_dir,
+                                                    plan=plan,
+                                                    logger=self.log).jobs)
 
     def _youtube_upload_id(self, match: MatchSegment, index: int, end: float) -> str:
-        basis = "|".join(
-            [
-                self.project_state.event_name,
-                str(index),
-                "{:.3f}".format(match.start),
-                "{:.3f}".format(end),
-                match.player1,
-                match.player2,
-                match.character1,
-                match.character2,
-                match.round_name,
-            ]
-        )
-        digest = hashlib.sha1(basis.encode("utf-8")).hexdigest()[:6]
-        return "tvh-{:03d}-{}".format(index, digest)
+        return upload_text_service.youtube_upload_id(self.project_state.event_name, match, index, end)
 
-    def _resolve_match_end(self, matches: List[MatchSegment], index: int) -> Optional[float]:
+    def _display_match_end(self, matches: List[MatchSegment], index: int) -> Optional[float]:
+        """The number to show in the End field: the clip's end, not the set's recorded end.
+
+        A recovered row carries both, and the reviewer edits the first. Showing ``match.end`` there is how
+        a manual end looked ignored even before the export ignored it.
+        """
+        if index >= len(matches):
+            return None
         match = matches[index]
-        if match.end is not None:
-            return min(match.end, self.project_state.duration) if self.project_state.duration > 0.0 else match.end
-        if index + 1 < len(matches):
-            return matches[index + 1].start
-        if self.project_state.duration > match.start:
-            return self.project_state.duration
-        return None
+        if not match.recovery:
+            return match.end if match.end is not None else self._resolve_match_end(matches, index,
+                                                                                    announce=False)
+        return self._resolve_match_end(matches, index, announce=False)
+
+    def _resolve_match_end(self, matches: List[MatchSegment], index: int,
+                           announce: bool = True) -> Optional[float]:
+        """Where this clip stops, or ``None`` when the review says it must not stop anywhere yet.
+
+        One rule lives in :func:`boundary_review.export_plan`; this keeps the shape the older callers
+        want and records the full report per index so the export dialog can explain itself. Two things it
+        used to do differently, both wrong: a recovered row with no end fell back to the end of the
+        *recording*, and a clip its own evidence called blocking was returned anyway. A recovered row is
+        now held until a person gives it an end. A hand-marked row keeps the app's long-standing
+        conventions -- close at the next mark, and at the tape end when there is none -- because that
+        unfinished mark is the operator's, not a claim about a boundary.
+        """
+        plan = boundary_review.export_plan({
+            "duration": self.project_state.duration or None,
+            "matches": [match.to_dict() for match in matches]})
+        reports = self.__dict__.setdefault("_clip_reports", {})
+        for clip in plan["clips"]:
+            reports[clip["index"]] = clip
+        clip = plan["clips"][index]
+        if clip["held"]:
+            if announce:
+                self.log("Match {} is held: {}".format(index + 1,
+                                                       "; ".join(clip["reasons"])
+                                                       or "unresolved boundary"))
+            return None
+        return clip["end"]
 
     def _write_match_metadata(self, job: ExportJob) -> None:
-        payload = job.match.to_dict()
-        payload.update(
-            {
-                "index": job.index,
-                "start_timestamp": seconds_to_timestamp(job.start),
-                "end": job.end,
-                "end_timestamp": seconds_to_timestamp(job.end),
-                "duration": job.end - job.start,
-                "upload_id": job.upload_id,
-                "clip": Path(job.clip_path).name,
-                "clip_path": job.clip_path,
-                "thumbnail": Path(job.thumbnail_path).name,
-                "title_file": Path(job.title_path).name,
-                "description_file": Path(job.description_path).name,
-                "youtube_metadata_file": Path(job.youtube_metadata_path).name,
-                "event_name": self.project_state.event_name,
-            }
-        )
-        with open(job.metadata_path, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2)
-        self._thread_log("Metadata written: {}".format(job.metadata_path))
+        export_service.write_match_metadata(self.project_state.event_name, job, logger=self._thread_log)
 
     def _write_upload_sidecars(self, job: ExportJob) -> None:
-        title = self._upload_title(job.match)
-        description = self._upload_description(job)
-        Path(job.title_path).write_text(title + "\n", encoding="utf-8")
-        Path(job.description_path).write_text(description + "\n", encoding="utf-8")
-        self._write_youtube_metadata(job, title, description)
-        self._thread_log("Upload text written: {}, {}".format(job.title_path, job.description_path))
+        export_service.write_upload_sidecars(
+            self.project_state.event_name,
+            job,
+            boilerplate=self.project_state.description_boilerplate,
+            logger=self._thread_log,
+        )
 
     def _write_youtube_metadata(self, job: ExportJob, title: str, description: str) -> None:
-        payload = self._youtube_metadata_payload(job, title, description)
-        Path(job.youtube_metadata_path).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        export_service.write_youtube_metadata(self.project_state.event_name, job, title, description)
 
     def _youtube_metadata_payload(self, job: ExportJob, title: str, description: str) -> Dict[str, object]:
-        return {
-            "upload_id": job.upload_id,
-            "video_file": Path(job.clip_path).name,
-            "video_path": job.clip_path,
-            "match_folder": job.folder_name,
-            "title": title,
-            "description": description,
-            "thumbnail_path": job.thumbnail_path,
-            "event_name": self.project_state.event_name,
-            "match_index": job.index,
-            "start": job.start,
-            "end": job.end,
-            "start_timestamp": seconds_to_timestamp(job.start),
-            "end_timestamp": seconds_to_timestamp(job.end),
-            "tags": ["KW Tekken", "Tekken", "Tekken 8"],
-            "privacy_status": "private",
-            "self_declared_made_for_kids": False,
-        }
+        return upload_text_service.youtube_metadata_payload(
+            self.project_state.event_name, job, title, description
+        )
 
     def _write_youtube_manifest(self, jobs: List[ExportJob], output_root: Path) -> None:
-        upload_root = output_root / YOUTUBE_UPLOAD_DIRNAME
-        upload_root.mkdir(parents=True, exist_ok=True)
-        entries = []
-        for job in jobs:
-            entries.append(
-                {
-                    "upload_id": job.upload_id,
-                    "video_file": Path(job.clip_path).name,
-                    "video_path": job.clip_path,
-                    "metadata_path": job.youtube_metadata_path,
-                    "thumbnail_path": job.thumbnail_path,
-                    "title_path": job.title_path,
-                    "description_path": job.description_path,
-                    "match_folder": job.folder_name,
-                }
-            )
-        payload = {
-            "version": 1,
-            "upload_directory": str(upload_root),
-            "entries": entries,
-        }
-        manifest_path = upload_root / YOUTUBE_MANIFEST_FILENAME
-        manifest_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        self._thread_log("YouTube upload manifest written: {}".format(manifest_path))
+        # The holds travel with the export. A manifest that lists only what was cut reads as if the
+        # other clips never existed, which is how a held boundary turns into a missing match.
+        export_service.write_youtube_manifest(
+            jobs,
+            output_root,
+            plan=self.__dict__.get("_last_export_plan") or None,
+            logger=self._thread_log,
+        )
 
     def load_upload_queue(self) -> None:
         try:
@@ -4028,14 +4732,9 @@ class TekkenVodHelperApp(AppWindow):
         return self.upload_thumbnail_cache[key]
 
     def _thumbnail_photo_from_path(self, path: str, size=(88, 50)):
-        if not path or Image is None or ImageTk is None:
+        if not path or Image is None or desktop_images is None:
             return None
-        try:
-            image = Image.open(path).convert("RGB")
-            image.thumbnail(size)
-            return ImageTk.PhotoImage(image)
-        except Exception:
-            return None
+        return desktop_images.try_photo_from_file(path, size)
 
     def on_upload_selection_changed(self, _event=None) -> None:
         selection = self.upload_tree.selection()
@@ -4629,19 +5328,12 @@ class TekkenVodHelperApp(AppWindow):
         self._refresh_upload_pending_summary()
 
     def _upload_title(self, match: MatchSegment) -> str:
-        p1 = match.player1 or "Player 1"
-        p2 = match.player2 or "Player 2"
-        c1 = " ({})".format(match.character1) if match.character1 else ""
-        c2 = " ({})".format(match.character2) if match.character2 else ""
-        parts = ["{}{} vs {}{}".format(p1, c1, p2, c2)]
-        if match.round_name:
-            parts.append(match.round_name)
-        if self.project_state.event_name:
-            parts.append(self.project_state.event_name)
-        return youtube_client.fit_video_title(" - ".join(parts), self.project_state.event_name)
+        return upload_text_service.upload_title(self.project_state.event_name, match)
 
     def _upload_description(self, job: ExportJob) -> str:
-        return self._description_boilerplate()
+        return upload_text_service.upload_description(
+            self.project_state.event_name, job, boilerplate=self.project_state.description_boilerplate
+        )
 
     def _description_boilerplate(self) -> str:
         return self.project_state.description_boilerplate.strip() or DEFAULT_DESCRIPTION_BOILERPLATE
@@ -4657,16 +5349,14 @@ class TekkenVodHelperApp(AppWindow):
             return
         self._sync_paths_to_state()
         try:
-            if Image is None or ImageTk is None:
+            if Image is None or desktop_images is None:
                 self.preview_label.configure(text="Install Pillow to show previews.", image="")
                 return
             preview_path = Path(tempfile.gettempdir()) / "tekken_vod_helper_preview.png"
             extract_frame(self.project_state.video_path, self.current_time, str(preview_path), self.project_state.ffmpeg_path, width=960)
-            image = Image.open(str(preview_path)).convert("RGB")
             frame_width = max(self.preview_label.winfo_width(), 640)
             frame_height = max(self.preview_label.winfo_height(), 360)
-            image.thumbnail((frame_width, frame_height))
-            self.preview_photo = ImageTk.PhotoImage(image)
+            self.preview_photo = desktop_images.photo_from_file(preview_path, (frame_width, frame_height))
             self.preview_label.configure(image=self.preview_photo, text="")
             self.preview_label.tkraise()
         except Exception as exc:
@@ -4800,12 +5490,38 @@ class TekkenVodHelperApp(AppWindow):
         combo.bind("<FocusOut>", lambda _event: self._apply_remembered_player_character(player_var, character_var))
 
     def _apply_remembered_player_character(self, player_var: tk.StringVar, character_var: tk.StringVar) -> None:
+        """Fill an empty character box from memory; never overwrite evidence, and never move it.
+
+        This handler fires on ``<FocusOut>`` of the player-name combo, so it runs every time the operator
+        tabs through a name field. Two failures lived here. It used to push the remembered character in
+        unconditionally, replacing whatever the tape or a reviewer had put there. Making that merely
+        preserve-the-box would have been the other half of the bug: when the name changes from Bob to Alice,
+        the character still showing is Bob's, and keeping it attributes Bob's fighter to Alice.
+
+        So each box remembers which player its current value belongs to. A value owned by this player is
+        evidence and stays. A value owned by a different player is replaced by what is known about this one
+        -- possibly nothing, which stays nothing -- and the swap is logged rather than silent.
+        """
         if self.loading_form:
             return
-        remembered = self._remembered_player_character(player_var.get())
-        if not remembered:
+        owners = self.__dict__.setdefault("_slot_character_owner", {})
+        slot = owners.get(id(character_var)) or {}
+        player, current = player_var.get(), character_var.get()
+        if slot.get("player") == player and (current or "") == (slot.get("character") or ""):
+            return                      # this value already belongs to this player: leave it alone
+        if current and (not slot.get("player") or slot.get("player") == player):
+            # Somebody put it here for this player, whether by typing or by an earlier fill.
+            owners[id(character_var)] = {"player": player, "character": current}
             return
-        character_var.set(remembered)
+        resolved, source = self.project_state.character_and_source_for_player(player)
+        if current and slot.get("player") and slot["player"] != player and current != resolved:
+            self.log("Cleared {}'s character for {}; it belonged to {}".format(
+                current, player or "(no name)", slot["player"]))
+        if resolved != current:
+            character_var.set(resolved)
+        owners[id(character_var)] = {"player": player, "character": resolved, "source": source}
+        if not resolved:
+            return
         if character_var is self.overlay_character1_var or character_var is self.overlay_character2_var:
             self._schedule_overlay_apply()
         else:
@@ -4833,7 +5549,20 @@ class TekkenVodHelperApp(AppWindow):
         self.project_state.player_characters[player_key] = clean_character
 
     def _remembered_player_character(self, player: str) -> str:
-        return self.project_state.player_characters.get(self._player_character_key(player), "")
+        return self.project_state.remembered_character(player)
+
+    def _character_for_player(self, player: str, segment: Optional[MatchSegment] = None,
+                              slots: Sequence[Dict[str, str]] = ()) -> str:
+        """Observed first, remembered second, empty if neither -- see ProjectState.character_for_player.
+
+        Kept as a thin delegate so the Tkinter layer has one place to read from and the rule itself is
+        testable without a display.
+        """
+        observed = [(slot.get("player", ""), slot.get("character", "")) for slot in slots]
+        if segment is not None:
+            observed.extend([(segment.player1, segment.character1),
+                             (segment.player2, segment.character2)])
+        return self.project_state.character_for_player(player, observed=observed)
 
     def _player_character_key(self, player: str) -> str:
         return re.sub(r"\s+", " ", player).strip().casefold()
@@ -5041,7 +5770,7 @@ class TekkenVodHelperApp(AppWindow):
         self._close_character_picker()
 
     def _portrait_photo(self, character: str):
-        if Image is None or ImageTk is None:
+        if Image is None or desktop_images is None:
             return None
         portrait_path = find_portrait(self._resolved_portrait_dir(), character)
         if portrait_path is None:
@@ -5050,14 +5779,11 @@ class TekkenVodHelperApp(AppWindow):
         cached = self.portrait_photo_cache.get(cache_key)
         if cached is not None:
             return cached
-        try:
-            image = Image.open(str(portrait_path)).convert("RGBA")
-            image.thumbnail((76, 76))
-            photo = ImageTk.PhotoImage(image)
-            self.portrait_photo_cache[cache_key] = photo
-            return photo
-        except Exception:
+        photo = desktop_images.try_photo_from_file(portrait_path, (76, 76), mode="RGBA")
+        if photo is None:
             return None
+        self.portrait_photo_cache[cache_key] = photo
+        return photo
 
     def _sync_paths_to_state(self) -> None:
         self.project_state.event_name = self.event_var.get().strip()
