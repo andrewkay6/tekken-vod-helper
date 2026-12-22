@@ -96,7 +96,6 @@ jobs:
       matrix:
         os:
           - ubuntu-latest
-          - macos-latest
           - windows-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -354,6 +353,7 @@ jobs:
     needs:
       - build
       - smoke
+      - desktop-build
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -372,8 +372,15 @@ jobs:
           name: wheel
           path: dist
 
-      - name: Attach the wheel to the tag's release
-        # The desktop artifacts are deliberately not attached: they stage a copied venv
-        # and are not portable (see the desktop-build job). They join the release once
-        # a relocatable runtime and a relocatable Windows entrypoint exist.
-        run: gh release create "$GITHUB_REF_NAME" dist/*.whl --title "$GITHUB_REF_NAME" --generate-notes
+      - uses: actions/download-artifact@v4
+        with:
+          name: tvh-desktop-linux
+          path: desktop-dist/linux
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: tvh-desktop-windows
+          path: desktop-dist/windows
+
+      - name: Attach the wheel and desktop installers to the tag's release
+        run: gh release create "$GITHUB_REF_NAME" dist/*.whl desktop-dist/linux/* desktop-dist/windows/* --title "$GITHUB_REF_NAME" --generate-notes

@@ -730,19 +730,29 @@ export function Live({ api }: LiveProps) {
 
   return (
     <div className="live">
-      <div className="live__status">
-        <p className="status">
-          <span className={running ? "dot" : "dot off"} />
-          {running ? `Overlay live on :${shown.status.port}` : "Overlay listener stopped"}
-        </p>
-        <p className="status">
-          <span className={obsCheck?.connected ? "dot" : "dot off"} />
-          {obsCheck === null
-            ? "OBS not checked"
-            : obsCheck.connected
-              ? "OBS connected"
-              : "OBS not connected"}
-        </p>
+      <div className="live__top">
+        <div className="live__status">
+          <p className="live__pill status">
+            <span className={running ? "dot" : "dot off"} />
+            {running ? `Overlay live on :${shown.status.port}` : "Overlay listener stopped"}
+          </p>
+          <p className="live__pill status">
+            <span className={obsCheck?.connected ? "dot" : "dot off"} />
+            {obsCheck === null
+              ? "OBS not checked"
+              : obsCheck.connected
+                ? "OBS connected"
+                : "OBS not connected"}
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn primary live__picker-cta"
+          onClick={openBracketPicker}
+          disabled={busy}
+        >
+          Open Bracket Picker…
+        </button>
       </div>
 
       {actionError !== null || conflict || notice !== null ? (
@@ -779,55 +789,47 @@ export function Live({ api }: LiveProps) {
           <code className="live__code">{shown.status.error}</code>
         </p>
       ) : null}
-      <section className="card live__board" aria-labelledby={scoreboardHeading}>
-        <h2 className="card__heading" id={scoreboardHeading}>
+
+      <div className="live__preview" aria-hidden="true">
+        <div className="live__preview-bar">
+          <div className="live__preview-side live__preview-side--p1">
+            <span className="live__preview-name">{form.p1name || "Player 1"}</span>
+            <span className="live__preview-score">{form.p1score || "0"}</span>
+          </div>
+          <span className="live__preview-round">{form.subtitle || "Match"}</span>
+          <div className="live__preview-side live__preview-side--p2">
+            <span className="live__preview-name">{form.p2name || "Player 2"}</span>
+            <span className="live__preview-score">{form.p2score || "0"}</span>
+          </div>
+        </div>
+        {form.description ? <div className="live__preview-event">{form.description}</div> : null}
+      </div>
+
+      <section className="live__board" aria-labelledby={scoreboardHeading}>
+        <h2 className="live__sr-heading" id={scoreboardHeading}>
           Scoreboard
         </h2>
-        <div className="row">
-          <label className="l live__label" htmlFor={`${fieldIds}-description`}>
-            Event
-          </label>
-          <input
-            id={`${fieldIds}-description`}
-            className="input grow"
-            type="text"
-            value={form.description}
-            onChange={editField("description")}
-            disabled={busy}
-          />
-        </div>
-        <div className="row">
-          <label className="l live__label" htmlFor={`${fieldIds}-round`}>
-            Round
-          </label>
-          <input
-            id={`${fieldIds}-round`}
-            className="input grow"
-            type="text"
-            value={form.subtitle}
-            onChange={editField("subtitle")}
-            disabled={busy}
-          />
-        </div>
-        {(["1", "2"] as const).map((side) => (
-          <div className="row" key={side}>
-            <label className="l live__label" htmlFor={`${fieldIds}-p${side}name`}>
-              {`P${side}`}
+
+        <div className="live__versus">
+          <div className="live__player live__player--p1">
+            <label className="live__side-label live__side-label--p1" htmlFor={`${fieldIds}-p1name`}>
+              P1
             </label>
             <input
-              id={`${fieldIds}-p${side}name`}
-              className="input grow"
+              id={`${fieldIds}-p1name`}
+              className="live__inline-name"
               type="text"
-              value={side === "1" ? form.p1name : form.p2name}
-              onChange={editField(side === "1" ? "p1name" : "p2name")}
+              value={form.p1name}
+              onChange={editField("p1name")}
+              placeholder="Player 1"
               disabled={busy}
             />
-            <span className="live__score">
+            <div className="live__score">
               <button
                 type="button"
                 className="live__step"
-                aria-label={`Decrease P${side} score`}
-                onClick={() => stepScore(side === "1" ? "p1score" : "p2score", -1)}
+                aria-label="Decrease P1 score"
+                onClick={() => stepScore("p1score", -1)}
                 disabled={busy}
               >
                 −
@@ -836,32 +838,110 @@ export function Live({ api }: LiveProps) {
                 className="live__score-value mono"
                 type="text"
                 inputMode="numeric"
-                aria-label={`P${side} score`}
-                value={side === "1" ? form.p1score : form.p2score}
-                onChange={editField(side === "1" ? "p1score" : "p2score")}
+                aria-label="P1 score"
+                value={form.p1score}
+                onChange={editField("p1score")}
                 disabled={busy}
               />
               <button
                 type="button"
-                className="live__step"
-                aria-label={`Increase P${side} score`}
-                onClick={() => stepScore(side === "1" ? "p1score" : "p2score", 1)}
+                className="live__step live__step--plus"
+                aria-label="Increase P1 score"
+                onClick={() => stepScore("p1score", 1)}
                 disabled={busy}
               >
                 +
               </button>
-            </span>
+            </div>
           </div>
-        ))}
-        <div className="row live__actions">
-          <button type="button" className="btn" onClick={() => void swapPlayers()} disabled={busy}>
-            ⇄ Swap Players
-          </button>
-          <button type="button" className="btn" onClick={() => void resetScores()} disabled={busy}>
+
+          <div className="live__swap-col">
+            <button
+              type="button"
+              className="live__swap-btn"
+              onClick={() => void swapPlayers()}
+              disabled={busy}
+              title="Swap Players"
+              aria-label="⇄ Swap Players"
+            >
+              ⇄
+            </button>
+          </div>
+
+          <div className="live__player live__player--p2">
+            <label className="live__side-label live__side-label--p2" htmlFor={`${fieldIds}-p2name`}>
+              P2
+            </label>
+            <input
+              id={`${fieldIds}-p2name`}
+              className="live__inline-name"
+              type="text"
+              value={form.p2name}
+              onChange={editField("p2name")}
+              placeholder="Player 2"
+              disabled={busy}
+            />
+            <div className="live__score">
+              <button
+                type="button"
+                className="live__step"
+                aria-label="Decrease P2 score"
+                onClick={() => stepScore("p2score", -1)}
+                disabled={busy}
+              >
+                −
+              </button>
+              <input
+                className="live__score-value mono"
+                type="text"
+                inputMode="numeric"
+                aria-label="P2 score"
+                value={form.p2score}
+                onChange={editField("p2score")}
+                disabled={busy}
+              />
+              <button
+                type="button"
+                className="live__step live__step--plus"
+                aria-label="Increase P2 score"
+                onClick={() => stepScore("p2score", 1)}
+                disabled={busy}
+              >
+                +
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="live__meta-bar">
+          <div className="live__meta-field">
+            <label className="l" htmlFor={`${fieldIds}-description`}>
+              Event
+            </label>
+            <input
+              id={`${fieldIds}-description`}
+              className="live__inline-meta"
+              type="text"
+              value={form.description}
+              onChange={editField("description")}
+              disabled={busy}
+            />
+          </div>
+          <div className="live__meta-field">
+            <label className="l" htmlFor={`${fieldIds}-round`}>
+              Round
+            </label>
+            <input
+              id={`${fieldIds}-round`}
+              className="live__inline-meta"
+              type="text"
+              value={form.subtitle}
+              onChange={editField("subtitle")}
+              disabled={busy}
+            />
+          </div>
+          <button type="button" className="btn live__reset-btn" onClick={() => void resetScores()} disabled={busy}>
             Reset Scores
-          </button>
-          <button type="button" className="btn primary" onClick={openBracketPicker} disabled={busy}>
-            Open Bracket Picker…
           </button>
         </div>
       </section>
