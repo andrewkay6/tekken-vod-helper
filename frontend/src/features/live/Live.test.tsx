@@ -488,6 +488,12 @@ describe("opening Overlay Control", () => {
     expect(box("Round").value).toBe(ROUND);
     expect(box("P1").value).toBe("googy");
     expect(box("P2").value).toBe("PWDDA | Ariz");
+    expect(box("P1").readOnly).toBe(true);
+    expect(box("P2").readOnly).toBe(true);
+    expect(box("Event").readOnly).toBe(true);
+    expect(box("Round").readOnly).toBe(true);
+    expect(box("P1 score").readOnly).toBe(false);
+    expect(box("P2 score").readOnly).toBe(false);
     expect(screen.queryByRole("textbox", { name: "P1 character" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "P2 character" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Apply & Publish" })).toBeNull();
@@ -598,11 +604,12 @@ describe("another window changing the scoreboard", () => {
 });
 
 describe("publishing as you type, as the legacy app did", () => {
-  it("publishes a typed name without a click, faster than the legacy 120 ms", async () => {
+  it("publishes a typed name without a click once manual edits are enabled", async () => {
     expect(AUTO_PUBLISH_MS).toBeLessThan(120);
     const server = await ready(new TestLiveServer());
     const user = userEvent.setup();
 
+    await user.click(screen.getByLabelText("Allow manual player, event, and round edits"));
     await user.clear(box("P2"));
     await user.type(box("P2"), "Ariz ");
 
@@ -625,6 +632,7 @@ describe("publishing as you type, as the legacy app did", () => {
     const server = await ready(new TestLiveServer());
     const user = userEvent.setup({ delay: null });
 
+    await user.click(screen.getByLabelText("Allow manual player, event, and round edits"));
     await user.clear(box("P1"));
     await user.type(box("P1"), "Crispy");
     await user.click(button("⇄ Swap Players"));
@@ -827,6 +835,7 @@ describe("the scoreboard", () => {
     const server = await ready(new TestLiveServer());
     const user = userEvent.setup();
 
+    await user.click(screen.getByLabelText("Allow manual player, event, and round edits"));
     await user.clear(box("P2"));
     await user.type(box("P2"), "Ariz");
 

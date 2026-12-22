@@ -226,12 +226,13 @@
   color: #8ab4ff;
 }
 
-/* Quiet inline-editable nameplate: looks like a live readout until hovered or focused. */
+/* Player nameplate: read-only broadcast display by default; editable only when manual override is enabled. */
 .live__inline-name {
   background: transparent;
   border: 1px solid transparent;
   border-radius: 7px;
   color: var(--text);
+  cursor: default;
   font-family: inherit;
   font-size: 16px;
   font-weight: 700;
@@ -242,15 +243,19 @@
   width: calc(100% + 16px);
 }
 
-.live__inline-name:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.03);
-  border-color: var(--line);
+.live__inline-name--editable {
+  background: #0b0d11;
+  border-color: var(--line2);
+  cursor: text;
 }
 
-.live__inline-name:focus-visible {
-  background: #0b0d11;
+.live__inline-name--editable:focus-visible {
   border-color: var(--accent-line);
   box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: none;
+}
+
+.live__inline-name:read-only:focus {
   outline: none;
 }
 
@@ -376,6 +381,7 @@
   border: 1px solid transparent;
   border-radius: 6px;
   color: var(--text);
+  cursor: default;
   flex: 1;
   font-family: inherit;
   font-size: 13px;
@@ -386,16 +392,31 @@
   transition: background 120ms ease, border-color 120ms ease;
 }
 
-.live__inline-meta:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.03);
-  border-color: var(--line);
+.live__inline-meta--editable {
+  background: #0b0d11;
+  border-color: var(--line2);
+  cursor: text;
 }
 
-.live__inline-meta:focus-visible {
-  background: #0b0d11;
+.live__inline-meta--editable:focus-visible {
   border-color: var(--accent-line);
   box-shadow: 0 0 0 3px var(--accent-soft);
   outline: none;
+}
+
+.live__inline-meta:read-only:focus {
+  outline: none;
+}
+
+.live__toggle-row {
+  align-items: center;
+  color: var(--text);
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 13px;
+  font-weight: 500;
+  gap: 8px;
+  user-select: none;
 }
 
 .live__reset-btn {

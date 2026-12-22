@@ -189,6 +189,7 @@ export function Live({ api }: LiveProps) {
   // state below is all there is to it; in the shell it is half of one state the View menu's
   // "Show Advanced Data" checkbox shares, which is what the sync below keeps in step.
   const [technical, setTechnical] = useState(false);
+  const [manualEdit, setManualEdit] = useState(false);
   /** The last value the shell and this page agreed on, so neither echoes the other's change. */
   const technicalSyncRef = useRef(false);
 
@@ -817,11 +818,12 @@ export function Live({ api }: LiveProps) {
             </label>
             <input
               id={`${fieldIds}-p1name`}
-              className="live__inline-name"
+              className={manualEdit ? "live__inline-name live__inline-name--editable" : "live__inline-name"}
               type="text"
               value={form.p1name}
               onChange={editField("p1name")}
               placeholder="Player 1"
+              readOnly={!manualEdit}
               disabled={busy}
             />
             <div className="live__score">
@@ -874,11 +876,12 @@ export function Live({ api }: LiveProps) {
             </label>
             <input
               id={`${fieldIds}-p2name`}
-              className="live__inline-name"
+              className={manualEdit ? "live__inline-name live__inline-name--editable" : "live__inline-name"}
               type="text"
               value={form.p2name}
               onChange={editField("p2name")}
               placeholder="Player 2"
+              readOnly={!manualEdit}
               disabled={busy}
             />
             <div className="live__score">
@@ -920,10 +923,11 @@ export function Live({ api }: LiveProps) {
             </label>
             <input
               id={`${fieldIds}-description`}
-              className="live__inline-meta"
+              className={manualEdit ? "live__inline-meta live__inline-meta--editable" : "live__inline-meta"}
               type="text"
               value={form.description}
               onChange={editField("description")}
+              readOnly={!manualEdit}
               disabled={busy}
             />
           </div>
@@ -933,10 +937,11 @@ export function Live({ api }: LiveProps) {
             </label>
             <input
               id={`${fieldIds}-round`}
-              className="live__inline-meta"
+              className={manualEdit ? "live__inline-meta live__inline-meta--editable" : "live__inline-meta"}
               type="text"
               value={form.subtitle}
               onChange={editField("subtitle")}
+              readOnly={!manualEdit}
               disabled={busy}
             />
           </div>
@@ -952,6 +957,17 @@ export function Live({ api }: LiveProps) {
         onToggle={handleTechnicalToggle}
       >
         <summary className="live__technical-summary">Technical Settings</summary>
+        <section className="card live__manual-card">
+          <label className="live__toggle-row" htmlFor={`${fieldIds}-manual-edit`}>
+            <input
+              id={`${fieldIds}-manual-edit`}
+              type="checkbox"
+              checked={manualEdit}
+              onChange={(event) => setManualEdit(event.target.checked)}
+            />
+            <span>Allow manual player, event, and round edits</span>
+          </label>
+        </section>
         <section className="card live__listener" aria-labelledby={listenerHeading}>
           <h2 className="card__heading" id={listenerHeading}>
             Overlay listener
